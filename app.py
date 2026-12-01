@@ -925,7 +925,7 @@ def render_global_decision(real_sym, info, hist, risk_stats):
     return {"is_bvb": False, "fund_label": res["label"], "fund_color": res["color"], "fund_score": res["score"],
             "fund_detail": fund_detail, "fund_basis": "descriptiv; testat pe SUA 2020–2026: fără putere de predicție", "moment": moment,
             "moment_label": m_label, "moment_color": m_color, "moment_detail": moment_detail,
-            "moment_basis": "descriptiv, fără verdict",
+            "moment_basis": "descriptiv, aceleași praguri 80 / 40 ca TREND POZITIV / NECLAR / NEGATIV; netestat ca semnal pe SUA",
             "pillars": [(p["label"], None if p["score"] is None else p["score"] * 100) for p in res["pillars"]],
             "history_text": None, "financial": bool(res["financial"])}
 
@@ -4256,7 +4256,7 @@ def render_ideas_stocks(ctx):
             continue
         close = _ideas_close(px, sym)
         score = technical_subscore(close)
-        m_lab, _, m_note = moment_label(score, False)
+        m_lab, _, m_note = trend_label(score)   # SUA: aceleași etichete ca în Analiză și Watchlist (01.12)
         rsi_last = rsi_wilder(close).iloc[-1] if len(close) > 30 else None
         fmt = lambda c: f"{'✅' if c['passed'] else '❌' if c['passed'] is False else '➖'} {c['name']}: {c['detail']}"
         steps = [("Fundamental (filtru de calitate)", "; ".join(fmt(c) for c in qual["checks"])),
