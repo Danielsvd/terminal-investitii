@@ -10,6 +10,10 @@ Probă rapidă pe câteva simboluri:
 Durata [de verificat]: prețurile Yahoo ~1 s/simbol; versiunile situațiilor ~0,3 s × ~20–70 de versiuni pe companie,
 în paralel pe `--procese` (implicit nuclee − 2); a doua rulare citește totul din cache.
 
+Verificarea (2020 → ultima dată cu prețuri), O SINGURĂ DATĂ, cu variantele din `tools/univers/varianta_fixata.json`:
+    python -m tools.backtest_sec --faza verificare --user-agent "…"
+A doua rulare refuză (există `verificare_rulata.json`), cu excepția `--forteaza`, care se scrie în raport.
+
 Ce face (faza „construire”, 2012–2019; observațiile din 2020+ NU se calculează):
   1. Universul C = membrii S&P 500 la fiecare sfârșit de lună (`tools/univers/sp500_intervale.csv`), B = membrii de
      azi, aplicați pe toată perioada. Simbolurile redenumite: `tools/univers/sp500_alias.csv`.
@@ -58,6 +62,9 @@ SEC_DIR = CACHE / "sec"
 PHASES = {"construire": ("2012-01-01", "2019-12-31"), "verificare": ("2020-01-01", None)}
 HORIZONS = (1, 3, 6, 12)
 MAIN_HORIZONS = (6, 12)
+MAIN_SCORES = ("fund_score", "v5_fund_score", "v3_sector_rank", "v4_score")
+VARIANT_FILE = UNIV / "varianta_fixata.json"
+VERIF_MARK = "verificare_rulata.json"          # existența lui = verificarea a fost rulată (o singură dată)
 BENCH, RF_SYMBOL = "SPY", "^TNX"
 DL_START = "2009-01-01"
 PRICES_DIR = CACHE / "sec" / "preturi"      # cache separat: fișierele altor teste încep mai târziu (ex. 2018)
@@ -166,7 +173,7 @@ def cached_versions(bulk_cf, cik, ysym, splits, facts_path=None):
 # --- Rezumat -------------------------------------------------------------------
 
 def score_columns(df):
-    cols = ["fund_score", "v5_fund_score", "v3_sector_rank"]
+    cols = list(MAIN_SCORES)
     cols += [c for c in df.columns if c.startswith("p_") or c.startswith("c_")]
     return [c for c in cols if c in df.columns and pd.to_numeric(df[c], errors="coerce").notna().any()]
 
@@ -196,7 +203,7 @@ def summarize(df):
                            "ic_mediu": ic["ic_mediu"], "ic_t_nw": ic["t_nw"], "ic_nr_date": ic["nr_date"],
                            "ic_pct_pozitiv": ic["pct_pozitiv"],
                            "ic_sector_mediu": ic_s["ic_mediu"], "ic_sector_t_nw": ic_s["t_nw"]}
-                    if col in ("fund_score", "v5_fund_score", "v3_sector_rank") and h in MAIN_HORIZONS:
+                    if col in MAIN_SCORES and h in MAIN_HORIZONS:
                         q = bs.quintile_spread_by_year(data, col, f"fwd_{h}m_exu")
                         row["ani_sus_bate_jos"] = int(q["sus_bate_jos"].sum()) if not q.empty else 0
                         row["ani_total"] = int(len(q))
@@ -212,6 +219,51 @@ def summarize(df):
                             row[f"benzi_monotone_{ref}"] = mono
                     rows.append(row)
     return pd.DataFrame(rows), pd.DataFrame(years)
+
+
+def read_variants(path=VARIANT_FILE):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def add_variant4(df, variants):
+    v4 = variants["variante"]["v4"]
+    out = df.copy()
+    out["v4_score"] = bs.variant4_score(out, v4["componente"], v4["min_componente_nefinanciare"],
+                                        v4["min_componente_financiare"])
+    return out
+
+
+def criteria_table(df, variants):
+    """Criteriile §10.3 pe fiecare variantă, pe C (decide) și pe B (raportat), la orizontul și cu regula fixate."""
+    crit = variants["criterii"]
+    h = int(crit["orizont_luni"])
+    rows = []
+    for univ in ("C", "B"):
+        data = df[df[f"in_{univ}"]].copy()
+        if data.empty:
+            continue
+        data["v3_sector_rank"] = bs.sector_rank_score(data, "fund_score")
+        if crit.get("trunchiate") == "fara":
+            data.loc[data[f"trunc_{h}m"].fillna(False).astype(bool), f"fwd_{h}m"] = None
+        data = bs.add_median_excess(data, f"fwd_{h}m", by=("date",), suffix="_exu")
+        for key, v in variants["variante"].items():
+            col = v["coloana"]
+            ic = bs.ic_summary(data, col, f"fwd_{h}m")
+            years = bs.quintile_spread_by_year(data, col, f"fwd_{h}m_exu")
+            _, mono = bs.band_medians(data, col, f"fwd_{h}m_exu", bins=(0, *variants["benzi"]["praguri"], 100.0001))
+            a = bs.acceptance(ic, years, mono, t_min=float(crit["t_newey_west_minim"]))
+            rows.append({"univers": univ, "varianta": key, "coloana": col, "orizont_luni": h,
+                         "decide": univ == crit["univers_decizie"], **a})
+    return pd.DataFrame(rows)
+
+
+def git_commit():
+    import subprocess
+    try:
+        return subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "necunoscut"
 
 
 def sector_table(df, univ="C", h=12):
@@ -265,13 +317,26 @@ def main(argv=None):
     ap.add_argument("--reincarca", action="store_true", help="descarcă din nou prețurile Yahoo")
     ap.add_argument("--procese", type=int, default=max(1, (os.cpu_count() or 2) - 2),
                     help="procese pentru versiunile situațiilor (implicit: nuclee − 2)")
+    ap.add_argument("--forteaza", action="store_true",
+                    help="verificare: rulează din nou deși a mai fost rulată (se scrie în raport)")
     args = ap.parse_args(argv)
 
+    variants = read_variants()
+    out_dir = Path(args.out_dir)
+    previous = None
     if args.faza == "verificare":
-        print("Faza „verificare” vine în PR-ul următor (3c-3), după fixarea variantelor în varianta_fixata.json.")
-        return 2
+        if args.simboluri:
+            print("Verificarea se rulează o singură dată, pe tot universul: --simboluri nu e permis.")
+            return 2
+        mark = out_dir / VERIF_MARK
+        if mark.exists():
+            previous = json.loads(mark.read_text(encoding="utf-8"))
+            if not args.forteaza:
+                print(f"Verificarea a fost deja rulată ({previous.get('rulata_la')}, commit {previous.get('commit')}). "
+                      "Rezultatul ei e cel valabil. O nouă rulare doar cu --forteaza (se scrie în raport).")
+                return 2
     start, end = PHASES[args.faza]
-    horizon_limit_phase = pd.Timestamp(end)
+    horizon_limit_phase = pd.Timestamp(end) if end else pd.Timestamp.max
 
     from data import sec_bulk
     facts_zip, subs_zip = SEC_DIR / "companyfacts.zip", SEC_DIR / "submissions.zip"
@@ -294,7 +359,7 @@ def main(argv=None):
     intervals = read_intervals()
     alias = read_alias()
     b_set = bs.current_members(intervals)
-    t0, t1 = pd.Timestamp(start), pd.Timestamp(end)
+    t0, t1 = pd.Timestamp(start), (pd.Timestamp(end) if end else pd.Timestamp.today().normalize())
     active = intervals[(intervals["de_la"] <= t1) & (intervals["pana_la"].isna() | (intervals["pana_la"] > t0))]
     symbols = sorted(set(active["simbol"]) | b_set)
     if args.simboluri:
@@ -317,9 +382,9 @@ def main(argv=None):
               "Rulează cu --reincarca.")
     data_end = bench_adj.index[-1]
     horizon_limit = min(horizon_limit_phase, data_end)
-    months = month_end_dates(bench_adj.index, start, end)
+    months = month_end_dates(bench_adj.index, start, end or data_end)
     members = {d: bs.members_at(intervals, d) for d in months}
-    print(f"Faza {args.faza}: {start} → {end}, {len(months)} luni, {len(symbols)} simboluri "
+    print(f"Faza {args.faza}: {start} → {end or data_end.date()}, {len(months)} luni, {len(symbols)} simboluri "
           f"(C: membrii la fiecare dată; B: {len(b_set)} membri de azi). Randamente doar cu capătul ≤ {horizon_limit.date()}.")
 
     rows, status, jobs = [], {}, []
@@ -423,7 +488,6 @@ def main(argv=None):
         if i % 50 == 0 or args.simboluri:
             print(f"[{i}/{len(jobs)}] {sym} ({ysym}, CIK {cik}): {n} luni; {time.time() - t_start:.0f} s")
 
-    out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     tag = args.faza
     missing = pd.DataFrame([{"simbol": s, "yahoo": v.get("yahoo"), "cik": v.get("cik"),
@@ -436,7 +500,7 @@ def main(argv=None):
     if not rows:
         print("Nicio observație. Vezi fara_date_*.csv.")
         return 1
-    df = pd.DataFrame(rows)
+    df = add_variant4(pd.DataFrame(rows), variants)
     df.to_csv(out_dir / f"observatii_{tag}.csv", index=False)
     rez, years = summarize(df)
     rez.to_csv(out_dir / f"rezumat_{tag}.csv", index=False)
@@ -448,11 +512,11 @@ def main(argv=None):
           f"cu datorie = 0 presupusă: {int(df['debt_zero'].sum())} ({df.loc[df['debt_zero'], 'symbol'].nunique()} simboluri)")
     print("\nAcoperirea (medii pe lună):")
     print(cov.to_string(index=False))
-    main_rows = rez[rez["scor"].isin(["fund_score", "v5_fund_score", "v3_sector_rank"])
+    main_rows = rez[rez["scor"].isin(MAIN_SCORES)
                     & rez["orizont_luni"].isin(MAIN_HORIZONS)]
     cols = ["univers", "trunchiate", "scor", "orizont_luni", "N", "ic_mediu", "ic_t_nw", "ic_nr_date",
             "ani_sus_bate_jos", "ani_total", "benzi_monotone_univers", "benzi_monotone_sector"]
-    print("\nScorurile (construire; criteriile §10.3 se aplică DOAR pe verificare):")
+    print(f"\nScorurile ({args.faza}):")
     print(main_rows[[c for c in cols if c in main_rows.columns]].to_string(index=False))
     comp = rez[(rez["orizont_luni"] == 12) & (rez["trunchiate"] == "cu") & (rez["univers"] == "C")
                & rez["scor"].str.match(r"^(p_|c_)")]
@@ -462,8 +526,26 @@ def main(argv=None):
     if not sect.empty:
         print("\nPe sectoare (C): scorul mediu și randamentul mediu la 12 luni în exces față de mediana universului")
         print(sect.to_string(index=False))
+    crit = criteria_table(df, variants)
+    crit.to_csv(out_dir / f"criterii_{tag}.csv", index=False)
+    title = ("VERIFICAREA 2020–2026 — criteriile §10.3 (decide universul C; B doar raportat)" if tag == "verificare"
+             else "Criteriile §10.3 calculate pe construire (DOAR informativ; decide numai verificarea)")
+    print(f"\n{title}:")
+    print(crit[["univers", "varianta", "ic_mediu", "t_nw", "ic_ok", "ani_sus", "ani_total", "ani_ok", "benzi_ok",
+                "acceptat"]].to_string(index=False))
+    if tag == "verificare":
+        mark = {"rulata_la": pd.Timestamp.now(tz="Europe/Bucharest").isoformat(timespec="seconds"),
+                "commit": git_commit(), "varianta_fixata": variants.get("fixat_la"),
+                "fortata": bool(previous), "rulari_anterioare": ([previous] + previous.get("rulari_anterioare", []))
+                if previous else [],
+                "acceptate_C": crit.loc[(crit["univers"] == "C") & crit["acceptat"], "varianta"].tolist()}
+        (out_dir / VERIF_MARK).write_text(json.dumps(mark, ensure_ascii=False, indent=2), encoding="utf-8")
+        if previous:
+            print(f"\nATENȚIE: rulare FORȚATĂ; verificarea fusese rulată pe {previous.get('rulata_la')}. "
+                  "Rezultatul primei rulări rămâne cel de referință.")
     print(f"\nScris în {out_dir}: observatii_{tag}.csv, rezumat_{tag}.csv, cincimi_pe_ani_{tag}.csv, "
-          f"acoperire_{tag}.csv, fara_date_{tag}.csv, sectoare_{tag}.csv")
+          f"acoperire_{tag}.csv, fara_date_{tag}.csv, sectoare_{tag}.csv, criterii_{tag}.csv"
+          + (f", {VERIF_MARK}" if tag == "verificare" else ""))
     return 0
 
 
