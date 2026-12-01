@@ -835,6 +835,12 @@ def main():
     curve_expect = {"AAPL": "SUA, titluri de stat 10 ani 4,20% − 3 luni 3,99%", "SAP.DE": "zona euro, curba titlurilor de stat AAA",
                     "SNP.RO": "România, titluri de stat 10 ani 7,12% (BCE) − ROBOR 3M 5,87% (Eurostat), 2026-08"}
     assert curve_expect["AAPL"] in page_text(), "lipsește curba SUA în ratingul AAPL"
+    news_caps = [str(c.value) for c in at.caption if "Media contribuțiilor de mai sus" in str(c.value)]
+    if news_caps:   # fluxul substitut poate să nu aibă știri despre AAPL; când are, lista reface scorul cardului
+        assert "= scorul din cardul „Analiză Sentiment AI”" in news_caps[0], news_caps[0]
+        print("Știri AAPL:", news_caps[0][:60])
+    else:
+        print("Știri AAPL: fără știri în fluxul substitut (media contribuțiilor nu se afișează)")
     metric_labels = [str(m.label) for m in at.metric]
     assert "Delta call / put" in metric_labels, f"lipsesc greeks la AAPL: {metric_labels}"
     rank_metric = next((m for m in at.metric if str(m.label) == "IV Rank"), None)
@@ -858,7 +864,11 @@ def main():
         expect = final_verdict(label, None)[0]
         banner = [t for t in texts if "Verdict (descriptiv)" in t]
         assert banner, f"lipsește bannerul verdictului la {sym}"
-        if label != "FAVORABIL":                     # la FAVORABIL eticheta depinde și de moment
+        if label.startswith("PROFIL "):              # SUA/UE (01.12.2026): „PROFIL … · TREND …”, trendul depinde de moment
+            expect = f"{label} · TREND "
+            assert expect in banner[0] and "CUMPĂR" not in banner[0] and "EVITĂ" not in banner[0], \
+                f"verdict {sym}: {label} → {expect}, pe pagină: {banner[0][:300]!r}"
+        elif label != "FAVORABIL":                   # la FAVORABIL eticheta depinde și de moment
             assert expect in banner[0], f"verdict {sym}: {label} → {expect}, pe pagină: {banner[0][:300]!r}"
         assert "Pasul 3 · Criteriile tale" in mets and "Pasul 4 · Evaluare (DCF)" in mets, f"lipsesc pașii 3–4 la {sym}"
         assert any(str(e.label).startswith("Criteriile tale") for e in at.expander), f"lipsește tabelul criteriilor la {sym}"
@@ -1216,10 +1226,10 @@ def main():
             assert wt.set_index("Simbol")["Data țintei"].to_dict() == {"MSFT": "01.10.2026", "TLV.RO": "N/A", "EGLN.L": "N/A", "SNP.RO": "N/A"}, wt["Data țintei"].tolist()
             assert set(wt["Status"]) <= {"✅ La/sub țintă", "🟡 Aproape (<5%)", "⏳ Peste țintă", "Fără preț", "Fără țintă"}
             assert wt.loc[wt["Simbol"] == "TLV.RO", "Preț Țintă 🎯"].iloc[0] == 25.5, "ținta „25,5” citită greșit"
-            # Moment automat (BVB cu etichetă testată, restul fără verdict); scorul fundamental doar la buton
+            # Moment automat (BVB cu etichetă testată, restul TREND … descriptiv, ca în Analiză); scorul fundamental doar la buton
             mom = wt.set_index("Simbol")["Moment"].to_dict()
             assert all(re.fullmatch(r"(FAVORABIL|NEUTRU|NEFAVORABIL) \d+,\d", mom[s]) for s in ("TLV.RO", "SNP.RO")), mom
-            assert all(re.fullmatch(r"\d+,\d · fără verdict", mom[s]) for s in ("MSFT", "EGLN.L")), mom
+            assert all(re.fullmatch(r"TREND (POZITIV|NECLAR|NEGATIV) \d+,\d", mom[s]) for s in ("MSFT", "EGLN.L")), mom
             assert set(wt["Scor fundamental"]) == {"—"}, wt["Scor fundamental"].tolist()
             next(b for b in at.button if b.label == "📊 Calculează scorurile fundamentale").click().run()
             check(at, "8. Watchlist (scoruri fundamentale)")
@@ -1229,7 +1239,7 @@ def main():
             print("Watchlist, scor fundamental:", fsc)
             assert fsc["TLV.RO"] == "N/A (bancă)", fsc       # TLV are șablon de bancă în fișierele simulate
             assert re.fullmatch(r"(FAVORABIL|NEUTRU|NEFAVORABIL|FĂRĂ TREAPTĂ) \d+", fsc["SNP.RO"]), fsc
-            assert all(re.fullmatch(r"(FAVORABIL|NEUTRU|NEFAVORABIL) \d+,\d · netestat|N/A.*", fsc[s]) for s in ("MSFT", "EGLN.L")), fsc
+            assert all(re.fullmatch(r"PROFIL (SOLID|MEDIU|SLAB|INCOMPLET) \d+,\d · descriptiv|N/A.*", fsc[s]) for s in ("MSFT", "EGLN.L")), fsc
             assert "—" not in fsc.values(), fsc
             assert any("calculate între" in str(c.value) for c in at.caption), "lipsește ora calculului scorurilor"
             # adăugarea unui simbol existent (cu litere mici și spații) e refuzată, cu mesaj

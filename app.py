@@ -80,8 +80,8 @@ import zipfile
 from analytics.risk import beta_benchmark, beta_weekly, beta_corr_weekly, jensen_alpha, performance_risk, common_day_correlation
 from analytics.risk import CORR_HIGH, CORR_MID, CORR_BANDS, correlation_band
 from analytics.audit import get_sector_benchmarks, generate_advanced_audit_v2
-from analytics.scoring import technical_subscore, technical_components, moment_label, rsi_description, explain_moment
-from analytics.decision import sentiment_band, news_window
+from analytics.scoring import technical_subscore, technical_components, moment_label, trend_label, rsi_description, explain_moment
+from analytics.decision import sentiment_band, news_window, contributions_mean
 from analytics import global_fundamental as gfund
 from analytics.bvb_fundamental import current_indicators, cross_section, verdict_banner, score_rank, explain_fundamental, piotroski_value_text, final_verdict, GN_LIMIT, TEST_NOTE
 from data.company_files import load_company, is_bank_template, ticker_from_title, period_label, FIELD_LABELS as COMPANY_FIELD_LABELS
@@ -848,7 +848,7 @@ def render_global_decision(real_sym, info, hist, risk_stats):
     close = hist["Close"] if hist is not None and not hist.empty else pd.Series(dtype=float)
     moment = technical_subscore(close)
     comp = technical_components(close, hist["RSI"].iloc[-1] if "RSI" in getattr(hist, "columns", []) else None)
-    m_label, m_color, m_note = moment_label(moment, False)
+    m_label, m_color, m_note = trend_label(moment)
     n_ok = sum(1 for p in res["pillars"] if p["score"] is not None)
     fund_detail = ("N/A" if res["score"] is None
                    else f"{score_ro(res['score'])}/100 · {n_ok} din {len(res['pillars'])} piloni cu date · descriptiv")
@@ -878,7 +878,7 @@ def render_global_decision(real_sym, info, hist, risk_stats):
     with e1:
         st.markdown(compact_html(f"""
             <div style="background:#161B22; border:1px solid #30363D; border-radius:10px; padding:12px 14px; height:100%;">
-                <div style="color:#C9D1D9; font-weight:bold; margin-bottom:6px;">Fundamental: compania stă {html.escape(res['label'].lower())} ({html.escape(fund_detail)})</div>
+                <div style="color:#C9D1D9; font-weight:bold; margin-bottom:6px;">Fundamental: {html.escape(res['label'].lower())} ({html.escape(fund_detail)})</div>
                 <ul style="margin:0; padding-left:18px; font-size:13px;">
                     {_li(["Puncte tari: " + s for s in strong], "#3FB950")}
                     {_li(["La mijloc: " + s for s in middle], "#D29922")}
@@ -923,7 +923,7 @@ def render_global_decision(real_sym, info, hist, risk_stats):
     st.caption("„Verdict final” de mai jos reia acest scor și momentul, fără să le recalculeze.")
     st.markdown("---")
     return {"is_bvb": False, "fund_label": res["label"], "fund_color": res["color"], "fund_score": res["score"],
-            "fund_detail": fund_detail, "fund_basis": "descriptiv, netestat", "moment": moment,
+            "fund_detail": fund_detail, "fund_basis": "descriptiv; testat pe SUA 2020–2026: fără putere de predicție", "moment": moment,
             "moment_label": m_label, "moment_color": m_color, "moment_detail": moment_detail,
             "moment_basis": "descriptiv, fără verdict",
             "pillars": [(p["label"], None if p["score"] is None else p["score"] * 100) for p in res["pillars"]],
@@ -5693,7 +5693,8 @@ GROWTH_HELP = {
           "majorare), valorile pe acțiune sunt N/A (nu se „corectează”).\n\n"
           "**Surse:** SUA (emitenți 10-K) — rapoartele 10-K depuse la SEC (XBRL), până la ~19 ani: 3, 5 și 10 ani; "
           "valorile pe acțiune = totalul ÷ acțiunile diluate, ajustate cu split-urile de după depunere; FCF pe medii de "
-          "3 ani la capete; **Consecvență** = anii cu creștere față de anul anterior din ultimii 10; o etichetă XBRL "
+          "3 ani la capete; cifra de afaceri SEC = eticheta `Revenues` (venituri totale; la unii emitenți include și alte "
+          "venituri — ex. XOM, cu 2–4% peste „Sales” de la Yahoo; la bănci = venituri nete); **Consecvență** = anii cu creștere față de anul anterior din ultimii 10; o etichetă XBRL "
           "schimbată cu valori diferite în interval → N/A. UE și emitenții străini (20-F) — situațiile anuale Yahoo "
           "(~4 ani → 3 ani). "
           "Dividendul SUA/UE — plățile Yahoo, pe ani calendaristici încheiați. BVB — fișierele „Analiză companii” "
@@ -7302,7 +7303,7 @@ def main():
                                 <div><span style='color:#8B949E;'>■</span> <b>−0,15 la +0,15:</b> Neutru</div>
                                 <div><span style='color:#F85149; opacity:0.7;'>■</span> <b>−0,25 la −0,15:</b> Pesimism</div>
                                 <div><span style='color:#F85149;'>■</span> <b>≤ −0,25:</b> Panică</div>
-                                <div style='color:#8B949E; font-size:12px;'>Praguri netestate; cu puține titluri, unul singur poate muta scorul.</div>
+                                <div style='color:#8B949E; font-size:12px;'>Praguri netestate; cu puține titluri, unul singur poate muta scorul. Contribuția fiecărui titlu e în „Ultimele știri”.</div>
                             </div>
                         </div>
                         """, unsafe_allow_html=True)
@@ -7775,21 +7776,30 @@ def main():
             # 7. Ultimele Știri (LOGICĂ REPARATĂ)
             st.subheader(f"📰 Ultimele Știri despre {real_sym}")
             if c_news_ai:
-                from ai_engine import get_gemini_sentiment_label # Importăm o singură dată
-                
-                for n in c_news_ai:
-                    # Obținem eticheta de la Gemini
-                    # Folosim 'with st.spinner' doar dacă vrei să vezi că lucrează
-                    label_txt, css_cls, icon = get_gemini_sentiment_label(n['title'])
+                from ai_engine import finbert_title_score
+                news_contribs = []
+                for i_n, n in enumerate(c_news_ai):
+                    # Eticheta FinBERT + contribuția titlului la scorul cardului „Analiză Sentiment AI” (±încrederea, 0 la neutru)
+                    label_txt, css_cls, icon, contrib = finbert_title_score(n['title'])
+                    if i_n < 10:   # cardul face media pe primele 10 titluri (analyze_sentiment_ai)
+                        news_contribs.append(contrib)
+                    contrib_txt = "" if contrib is None else f" {ro(contrib):+.2f}"
                     
                     c_t, c_i = st.columns([5, 1.2])
                     with c_t:
                         st.markdown(f"**[{n['title']}]({n['link']})**")
                         st.caption(f"{n['publisher']} • {n['date_str']}")
                     with c_i:
-                        # Folosim label_txt, variabila definită mai sus
-                        st.markdown(f'<span class="{css_cls}">{icon} {label_txt}</span>', unsafe_allow_html=True)
+                        st.markdown(f'<span class="{css_cls}">{icon} {label_txt}{contrib_txt}</span>', unsafe_allow_html=True,
+                                    help="Contribuția titlului la scorul de sentiment: +încrederea FinBERT la „pozitiv”, "
+                                         "−încrederea la „negativ”, 0 la „neutru”.")
                     st.divider()
+                c_mean, c_n = contributions_mean(news_contribs)
+                if c_mean is not None:
+                    miss = len(news_contribs) - c_n
+                    st.caption(f"Media contribuțiilor de mai sus: {ro(c_mean):+.2f} ({c_n} titluri"
+                               + (f"; {miss} fără etichetă, excluse" if miss else "")
+                               + ") = scorul din cardul „Analiză Sentiment AI”. Încrederea e a modelului, nu o probabilitate.")
         _an_timer.caption(f"⏱️ Pagina a rulat complet în {format_ro(time.perf_counter() - _an_t0, 1)} s, la {now_ro():%H:%M:%S}.")
                                 
     # ==================================================
@@ -10349,7 +10359,7 @@ def main():
                                                            "(câte din: preț > SMA 50, preț > SMA 200, SMA 50 > SMA 200) și a momentumului "
                                                            "12-1 (−30% → 0, +30% → 100), pe prețuri ajustate; RSI nu intră. BVB: eticheta pe "
                                                            "pragurile testate 2012–2025 (≥ 80 FAVORABIL, 40–80 NEUTRU, < 40 NEFAVORABIL). "
-                                                           "Celelalte piețe: fără verdict (testul pe SUA nu a găsit putere de predicție). "
+                                                           "Celelalte piețe: aceleași etichete ca în Analiză, descriptiv (≥ 80 TREND POZITIV, 40–80 TREND NECLAR, < 40 TREND NEGATIV; testul pe SUA nu a găsit putere de predicție). "
                                                            "N/A = istoric sub 50 de ședințe sau fără date. Nu se adună cu scorul fundamental."),
                     "Scor fundamental": st.column_config.Column(help="Scorul companiei, același ca în Analiză Companie. BVB: media "
                                                                      "percentilelor E/P, B/P, randament dividend și Piotroski simplificat față "

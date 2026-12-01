@@ -54,13 +54,13 @@ def _industrial(**kw):
 
 def test_scor_industrial_calculat_de_mana():
     # Datorie netă 0 → raport 0 → notă 1. Sănătate = (0,5 + 1 + 0,5) / 3 = 0,667
-    # Evaluare = DCF invers 0,5 (PEG, E/P/AAA și GN informative); calitate 6/9 = 0,667 → (0,5 + 0,667 + 0,667) / 3 = 0,6111 → 61,1 NEUTRU
+    # Evaluare = DCF invers 0,5 (PEG, E/P/AAA și GN informative); calitate 6/9 = 0,667 → (0,5 + 0,667 + 0,667) / 3 = 0,6111 → 61,1 PROFIL MEDIU
     res = fundamental_score(_industrial())
     by = {p["key"]: p["score"] for p in res["pillars"]}
     assert by["evaluare"] == pytest.approx(0.5, abs=1e-6)
     assert by["calitate"] == pytest.approx(6 / 9) and by["sanatate"] == pytest.approx(2 / 3)
-    assert res["score"] == pytest.approx(61.1) and res["label"] == "NEUTRU"
-    assert "descriptiv" in res["note"] and "2021–2026" in res["note"] and "−4,9%" in res["note"]
+    assert res["score"] == pytest.approx(61.1) and res["label"] == "PROFIL MEDIU"
+    assert "descriptiv" in res["note"] and "2020–2026" in res["note"] and "−0,003" in res["note"]
 
 
 def test_datorie_neta_ebitda_si_cazuri_limita():
@@ -88,11 +88,11 @@ def test_date_lipsa_nu_devin_zero():
 
 def test_banca_pbv_justificat():
     # ROE 12%, ke 10%, g 2%: P/BV justificat = 0,10 / 0,08 = 1,25. P/BV 1,0 → raport 0,8 → (0,8 − 1,3) / (0,7 − 1,3) = 0,833
-    # ROE − ke = +2 pp → (0,02 + 0,05) / 0,10 = 0,7. Scor (0,833 + 0,7) / 2 = 76,7 → FAVORABIL
+    # ROE − ke = +2 pp → (0,02 + 0,05) / 0,10 = 0,7. Scor (0,833 + 0,7) / 2 = 76,7 → PROFIL SOLID
     assert justified_pbv(0.12, 0.10) == pytest.approx(1.25)
     res = fundamental_score({"financial": True, "roe": 0.12, "ke": 0.10, "pbv": 1.0})
     assert [p["key"] for p in res["pillars"]] == ["evaluare", "rentabilitate"]
-    assert res["score"] == pytest.approx(76.7) and res["label"] == "FAVORABIL"
+    assert res["score"] == pytest.approx(76.7) and res["label"] == "PROFIL SOLID"
 
 
 def test_banca_roe_sub_g_si_ke_lipsa():
@@ -220,12 +220,22 @@ def test_statement_cagr_pe_2_sau_3_ani():
 
 def test_pilon_lipsa_scor_fara_verdict():
     # Decizia din 27.11: cu toți pilonii → verdict din benzi; fără Evaluare (DCF N/A, fără PEG) → scorul
-    # pe 2 piloni, eticheta „FĂRĂ VERDICT”, nota numește pilonul lipsă.
+    # pe 2 piloni, eticheta „PROFIL INCOMPLET” (fostul „FĂRĂ VERDICT”), nota numește pilonul lipsă.
     full = fundamental_score(_industrial())
-    assert full["label"] != "FĂRĂ VERDICT" and full["missing_pillars"] == []
+    assert full["label"] != "PROFIL INCOMPLET" and full["missing_pillars"] == []
     part = fundamental_score(_industrial(price=None, dcf_na="test", pe=None, eps_growth=None))
     pil = {p["key"]: p["score"] for p in part["pillars"]}
     assert pil["evaluare"] is None and pil["calitate"] is not None and pil["sanatate"] is not None
     assert part["score"] == pytest.approx(round((pil["calitate"] + pil["sanatate"]) / 2 * 100, 1))
-    assert part["label"] == "FĂRĂ VERDICT" and part["missing_pillars"] == ["Evaluare"]
+    assert part["label"] == "PROFIL INCOMPLET" and part["missing_pillars"] == ["Evaluare"]
     assert "lipsește pilonul Evaluare" in part["note"]
+
+
+def test_benzile_de_profil_si_nota_testului():
+    # Decizia din 01.12.2026: aceleași praguri 70 / 40, etichete de profil; nota dă rezultatul verificării SEC.
+    from analytics.global_fundamental import PROFILE_BANDS, TEST_NOTE
+    assert [(f, l) for f, l, _ in PROFILE_BANDS] == [(70.0, "PROFIL SOLID"), (40.0, "PROFIL MEDIU"), (0.0, "PROFIL SLAB")]
+    for needed in ("−0,003", "t −0,13", "3 din 6 ani", "fără putere de predicție", "UE: netestat"):
+        assert needed in TEST_NOTE
+    for word in ("FAVORABIL", "CUMPĂR", "EVITĂ"):
+        assert word not in TEST_NOTE.upper().replace("NEFAVORABIL", "")

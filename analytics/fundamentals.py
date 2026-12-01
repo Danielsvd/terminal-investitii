@@ -51,6 +51,11 @@ def _is_num(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def _positive(value):
+    """Valoarea, dacă e un număr finit > 0; altfel None (lipsă)."""
+    return value if _is_num(value) and value > 0 else None
+
+
 def _sorted_desc(df):
     """Coloanele ordonate de la cea mai recentă raportare la cea mai veche."""
     if df is None or not isinstance(df, pd.DataFrame) or df.empty:
@@ -752,7 +757,9 @@ def piotroski(annual_income, annual_balance, annual_cashflow, financial=False):
     ltd = [val(annual_balance, LONG_DEBT_ROWS, c) for c in (0, 1)]
     ca = [val(annual_balance, CURRENT_ASSETS_ROWS, c) for c in (0, 1)]
     cl = [val(annual_balance, CURRENT_LIABILITIES_ROWS, c) for c in (0, 1)]
-    shares = [val(annual_balance, SHARES_COUNT_ROWS, c) or val(annual_income, DILUTED_SHARES_ROWS, c) for c in (0, 1)]
+    # Un număr de acțiuni ≤ 0 e o eroare de date (ex. un fapt SEC raportat 0), nu o valoare: se tratează ca lipsă.
+    shares = [_positive(val(annual_balance, SHARES_COUNT_ROWS, c)) or _positive(val(annual_income, DILUTED_SHARES_ROWS, c))
+              for c in (0, 1)]
     cfo = val(annual_cashflow, CFO_ROWS, 0)
 
     roa = [_ratio(ni[c], ta[c]) for c in (0, 1)]

@@ -24,13 +24,14 @@ def test_characterize_bvb_neutru_moment_favorabil():
 
 def test_characterize_global_pillars_and_untested():
     pillars = [("Evaluare", 12), ("Calitate", 89), ("Sănătate", 100), ("Rentabilitate", None)]
-    txt = characterize(is_bvb=False, fund_label="NEUTRU", fund_score=66.8, moment_score=30,
+    txt = characterize(is_bvb=False, fund_label="PROFIL MEDIU", fund_score=66.8, moment_score=30,
                        pillars=pillars, n_alerts=2)
     assert "pe pilonii cu date (66,8/100)" in txt
     assert "; trendul e negativ (30,0/100)." in txt
     assert "Punct tare: Sănătate 100/100; punct slab: Evaluare 12/100." in txt
     assert "2 alerte de context" in txt
-    assert txt.endswith("(netestat).")
+    assert "Fundamental, compania e la mijloc pe pilonii cu date (66,8/100)" in txt
+    assert txt.endswith("nici momentul n-au prezis randamentul; UE netestat.")
 
 
 @pytest.mark.parametrize("label, score, conn, cons", [
@@ -147,7 +148,7 @@ def test_verdict_note_bvb_testat_sua_descriptiv():
     _, _, hist = bvb_two_step(2, 85)                                  # FAVORABIL + moment ≥ 80
     note = verdict_note(True, hist)
     assert "testată pe BVB" in note and "+9,2%" in note and "N = 386" in note
-    assert "putere de predicție" in verdict_note(False) and "UE netestat" in verdict_note(False)
+    assert "n-au prezis randamentul" in verdict_note(False) and "UE netestat" in verdict_note(False)
 
 
 def test_indatorarea_datorii_pe_active_cu_levierul_echivalent():
@@ -179,3 +180,57 @@ def test_news_window():
     assert news_window(items) == "3 titluri, 10.11–13.11"
     assert news_window([{"date_str": "2026-11-13 18:00"}]) == "1 titlu, 13.11"
     assert news_window([]) == "0 titluri"
+
+
+def test_final_verdict_sua_ue_profil_si_trend_fara_indemn():
+    # Decizia din 01.12.2026: la SUA/UE cardul de verdict arată profilul și trendul; culoarea e a profilului.
+    from analytics.decision import final_verdict
+    assert final_verdict("PROFIL SOLID", 85) == ("PROFIL SOLID · TREND POZITIV", "up")
+    assert final_verdict("PROFIL SOLID", 79.9) == ("PROFIL SOLID · TREND NECLAR", "up")
+    assert final_verdict("PROFIL MEDIU", 40) == ("PROFIL MEDIU · TREND NECLAR", "warn")
+    assert final_verdict("PROFIL SLAB", 39.9) == ("PROFIL SLAB · TREND NEGATIV", "down")
+    assert final_verdict("PROFIL SLAB", 95) == ("PROFIL SLAB · TREND POZITIV", "down")
+    assert final_verdict("PROFIL INCOMPLET", None) == ("PROFIL INCOMPLET · TREND N/A", "muted")
+    for prof in ("PROFIL SOLID", "PROFIL MEDIU", "PROFIL SLAB", "PROFIL INCOMPLET"):
+        for m in (None, 10, 60, 95):
+            label = final_verdict(prof, m)[0]
+            assert "CUMPĂR" not in label and "EVITĂ" not in label and "URMĂRIT" not in label
+    # BVB neschimbat
+    assert final_verdict("FAVORABIL", 85) == ("CANDIDAT DE CUMPĂRARE", "up")
+
+
+def test_characterize_profil_sua_fara_candidat_si_incomplet():
+    txt = characterize(is_bvb=False, fund_label="PROFIL SOLID", fund_score=75, moment_score=20)
+    assert "compania arată bine" in txt and ", dar " in txt
+    assert "Profilul e solid, dar prețul e încă în scădere." in txt and "candidat" not in txt
+    txt2 = characterize(is_bvb=False, fund_label="PROFIL SOLID", fund_score=75, moment_score=60)
+    assert "Profilul e solid; tehnicul nu confirmă o direcție." in txt2
+    inc = characterize(is_bvb=False, fund_label="PROFIL INCOMPLET", fund_score=61.5, moment_score=90)
+    assert inc.startswith("Fundamental, profil incomplet: un pilon nu are date, iar scorul pe ceilalți e 61,5/100; "
+                          "trendul și momentumul sunt pozitive (90,0/100).")
+    # BVB: textul „candidat” rămâne
+    bvb = characterize(is_bvb=True, fund_label="FAVORABIL", fund_score=80, moment_score=60)
+    assert "Compania e candidat; momentul intrării nu e confirmat de tehnic." in bvb
+
+
+# --- Contribuția fiecărui titlu la scorul de sentiment (01.12) ---
+
+def test_finbert_contributie_pe_titlu():
+    from analytics.decision import finbert_contribution
+    assert finbert_contribution("positive", 0.92) == 0.92
+    assert finbert_contribution("negative", 0.81) == -0.81
+    assert finbert_contribution("neutral", 0.77) == 0.0
+    assert finbert_contribution("neutral", None) == 0.0          # la neutru încrederea nu contează
+    assert finbert_contribution("positive", None) is None         # lipsă, nu 0
+    assert finbert_contribution("LABEL_7", 0.9) is None
+
+
+def test_media_contributiilor_reface_scorul():
+    from analytics.decision import contributions_mean
+    # 7 titluri: (0,90 − 0,95 − 0,88 + 0 + 0 + 0 + 0) / 7 = −0,93 / 7 = −0,1329
+    m, n = contributions_mean([0.90, -0.95, -0.88, 0.0, 0.0, 0.0, 0.0])
+    assert n == 7 and abs(m - (-0.93 / 7)) < 1e-12
+    m, n = contributions_mean([0.5, None, -0.1])                  # titlul fără etichetă e exclus
+    assert n == 2 and abs(m - 0.2) < 1e-12
+    assert contributions_mean([None]) == (None, 0)
+    assert contributions_mean([]) == (None, 0)

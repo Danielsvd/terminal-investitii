@@ -162,7 +162,7 @@ def test_moment_cells_pret_constant():
     c = _closes(**{"TLV.RO": lambda i: np.full(len(i), 30.0), "AAPL": lambda i: np.full(len(i), 200.0)})
     cells = wl.moment_cells(c, ["TLV.RO", "AAPL", "LIPSA"])
     assert cells["TLV.RO"] == "NEFAVORABIL 25,0"
-    assert cells["AAPL"] == "25,0 · fără verdict"
+    assert cells["AAPL"] == "TREND NEGATIV 25,0"     # SUA: aceleași etichete ca în Analiză (01.12)
     assert cells["LIPSA"] == "N/A"
 
 
@@ -178,7 +178,15 @@ def test_fundamental_cells():
     assert wl.bvb_fundamental_cell(72.4, 2.0) == "FAVORABIL 72"
     assert wl.bvb_fundamental_cell(55.0, np.nan) == "FĂRĂ TREAPTĂ 55"
     assert wl.bvb_fundamental_cell(np.nan, 1.0) == "N/A"
-    assert wl.global_fundamental_cell(63.0, "NEUTRU") == "NEUTRU 63,0 · netestat"
-    # 69,6 e sub pragul 70 (NEUTRU): fără zecimală ar fi apărut „NEUTRU 70”, în contradicție cu banda
-    assert wl.global_fundamental_cell(69.6, "NEUTRU") == "NEUTRU 69,6 · netestat"
+    assert wl.global_fundamental_cell(63.0, "PROFIL MEDIU") == "PROFIL MEDIU 63,0 · descriptiv"
+    # 69,6 e sub pragul 70 (PROFIL MEDIU): fără zecimală ar fi apărut „70”, în contradicție cu banda
+    assert wl.global_fundamental_cell(69.6, "PROFIL MEDIU") == "PROFIL MEDIU 69,6 · descriptiv"
     assert wl.global_fundamental_cell(None, "DATE INSUFICIENTE") == "N/A"
+
+
+def test_moment_cells_sua_trend_ca_in_analiza():
+    # +0,2%/zi: scor 100 → SUA „TREND POZITIV 100,0” (aceeași valoare și etichetă ca în cardul de scor din Analiză)
+    c = _closes(**{"AAPL": lambda i: 200 * 1.002 ** i, "SAP.DE": lambda i: 100 * 1.002 ** i})
+    cells = wl.moment_cells(c, ["AAPL", "SAP.DE"])
+    assert cells["AAPL"] == "TREND POZITIV 100,0"
+    assert cells["SAP.DE"] == "TREND POZITIV 100,0"

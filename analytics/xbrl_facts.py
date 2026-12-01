@@ -20,7 +20,9 @@ Reguli (D2–D5), corectate după proba din 27.11.2026 (52 de simboluri):
     corectează cu un multiplu de 1.000 când profit / EPS raportat confirmă scara (`scale_fixed`).
   * Lipsă = None / NaN, niciodată 0.
 """
+import bisect
 import math
+from contextlib import contextmanager
 from datetime import date, timedelta
 
 import pandas as pd
@@ -31,6 +33,7 @@ FOREIGN_FORMS = ("20-F", "20-F/A", "40-F", "40-F/A")
 SEAM_TOL = 0.01                 # la schimbarea etichetei: diferență > 1% între etichete → conflict
 TTM_CHECK_TOL = 0.005           # TTM la încheierea anului vs. valoarea anuală
 EPS_TOL = 0.02                  # EPS calculat vs. raportat
+BASIC_EPS_TOL = 0.005           # EPS de bază = EPS diluat (rotunjite la cenți) → acțiunile de bază țin loc de diluate
 SCALE_TOL = 0.05                # scara acțiunilor: raportul trebuie să fie 1.000^k cu cel mult 5% abatere
 Q_DAYS = (80, 100)
 H_DAYS = (170, 190)
@@ -62,6 +65,14 @@ CONCEPTS = {
     "shares_diluted": ("shares", "duration", [
         ("us-gaap", "WeightedAverageNumberOfDilutedSharesOutstanding"),
         ("us-gaap", "WeightedAverageNumberOfShareOutstandingBasicAndDiluted"),   # ex. XOM: o singură cifră
+    ]),
+    # acțiunile medii DE BAZĂ și EPS-ul de bază: folosite doar când acțiunile diluate lipsesc și EPS diluat = EPS de bază
+    # (XOM din 2014 raportează doar media de bază; diluarea e zero) — vezi `annual_table`
+    "shares_basic": ("shares", "duration", [
+        ("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic"),
+    ]),
+    "eps_basic": ("USD/shares", "duration", [
+        ("us-gaap", "EarningsPerShareBasic"),
     ]),
     # rezerva profitului atribuibil (unele companii nu etichetează NetIncomeLoss: AVGO, OXY, VG):
     # profitul total minus partea minoritarilor
@@ -115,6 +126,64 @@ CONCEPTS = {
         ("us-gaap", "CommonStockSharesOutstanding"),
     ]),
 }
+# Indicatorii de mai sus servesc cardul Creștere și sunt singurii păstrați de `sec_xbrl.slim()` implicit (memoria
+# aplicației). Cei de mai jos (Faza 3c) servesc doar adaptorul SEC → situații în formatul Yahoo
+# (`analytics/sec_statements.py`), folosit de testul istoric; aceleași reguli (ancorare, cusătură 1%, USD, ani din 10-K).
+CARD_INDICATORS = tuple(CONCEPTS)
+STATEMENT_CONCEPTS = {
+    "assets": ("USD", "instant", [("us-gaap", "Assets")]),
+    "assets_current": ("USD", "instant", [("us-gaap", "AssetsCurrent")]),
+    "liabilities_current": ("USD", "instant", [("us-gaap", "LiabilitiesCurrent")]),
+    "liabilities": ("USD", "instant", [("us-gaap", "Liabilities")]),
+    # rezerva datoriilor totale: (datorii + capitaluri) − capitaluri inclusiv minoritarii (marcată în adaptor)
+    "liabilities_and_equity": ("USD", "instant", [("us-gaap", "LiabilitiesAndStockholdersEquity")]),
+    "equity_total": ("USD", "instant", [
+        ("us-gaap", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"),
+    ]),
+    "retained_earnings": ("USD", "instant", [("us-gaap", "RetainedEarningsAccumulatedDeficit")]),
+    "inventory": ("USD", "instant", [("us-gaap", "InventoryNet")]),
+    "st_investments": ("USD", "instant", [
+        ("us-gaap", "ShortTermInvestments"),
+        ("us-gaap", "MarketableSecuritiesCurrent"),
+    ]),
+    # datoria curentă: DebtCurrent include împrumuturile pe termen scurt; altfel partea curentă a datoriei pe termen
+    # lung + împrumuturile pe termen scurt (sau, fără ele, efectele comerciale) — regula e în adaptor
+    "debt_current": ("USD", "instant", [("us-gaap", "DebtCurrent")]),
+    "ltd_current": ("USD", "instant", [
+        ("us-gaap", "LongTermDebtCurrent"),
+        ("us-gaap", "LongTermDebtAndCapitalLeaseObligationsCurrent"),
+    ]),
+    "st_borrowings": ("USD", "instant", [("us-gaap", "ShortTermBorrowings")]),
+    "commercial_paper": ("USD", "instant", [("us-gaap", "CommercialPaper")]),
+    "ltd_noncurrent": ("USD", "instant", [
+        ("us-gaap", "LongTermDebtNoncurrent"),
+        ("us-gaap", "LongTermDebtAndCapitalLeaseObligations"),
+    ]),
+    # acțiunile în circulație la data bilanțului (NU dei:EntityCommonStockSharesOutstanding, care e la data copertei)
+    "shares_out_bs": ("shares", "instant", [("us-gaap", "CommonStockSharesOutstanding")]),
+    "operating_income": ("USD", "duration", [("us-gaap", "OperatingIncomeLoss")]),
+    "gross_profit": ("USD", "duration", [("us-gaap", "GrossProfit")]),
+    "cost_of_revenue": ("USD", "duration", [
+        ("us-gaap", "CostOfRevenue"),
+        ("us-gaap", "CostOfGoodsAndServicesSold"),
+    ]),
+    "interest_expense": ("USD", "duration", [
+        ("us-gaap", "InterestExpense"),
+        ("us-gaap", "InterestExpenseNonoperating"),
+        ("us-gaap", "InterestExpenseDebt"),
+    ]),
+    "pretax_income": ("USD", "duration", [
+        ("us-gaap", "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"),
+        ("us-gaap", "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"),
+    ]),
+    "tax_provision": ("USD", "duration", [("us-gaap", "IncomeTaxExpenseBenefit")]),
+    "dna": ("USD", "duration", [
+        ("us-gaap", "DepreciationDepletionAndAmortization"),
+        ("us-gaap", "DepreciationAndAmortization"),
+        ("us-gaap", "DepreciationAmortizationAndAccretionNet"),
+    ]),
+}
+CONCEPTS.update(STATEMENT_CONCEPTS)
 PPE_CAPEX = "PaymentsToAcquirePropertyPlantAndEquipment"
 # indicatori la care ancora e eticheta cu valoarea (absolută) cea mai mare în perioada recentă, nu prima din listă:
 # la petrol și gaze, capex-ul pe proprietăți petroliere e mai mare decât cel pe PP&E (DVN: 7,45 vs. 3,65 mld.)
@@ -124,7 +193,7 @@ DURATION_INDICATORS = tuple(k for k, v in CONCEPTS.items() if v[1] == "duration"
 INSTANT_INDICATORS = tuple(k for k, v in CONCEPTS.items() if v[1] == "instant")
 # nu se adună pe trimestre: EPS-ul anual ≠ suma EPS-urilor trimestriale; acțiunile sunt medii.
 # Dividendul pe acțiune SE adună (plățile din an).
-NON_ADDITIVE = ("eps_diluted", "shares_diluted")
+NON_ADDITIVE = ("eps_diluted", "shares_diluted", "eps_basic", "shares_basic")
 
 _COLS = ["prio", "concept", "start", "end", "days", "val", "form", "filed", "accn"]
 _OUT = ["val", "start", "filed", "accn", "concept", "conflict"]
@@ -174,6 +243,52 @@ def filer_kind(cf):
     if forms & set(FOREIGN_FORMS) or "ifrs-full" in facts:
         return "20-F"
     return None
+
+
+# --- Memorare opțională (testul istoric: aceeași companie la zeci de date) -------------------------------------
+# Rezultatul lui `annual` / `instants` depinde doar de faptele indicatorului cunoscute la `asof`, deci de ultima dată
+# `available_on` ≤ `asof` a acelor fapte. În `memo_scope()` rezultatele se refolosesc pe cheia (JSON, indicator,
+# formulare, acea dată). În afara lui (aplicația, jobul) nu se schimbă nimic. Valorile întoarse nu trebuie modificate.
+_MEMO = None
+
+
+@contextmanager
+def memo_scope():
+    """Activează memorarea pentru apelurile din bloc (aceleași rezultate, mai puține recalculări)."""
+    global _MEMO
+    old, _MEMO = _MEMO, {}
+    try:
+        yield
+    finally:
+        _MEMO = old
+
+
+def _effective(cf, indicator, asof, forms):
+    """Cheia de memorare: ultima dată `available_on` ≤ `asof` a faptelor indicatorului (None = niciuna / toate)."""
+    key = ("dates", id(cf), indicator, forms)
+    dates = _MEMO.get(key)
+    if dates is None:
+        unit, _, concepts = CONCEPTS[indicator]
+        facts = (cf or {}).get("facts") or {}
+        ds = set()
+        for tax, name in concepts:
+            for r in ((facts.get(tax) or {}).get(name) or {}).get("units", {}).get(unit) or []:
+                if r.get("form") in forms and r.get("filed"):
+                    ds.add(available_on(r["filed"]))
+        dates = _MEMO[key] = sorted(ds)
+    if asof is None:
+        return "all"
+    i = bisect.bisect_right(dates, _day(asof)) - 1
+    return dates[i] if i >= 0 else "none"
+
+
+def _memo_get(cf, kind, indicator, asof, forms, compute):
+    if _MEMO is None:
+        return compute()
+    key = (kind, id(cf), indicator, forms, _effective(cf, indicator, asof, forms))
+    if key not in _MEMO:
+        _MEMO[key] = compute()
+    return _MEMO[key]
 
 
 def raw_facts(cf, indicator, asof=None, forms=FORMS):
@@ -274,9 +389,12 @@ def annual(cf, indicator, asof=None):
     Coloane: `val, start, filed, accn, concept, conflict`."""
     if CONCEPTS[indicator][1] != "duration":
         raise ValueError(f"{indicator}: indicator de bilanț; folosește balance_at_year_end()")
-    raw = raw_facts(cf, indicator, asof, forms=ANNUAL_FORMS)
-    raw = raw[raw["days"].apply(lambda d: _in(d, FY_DAYS))]
-    return _frame(_resolve(raw, anchor_max=indicator in ANCHOR_MAX))
+
+    def compute():
+        raw = raw_facts(cf, indicator, asof, forms=ANNUAL_FORMS)
+        raw = raw[raw["days"].apply(lambda d: _in(d, FY_DAYS))]
+        return _frame(_resolve(raw, anchor_max=indicator in ANCHOR_MAX))
+    return _memo_get(cf, "annual", indicator, asof, ANNUAL_FORMS, compute)
 
 
 def fiscal_year_ends(cf, asof=None):
@@ -291,10 +409,13 @@ def instants(cf, indicator, asof=None):
     """Valorile de bilanț (la o dată), indexate pe dată, ultima versiune cunoscută la `asof`."""
     if CONCEPTS[indicator][1] != "instant":
         raise ValueError(f"{indicator}: indicator de flux; folosește annual() / quarterly()")
-    df = raw_facts(cf, indicator, asof)
-    if df.empty:
-        return _empty()
-    return _frame(_resolve(df.assign(start=None)))
+
+    def compute():
+        df = raw_facts(cf, indicator, asof)
+        if df.empty:
+            return _empty()
+        return _frame(_resolve(df.assign(start=None)))
+    return _memo_get(cf, "instants", indicator, asof, FORMS, compute)
 
 
 def balance_at_year_end(cf, indicator, asof=None, ends=None):
@@ -417,7 +538,8 @@ def annual_table(cf, asof=None, splits=None):
     eps (= profit pentru acționarii comuni / acțiuni), eps_reported (ajustat), eps_check, revenue_ps, fcf_ps, bvps,
     dps (ajustat; din trimestre când lipsește anualul), filed (cel mai recent raport folosit), conflicts (indicatorii
     cu cusătură în conflict), scale_fixed (scara acțiunilor corectată), ni_proxy (profitul = profit total − partea
-    minoritarilor, fiindcă NetIncomeLoss lipsește). Lipsă = NaN."""
+    minoritarilor, fiindcă NetIncomeLoss lipsește), shares_basic_used (acțiunile diluate lipsesc; s-au luat cele de
+    bază, fiindcă EPS diluat raportat = EPS de bază raportat în același an, deci diluarea e nulă). Lipsă = NaN."""
     ends = fiscal_year_ends(cf, asof)
     if not ends:
         return pd.DataFrame()
@@ -439,6 +561,25 @@ def annual_table(cf, asof=None, splits=None):
     for ind in ("revenue", "net_income", "net_income_common", "cfo", "capex", "capex_software", "sbc",
                 "eps_diluted", "shares_diluted", "dps"):
         put(ind, annual(cf, ind, asof))
+
+    # acțiunile diluate lipsă: media de bază, DOAR dacă EPS diluat raportat = EPS de bază raportat (diluare nulă,
+    # inclusiv anii cu pierdere, unde diluatul = baza prin definiție). Altfel rămân lipsă (nu se presupune diluare 0).
+    sb, eb = annual(cf, "shares_basic", asof), annual(cf, "eps_basic", asof)
+    t["shares_basic_used"] = False
+    used = []
+    for e in ends:
+        if (not pd.isna(t.loc[e, "shares_diluted"]) or e not in sb.index or e not in eb.index
+                or pd.isna(t.loc[e, "eps_diluted"])):
+            continue
+        if abs(eb.loc[e, "val"] - t.loc[e, "eps_diluted"]) > BASIC_EPS_TOL:
+            continue
+        t.loc[e, "shares_diluted"] = sb.loc[e, "val"]
+        t.loc[e, "shares_basic_used"] = True
+        filed[e] = max(filed[e] or sb.loc[e, "filed"], sb.loc[e, "filed"])
+        used.append(e)
+    if used:                                             # data depunerii acțiunilor de bază → split-urile ulterioare
+        prev = frames["shares_diluted"]                  # gol (ex. XOM 2014–2025): fără concat (avertisment pandas)
+        frames["shares_diluted"] = (sb.loc[used] if prev.empty else pd.concat([prev, sb.loc[used]])).sort_index()
 
     # profitul atribuibil lipsă: profitul total − partea minoritarilor (o singură etichetă sau suma celor două)
     pl = annual(cf, "profit_loss", asof)
