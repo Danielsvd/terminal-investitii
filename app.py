@@ -81,7 +81,7 @@ from analytics.risk import beta_benchmark, beta_weekly, beta_corr_weekly, jensen
 from analytics.risk import CORR_HIGH, CORR_MID, CORR_BANDS, correlation_band
 from analytics.audit import get_sector_benchmarks, generate_advanced_audit_v2
 from analytics.scoring import technical_subscore, technical_components, moment_label, trend_label, rsi_description, explain_moment
-from analytics.decision import sentiment_band, news_window, contributions_mean
+from analytics.decision import sentiment_band, news_window, contributions_mean, news_sentiment_sentence
 from analytics import global_fundamental as gfund
 from analytics.bvb_fundamental import current_indicators, cross_section, verdict_banner, score_rank, explain_fundamental, piotroski_value_text, final_verdict, GN_LIMIT, TEST_NOTE
 from data.company_files import load_company, is_bank_template, ticker_from_title, period_label, FIELD_LABELS as COMPANY_FIELD_LABELS
@@ -7729,22 +7729,17 @@ def main():
                 # --- BULLET 2: Sentimentul Știrilor (Context) ---
                 c_news_ai = get_company_news_rss(real_sym, names=(info.get('longName'), info.get('shortName')))
                 if c_news_ai:
-                    top_news = html.escape(str(c_news_ai[0]['title']))   # text extern în HTML
-                    from ai_engine import analyze_sentiment_ai
+                    from ai_engine import analyze_sentiment_ai, finbert_title_score
                     s_score = analyze_sentiment_ai(c_news_ai)
-                    
-                    if s_score is None:
+                    # Exemplul se potrivește cu eticheta (01.12): titlurile din scor (primele 10) cu contribuția lor FinBERT
+                    s_items = [(n['title'], finbert_title_score(n['title'])[3]) for n in c_news_ai[:10]] if s_score is not None else []
+                    s_lvl, s_txt = news_sentiment_sentence(s_score, s_items)
+                    if s_lvl is None:
                         bullets.append({"icon": "➡️", "color": "#8B949E",
                                         "text": "Sentimentul știrilor nu a putut fi calculat acum (FinBERT indisponibil)."})
-                    elif s_score > 0.15:
-                        text_news = f"Sentimentul media general este optimist. Atenția presei este captată de evoluții pozitive, un catalizator recent fiind: «{top_news}»."
-                        bullets.append({"icon": "↗️", "color": "#3FB950", "text": text_news})
-                    elif s_score < -0.15:
-                        text_news = f"Narațiunea mediatică este dominată de îngrijorări sau reglementări stricte. Titlurile recente reflectă pesimism, precum: «{top_news}»."
-                        bullets.append({"icon": "↘️", "color": "#F85149", "text": text_news})
                     else:
-                        text_news = f"Acoperirea în presă este neutră în știrile recente, fără șocuri reputaționale majore. Subiectul momentului: «{top_news}»."
-                        bullets.append({"icon": "➡️", "color": "#8B949E", "text": text_news})
+                        icon_c = {"up": ("↗️", "#3FB950"), "down": ("↘️", "#F85149")}.get(s_lvl, ("➡️", "#8B949E"))
+                        bullets.append({"icon": icon_c[0], "color": icon_c[1], "text": html.escape(s_txt)})   # titluri RSS în HTML
 
                 # --- BULLET 3: Volatilitate / Risc (Analiză Beta) ---
                 if beta is not None and beta > 1.3:

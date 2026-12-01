@@ -234,3 +234,40 @@ def test_media_contributiilor_reface_scorul():
     assert n == 2 and abs(m - 0.2) < 1e-12
     assert contributions_mean([None]) == (None, 0)
     assert contributions_mean([]) == (None, 0)
+
+
+# --- Fraza despre știri din „Prezentare generală” și steagul din Context: aceleași 5 trepte, exemplul potrivit (01.12) ---
+
+def test_fraza_stiri_neutru_arata_ambele_extreme():
+    from analytics.decision import news_sentiment_sentence
+    # AAPL 01.12: −0,95 + 0,90 − 0,94 + 4 × 0 = −0,99 / 7 = −0,14 → Neutru
+    items = [("Apple Stocks Move Lower", -0.95), ("AI Adoption Drives Growth", 0.90), ("What Could Derail", -0.94),
+             ("Burry 1", 0.0), ("Burry 2", 0.0), ("Tariffs", 0.0), ("Burry 3", 0.0)]
+    lvl, txt = news_sentiment_sentence(-0.99 / 7, items)
+    assert lvl == "muted"
+    assert txt.startswith("Sentimentul știrilor recente: neutru (−0,14, media pe 7 titluri).") or \
+        txt.startswith("Sentimentul știrilor recente: neutru (-0,14, media pe 7 titluri).")
+    assert "cel mai pozitiv «AI Adoption Drives Growth» (+0,90)" in txt
+    assert "cel mai negativ «Apple Stocks Move Lower»" in txt and "0,95" in txt
+
+
+def test_fraza_stiri_exemplul_are_semnul_etichetei():
+    from analytics.decision import news_sentiment_sentence
+    items = [("primul, negativ", -0.60), ("pozitiv mic", 0.50), ("pozitiv mare", 0.95), ("neutru", 0.0)]
+    lvl, txt = news_sentiment_sentence(0.2125, items)       # (−0,60 + 0,50 + 0,95) / 4 = 0,2125 → Optimism
+    assert lvl == "up" and "optimism" in txt and "«pozitiv mare» (+0,95)" in txt and "primul" not in txt
+    lvl, txt = news_sentiment_sentence(-0.30, [("bun", 0.2), ("rău", -0.8)])
+    assert lvl == "down" and "panică" in txt and "«rău»" in txt and "«bun»" not in txt
+    lvl, txt = news_sentiment_sentence(0.0, [("a", 0.0), ("b", None)])
+    assert lvl == "muted" and txt.endswith("Toate titlurile sunt neutre.")
+    assert news_sentiment_sentence(None, items) == (None, None)
+
+
+def test_steag_stiri_cinci_trepte():
+    from analytics.decision import context_flags
+    by = lambda s: {f["title"]: f for f in context_flags(is_bvb=False, sentiment=s, n_news=7)}["Știri"]
+    assert by(0.30)["level"] == "pozitiv" and "euforie media" in by(0.30)["text"]
+    assert by(0.20)["level"] == "pozitiv" and "sentiment optimism" in by(0.20)["text"]
+    assert by(-0.14)["level"] == "info" and "sentiment neutru" in by(-0.14)["text"]
+    assert by(-0.20)["level"] == "atentie" and "sentiment pesimism" in by(-0.20)["text"]
+    assert by(-0.30)["level"] == "atentie" and "sentiment panică" in by(-0.30)["text"]
