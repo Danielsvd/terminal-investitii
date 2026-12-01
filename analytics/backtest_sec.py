@@ -281,3 +281,39 @@ def sector_rank_score(df, score_col, sector_col="sector", min_n=MIN_SYMBOLS_PER_
 __all__ = ["yahoo_symbol", "intervals_from_snapshots", "members_at", "current_members", "accept_mapping",
            "forward_return_at", "add_median_excess", "newey_west_t", "ic_series", "ic_summary",
            "quintile_spread_by_year", "band_medians", "sector_rank_score", "variant4_score", "acceptance"]
+
+
+# --- Varianta A (decizia lui Daniel, 01.12.2026): scorul de azi pe un univers nevăzut ---------------------------
+# Membrii de azi ai S&P 400 și S&P 600 (liste publice, Wikipedia), fără companiile care au fost în S&P 500 în
+# perioada testelor anterioare (ele au fost deja văzute). Universul are survivorship bias (lipsesc firmele ieșite).
+
+SYMBOL_COLUMNS = ("symbol", "ticker symbol", "ticker")
+
+
+def parse_constituent_tables(tables, index_name):
+    """(simbol, nume, indice) din tabelele HTML ale unei liste de membri: prima tabelă cu o coloană
+    „Symbol” / „Ticker symbol” / „Ticker”. Numele: coloana „Security” / „Company”, altfel gol.
+    Simbolurile se curăță (spații, note de subsol „[1]”) și se dedublează. Fără tabelă potrivită → ValueError."""
+    for t in tables:
+        cols = {str(c).strip().lower(): c for c in t.columns}
+        sym_col = next((cols[k] for k in SYMBOL_COLUMNS if k in cols), None)
+        if sym_col is None:
+            continue
+        name_col = next((cols[k] for k in ("security", "company") if k in cols), None)
+        out = pd.DataFrame({
+            "simbol": t[sym_col].astype(str).str.replace(r"\[.*?\]", "", regex=True).str.strip().str.upper(),
+            "nume": t[name_col].astype(str).str.strip() if name_col is not None else "",
+            "indice": index_name})
+        out = out[out["simbol"].str.fullmatch(r"[A-Z][A-Z0-9.\-]*")]
+        return out.drop_duplicates("simbol").reset_index(drop=True)
+    raise ValueError(f"{index_name}: nicio tabelă cu coloana Symbol / Ticker")
+
+
+def unseen_universe(symbols, sp500_intervals):
+    """(păstrate, excluse): simbolurile care nu apar în niciun interval S&P 500 din fișierul testelor anterioare
+    (comparat în forma Yahoo, BRK.B = BRK-B). Excluse = deja văzute în construire / verificare."""
+    seen = {yahoo_symbol(s) for s in sp500_intervals["simbol"]}
+    keep, drop = [], []
+    for s in sorted({yahoo_symbol(x) for x in symbols}):
+        (drop if s in seen else keep).append(s)
+    return keep, drop

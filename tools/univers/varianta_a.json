@@ -1,0 +1,28 @@
+{
+  "descriere": "Varianta A: scorul SUA de azi, NESCHIMBAT, testat pe un univers nevăzut (companii americane mijlocii și mici). Fixat ÎNAINTE de rulare; nu se mai schimbă după verificarea A.",
+  "fixat_la": "2026-12-01",
+  "decis_de": "Daniel, 01.12.2026: varianta A, universul = membrii de azi S&P 400 + 600, aceleași criterii ca la verificarea S&P 500",
+  "baza": "claude/propunere_verdict_sua_2026-12-01.md; verificarea S&P 500 din 01.12.2026 (toate variantele respinse)",
+  "univers": {
+    "fisier": "tools/cache/univers/sp400_600_azi.csv (tools/univers/sp_midsmall_din_wikipedia.py)",
+    "excluse": "orice simbol din tools/univers/sp500_intervale.csv (deja văzut în testele S&P 500)",
+    "limita": "membrii de azi: survivorship bias (lipsesc companiile ieșite din indici sau delistate)"
+  },
+  "faza_verificare": {"de_la": "2020-01-01", "pana_la": "ultima dată cu prețuri"},
+  "variante": {
+    "v1": {"coloana": "fund_score", "descriere": "scorul fundamental de azi (aceleași funcții ca aplicația), neschimbat"}
+  },
+  "benzi": {"praguri": [40, 70], "etichete": ["PROFIL SLAB", "PROFIL MEDIU", "PROFIL SOLID"]},
+  "exces": "randamentul minus mediana celorlalte companii din grup (data; data + sector), fără compania însăși",
+  "criterii": {
+    "sursa": "aceleași ca la verificarea S&P 500 (claude/propunere_faza3_xbrl_2026-11-27.md §10.3)",
+    "univers_decizie": "B",
+    "orizont_luni": 12,
+    "trunchiate": "cu",
+    "ic_mediu_minim": 0.0,
+    "t_newey_west_minim": 2.0,
+    "ani_sus_bate_jos": "cel puțin 4 din 6 (aceeași proporție dacă numărul de ani diferă)",
+    "benzi_monotone": "PROFIL SOLID > PROFIL MEDIU > PROFIL SLAB la mediana excesului față de univers"
+  },
+  "construire_a": "2012–2019 pe același univers: DOAR verificare a lanțului de calcul, informativ; nu schimbă nimic din acest fișier"
+}
