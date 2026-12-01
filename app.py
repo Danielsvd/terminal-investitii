@@ -878,7 +878,7 @@ def render_global_decision(real_sym, info, hist, risk_stats):
     with e1:
         st.markdown(compact_html(f"""
             <div style="background:#161B22; border:1px solid #30363D; border-radius:10px; padding:12px 14px; height:100%;">
-                <div style="color:#C9D1D9; font-weight:bold; margin-bottom:6px;">Fundamental: compania stă {html.escape(res['label'].lower())} ({html.escape(fund_detail)})</div>
+                <div style="color:#C9D1D9; font-weight:bold; margin-bottom:6px;">Fundamental: {html.escape(res['label'].lower())} ({html.escape(fund_detail)})</div>
                 <ul style="margin:0; padding-left:18px; font-size:13px;">
                     {_li(["Puncte tari: " + s for s in strong], "#3FB950")}
                     {_li(["La mijloc: " + s for s in middle], "#D29922")}
@@ -923,7 +923,7 @@ def render_global_decision(real_sym, info, hist, risk_stats):
     st.caption("„Verdict final” de mai jos reia acest scor și momentul, fără să le recalculeze.")
     st.markdown("---")
     return {"is_bvb": False, "fund_label": res["label"], "fund_color": res["color"], "fund_score": res["score"],
-            "fund_detail": fund_detail, "fund_basis": "descriptiv, netestat", "moment": moment,
+            "fund_detail": fund_detail, "fund_basis": "descriptiv; testat pe SUA 2020–2026: fără putere de predicție", "moment": moment,
             "moment_label": m_label, "moment_color": m_color, "moment_detail": moment_detail,
             "moment_basis": "descriptiv, fără verdict",
             "pillars": [(p["label"], None if p["score"] is None else p["score"] * 100) for p in res["pillars"]],

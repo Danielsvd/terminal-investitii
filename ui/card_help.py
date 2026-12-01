@@ -234,8 +234,9 @@ PILLAR_HELP = {
                         "peste 50 ROE peste costul capitalului (creează valoare) · sub 50 sub costul capitalului.",
                         praguri_titlu=SCORE_BANDS),
 }
-PILLAR_TEST_NOTE = ("\n\n**Test istoric SUA 2021–2026:** fără putere de predicție demonstrată; scorul descrie compania, "
-                    "pragurile sunt orientative.")
+PILLAR_TEST_NOTE = ("\n\n**Test istoric SUA (membrii S&P 500, date SEC, verificare 2020–2026):** niciun pilon, luat "
+                    "separat, nu a prezis randamentul la 12 luni (|t| < 1). Pilonul descrie compania; pragurile sunt "
+                    "orientative. UE: netestat.")
 
 RISK_HELP = {
     "beta": _h("cât de mult se mișcă acțiunea când se mișcă piața ei.",
