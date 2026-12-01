@@ -21,12 +21,16 @@ Bănci și asigurători (bilanțul lor nu se citește ca al unei companii indust
   Rentabilitate  ROE față de costul capitalului propriu ke (CAPM)
 
 O componentă fără date e None și nu intră în medie; nu devine 0. Scorul cere cel puțin
-doi piloni cu date; verdictul (eticheta) îi cere pe toți: cu un pilon lipsă scorul se arată ca „FĂRĂ VERDICT”
+doi piloni cu date; eticheta de profil îi cere pe toți: cu un pilon lipsă scorul se arată ca „PROFIL INCOMPLET”
 (decizia din 27.11.2026).
+
+Testul istoric (Faza 3c, tools/backtest_sec.py, pre-înregistrat în tools/univers/varianta_fixata.json): pe membrii
+S&P 500 cu situații SEC, verificarea 2020–2026 nu a găsit putere de predicție. Eticheta descrie deci profilul
+companiei (PROFIL SOLID / MEDIU / SLAB), nu un verdict de randament (decizia lui Daniel, 01.12.2026).
 """
 import math
 
-from analytics.scoring import UNTESTED_NOTE, VERDICT_BANDS, linear_score
+from analytics.scoring import linear_score
 from data.helpers import ro
 
 TERMINAL_GROWTH = 0.02          # g terminal al DCF-ului invers și al P/BV justificat (ca valoarea implicită din calculator)
@@ -47,20 +51,30 @@ PIOTROSKI_MIN_EVALUABLE = 6
 PBV_RATIO_SCALE = (1.3, 0.7)         # P/BV / P/BV justificat ≥ 1,3 → 0; ≤ 0,7 → 1
 ROE_SPREAD_SCALE = (-0.05, 0.05)     # ROE − ke: −5 pp → 0; +5 pp → 1
 MIN_PILLARS = 2
-NO_VERDICT_LABEL = "FĂRĂ VERDICT"   # scor cu piloni lipsă (decizia din 27.11): cifra da, eticheta nu
+# Benzile de profil (aceleași praguri 70 / 40 ca fostele FAVORABIL / NEUTRU / NEFAVORABIL). Descriu compania;
+# testul SUA 2020–2026 nu le-a confirmat ca semnal de randament (decizia lui Daniel, 01.12.2026).
+PROFILE_SOLID, PROFILE_MEDIUM, PROFILE_WEAK = "PROFIL SOLID", "PROFIL MEDIU", "PROFIL SLAB"
+PROFILE_BANDS = ((70.0, PROFILE_SOLID, "#3FB950"), (40.0, PROFILE_MEDIUM, "#D29922"), (0.0, PROFILE_WEAK, "#F85149"))
+NO_VERDICT_LABEL = "PROFIL INCOMPLET"   # scor cu piloni lipsă (decizia din 27.11): cifra da, eticheta de profil nu
 NO_VERDICT_COLOR = "#8B949E"
+PROFILE_LABELS = (PROFILE_SOLID, PROFILE_MEDIUM, PROFILE_WEAK, NO_VERDICT_LABEL)
 
 PILLAR_LABELS = {"evaluare": "Evaluare", "calitate": "Calitate", "sanatate": "Sănătate financiară",
                  "rentabilitate": "Rentabilitate"}
-# Testul istoric (tools/backtest_fundamental.py). Prima rulare (22.10.2026): IC 12 luni −0,03, banda ≥ 70 în urma
-# mediei. Ultima rulare (Daniel, 14.11.2026, varianta 1 a evaluării): 57 de companii, 2021–2026, IC 12 luni +0,135
-# (t +2,23, optimist), dar pe benzi invers: scor 0–40 median +4,0% față de medie, scor 70–100 median −4,9%. Cu ~4 ani
-# de situații Yahoo, concluzia rămâne aceeași: scorul descrie compania, nu prezice prețul (decizia lui Daniel).
-TEST_NOTE = ("Scor descriptiv, fără putere de predicție demonstrată: în testul istoric pe SUA (57 de companii, "
-             "2021–2026) corelația scor → randament la 12 luni a fost slab pozitivă (+0,14), dar companiile cu scor "
-             "sub 40 au avut cel mai mare câștig față de medie (median +4,0%), iar cele cu scor ≥ 70 au rămas în urmă "
-             "(median −4,9%); eșantion mic (~4 ani de situații). Etichetele descriu compania, nu prezic prețul. "
-             "UE: netestat.")
+# Testul istoric. Primul (tools/backtest_fundamental.py, Yahoo, 57 de companii, 2021–2026) era prea mic. Testul
+# definitiv e Faza 3c (tools/backtest_sec.py, 01.12.2026): membrii S&P 500 la fiecare dată (universul C), situații
+# din rapoartele SEC, același calcul ca aici, criteriile fixate înainte de verificare (varianta_fixata.json).
+#   Construire 2012–2019: IC 12 luni +0,036 (t 2,0), dar în interiorul sectorului ≈ 0 (efect de sector).
+#   Verificare 2020-01 – 2026-11 (38.158 de observații): IC −0,003 (t −0,13); cincimea de sus a bătut-o pe cea de jos
+#   în 3 din 6 ani; exces median pe benzi: < 40 +1,6%, 40–70 −0,9%, ≥ 70 +0,3% (nemonoton). Respins la toate
+#   criteriile (IC > 0 cu t ≥ 2, ≥ 4 din 6 ani, benzi monotone). Pilonii separat: |t| < 1.
+TEST_NOTE = ("Scor descriptiv: arată cum stă compania pe evaluare, calitate și sănătate financiară, nu cât va câștiga "
+             "acțiunea. Testul istoric (membrii S&P 500 la fiecare dată, situații din rapoartele SEC, același calcul): "
+             "pe 2012–2019 corelația scor → randament la 12 luni a fost +0,036, dar venea din alegerea sectoarelor "
+             "(în interiorul sectorului ≈ 0); pe 2020–2026, verificarea fixată dinainte (38.158 de observații), "
+             "corelația a fost −0,003 (t −0,13), cincimea cu scor mare a bătut-o pe cea cu scor mic în 3 din 6 ani, "
+             "iar profilul slab a avut cel mai bun exces median (+1,6%, față de +0,3% la profil solid). "
+             "Concluzie: fără putere de predicție. UE: netestat; rezultatul din SUA e doar orientativ.")
 
 
 def _num(x):
@@ -428,10 +442,10 @@ def fundamental_score(inp):
         # cu date poate sări peste o treaptă doar pentru că pilonul slab n-a avut date (AAPL: 66,7 NEUTRU cu 3 piloni,
         # 100 FAVORABIL fără Evaluare, când Yahoo n-a trimis datele).
         out.update(label=NO_VERDICT_LABEL, color=NO_VERDICT_COLOR,
-                   note=f"Verdict: N/A — lipsește pilonul {', '.join(missing)} (fără date). Scorul e media celor "
+                   note=f"Profil incomplet — lipsește pilonul {', '.join(missing)} (fără date). Scorul e media celor "
                         f"{len(present)} piloni cu date și s-ar putea schimba cu pilonul lipsă. " + TEST_NOTE)
         return out
-    for floor, label, color in VERDICT_BANDS:
+    for floor, label, color in PROFILE_BANDS:
         if score >= floor:
             out.update(label=label, color=color)
             break
@@ -463,4 +477,5 @@ def info_notes(result):
 
 
 __all__ = ["fundamental_score", "explain", "info_notes", "reverse_dcf_growth", "justified_pbv", "gn_score",
-           "earnings_yield", "earnings_yield_vs_aaa", "TEST_NOTE", "UNTESTED_NOTE"]
+           "earnings_yield", "earnings_yield_vs_aaa", "TEST_NOTE", "PROFILE_BANDS", "PROFILE_LABELS",
+           "PROFILE_SOLID", "PROFILE_MEDIUM", "PROFILE_WEAK", "NO_VERDICT_LABEL"]

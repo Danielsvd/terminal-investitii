@@ -858,7 +858,11 @@ def main():
         expect = final_verdict(label, None)[0]
         banner = [t for t in texts if "Verdict (descriptiv)" in t]
         assert banner, f"lipsește bannerul verdictului la {sym}"
-        if label != "FAVORABIL":                     # la FAVORABIL eticheta depinde și de moment
+        if label.startswith("PROFIL "):              # SUA/UE (01.12.2026): „PROFIL … · TREND …”, trendul depinde de moment
+            expect = f"{label} · TREND "
+            assert expect in banner[0] and "CUMPĂR" not in banner[0] and "EVITĂ" not in banner[0], \
+                f"verdict {sym}: {label} → {expect}, pe pagină: {banner[0][:300]!r}"
+        elif label != "FAVORABIL":                   # la FAVORABIL eticheta depinde și de moment
             assert expect in banner[0], f"verdict {sym}: {label} → {expect}, pe pagină: {banner[0][:300]!r}"
         assert "Pasul 3 · Criteriile tale" in mets and "Pasul 4 · Evaluare (DCF)" in mets, f"lipsesc pașii 3–4 la {sym}"
         assert any(str(e.label).startswith("Criteriile tale") for e in at.expander), f"lipsește tabelul criteriilor la {sym}"
@@ -1229,7 +1233,7 @@ def main():
             print("Watchlist, scor fundamental:", fsc)
             assert fsc["TLV.RO"] == "N/A (bancă)", fsc       # TLV are șablon de bancă în fișierele simulate
             assert re.fullmatch(r"(FAVORABIL|NEUTRU|NEFAVORABIL|FĂRĂ TREAPTĂ) \d+", fsc["SNP.RO"]), fsc
-            assert all(re.fullmatch(r"(FAVORABIL|NEUTRU|NEFAVORABIL) \d+,\d · netestat|N/A.*", fsc[s]) for s in ("MSFT", "EGLN.L")), fsc
+            assert all(re.fullmatch(r"PROFIL (SOLID|MEDIU|SLAB|INCOMPLET) \d+,\d · descriptiv|N/A.*", fsc[s]) for s in ("MSFT", "EGLN.L")), fsc
             assert "—" not in fsc.values(), fsc
             assert any("calculate între" in str(c.value) for c in at.caption), "lipsește ora calculului scorurilor"
             # adăugarea unui simbol existent (cu litere mici și spații) e refuzată, cu mesaj

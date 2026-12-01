@@ -10,10 +10,17 @@ Pașii se afișează separat și NU se adună:
 """
 import numpy as np
 
+from analytics.global_fundamental import (NO_VERDICT_LABEL as PROFILE_INCOMPLETE, PROFILE_MEDIUM, PROFILE_SOLID,
+                                          PROFILE_WEAK)
 from data.helpers import ro, score_ro
 
 MOMENT_HIGH, MOMENT_LOW = 80.0, 40.0
 FUND_LABELS = ("FAVORABIL", "NEUTRU", "NEFAVORABIL")
+# SUA/UE (decizia lui Daniel, 01.12.2026): eticheta e profilul companiei, nu un verdict testat. Pentru frază,
+# fiecare profil se citește ca treapta cu aceleași praguri (70 / 40); verdictul final rămâne descriptiv.
+PROFILE_TO_TIER = {PROFILE_SOLID: "FAVORABIL", PROFILE_MEDIUM: "NEUTRU", PROFILE_WEAK: "NEFAVORABIL"}
+PROFILE_LEVEL = {PROFILE_SOLID: "up", PROFILE_MEDIUM: "warn", PROFILE_WEAK: "down", PROFILE_INCOMPLETE: "muted"}
+TREND_LABEL = {"high": "TREND POZITIV", "mid": "TREND NECLAR", "low": "TREND NEGATIV", None: "TREND N/A"}
 LEVEL_ORDER = {"alerta": 0, "atentie": 1, "pozitiv": 2, "info": 3}
 NEWS_CAVEAT = "potrivirea știrilor cu emitentul e nesigură; netestat"
 PC_BULLISH, PC_BEARISH = 0.7, 1.1          # P/C pe open interest (praguri netestate)
@@ -68,9 +75,11 @@ def _consequence(fund_label, band, is_bvb):
     if fund_label == "FAVORABIL" and band == "high":
         return "Ambii pași sunt aliniați."
     if fund_label == "FAVORABIL" and band == "mid":
-        return "Compania e candidat; momentul intrării nu e confirmat de tehnic."
+        return ("Compania e candidat; momentul intrării nu e confirmat de tehnic." if is_bvb
+                else "Profilul e solid; tehnicul nu confirmă o direcție.")
     if fund_label == "FAVORABIL" and band == "low":
-        return "Compania e candidat, dar prețul e încă în scădere."
+        return ("Compania e candidat, dar prețul e încă în scădere." if is_bvb
+                else "Profilul e solid, dar prețul e încă în scădere.")
     if fund_label == "NEFAVORABIL" and band == "high":
         return ("Pe BVB, istoric, momentul bun nu a compensat un fundamental slab." if is_bvb
                 else "Creșterea prețului nu e susținută de fundamental.")
@@ -94,7 +103,12 @@ def characterize(*, is_bvb, fund_label, fund_score=None, moment_score=None, pill
     ref = " față de celelalte companii BVB din fișierele tale" if is_bvb else " pe pilonii cu date"
     band = moment_band(moment_score)
     parts = []
-    if fund_label in FUND_LABELS:
+    incomplete = fund_label == PROFILE_INCOMPLETE and _num(fund_score) is not None
+    fund_label = PROFILE_TO_TIER.get(fund_label, fund_label)
+    if incomplete:
+        first = (f"Fundamental, profil incomplet: un pilon nu are date, iar scorul pe ceilalți e "
+                 f"{score_ro(_num(fund_score))}/100")
+    elif fund_label in FUND_LABELS:
         # Același număr de zecimale ca în secțiunea de scor: BVB întreg, SUA/UE o zecimală.
         score_txt = "" if _num(fund_score) is None else (f" ({ro(_num(fund_score)):.0f}/100)" if is_bvb
                                                           else f" ({score_ro(_num(fund_score))}/100)")
@@ -127,7 +141,8 @@ def characterize(*, is_bvb, fund_label, fund_score=None, moment_score=None, pill
         if history_text:
             parts.append(history_text)
     else:
-        parts.append("Descriptiv: testul istoric pe SUA nu a găsit putere de predicție (netestat).")
+        parts.append("Descriptiv: în testul istoric pe SUA nici scorul fundamental, nici momentul n-au prezis "
+                     "randamentul; UE netestat.")
     return " ".join(parts)
 
 
@@ -239,8 +254,9 @@ def count_alerts(flags):
 
 # --- Verdictul final (aprobat de Daniel 13.11): tabel de reguli, nu sumă de puncte -------------------
 
-VERDICT_NOTE_US = ("Descriptiv: pe SUA nici scorul fundamental (testat 2021–2026), nici momentul (testat 2012–2025) "
-                   "n-au arătat putere de predicție în testul istoric; UE netestat.")
+VERDICT_NOTE_US = ("Descriptiv: arată cum stă compania și încotro merge prețul acum, nu cât va câștiga. Pe SUA, nici "
+                   "scorul fundamental (membrii S&P 500, date SEC, verificare 2020–2026), nici momentul (2012–2025) "
+                   "n-au prezis randamentul în testul istoric; UE netestat.")
 VERDICT_NOTE_NONE = "Fără scor: nu există bază pentru un verdict (simbolul nu are scor fundamental)."
 
 
@@ -257,7 +273,11 @@ def final_verdict(fund_label, moment_score):
     """(eticheta, nivel) din tabelul aprobat:
     FAVORABIL + moment ≥ 80 → CANDIDAT DE CUMPĂRARE; FAVORABIL + moment < 80 sau necunoscut → DE URMĂRIT;
     NEUTRU → NEUTRU; NEFAVORABIL → EVITĂ; fără fundamental → FĂRĂ VERDICT.
+    SUA/UE (etichete de profil, decizia lui Daniel din 01.12.2026): „PROFIL … · TREND …”, descriptiv, fără îndemn;
+    culoarea e a profilului (solid 'up', mediu 'warn', slab 'down', incomplet 'muted').
     Nivel: 'up' / 'warn' / 'muted' / 'down' (culoarea din temă)."""
+    if fund_label in PROFILE_LEVEL:
+        return f"{fund_label} · {TREND_LABEL[moment_band(moment_score)]}", PROFILE_LEVEL[fund_label]
     if fund_label == "FAVORABIL":
         if moment_band(moment_score) == "high":
             return "CANDIDAT DE CUMPĂRARE", "up"
