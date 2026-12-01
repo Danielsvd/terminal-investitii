@@ -186,9 +186,10 @@ def moment_cells(closes, symbols):
     """{simbol: textul coloanei Moment} din închiderile AJUSTATE (`closes`: o coloană pe simbol, index de date).
 
     Același sub-scor ca în Analiză (`scoring.technical_subscore`: trend SMA 50/200 + momentum 12-1, fără RSI).
-    BVB (.RO): eticheta pe pragurile testate + scorul („FAVORABIL 85,3”, o zecimală). Celelalte piețe: doar scorul,
-    „fără verdict” (testul pe SUA nu a găsit putere de predicție). Simbol fără date sau istoric prea scurt → „N/A”."""
-    from analytics.scoring import moment_label, technical_subscore
+    BVB (.RO): eticheta pe pragurile testate + scorul („FAVORABIL 85,3”, o zecimală). Celelalte piețe (decizia lui Daniel,
+    01.12.2026): aceleași etichete ca în Analiză („TREND POZITIV 93,4”; ≥ 80 / 40–80 / < 40, descriptiv — testul pe SUA
+    nu a găsit putere de predicție). Simbol fără date sau istoric prea scurt → „N/A”."""
+    from analytics.scoring import moment_label, technical_subscore, trend_label
     from data.helpers import score_ro
     out = {}
     for sym in symbols:
@@ -198,9 +199,9 @@ def moment_cells(closes, symbols):
             out[sym] = "N/A"
             continue
         is_bvb = normalize_symbol(sym).endswith(".RO")
-        label, _, _ = moment_label(score, is_bvb)
+        label = moment_label(score, True)[0] if is_bvb else trend_label(score)[0]
         # O zecimală, ca în Analiză: eticheta se decide pe scorul nerotunjit (pragurile 80 și 40), deci 79,6 nu apare „80”.
-        out[sym] = f"{label} {score_ro(score)}" if is_bvb else f"{score_ro(score)} · fără verdict"
+        out[sym] = f"{label} {score_ro(score)}"
     return out
 
 
