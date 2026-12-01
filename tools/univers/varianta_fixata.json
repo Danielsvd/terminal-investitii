@@ -1,0 +1,32 @@
+{
+  "descriere": "Variantele scorului SUA și criteriile fixate ÎNAINTE de verificarea pe 2020–2026 (Faza 3c). Nu se mai schimbă după rularea verificării.",
+  "fixat_la": "2026-12-01",
+  "decis_de": "Daniel (variantele și mediana fără compania însăși: 01.12.2026; criteriile: D10, 27.11.2026)",
+  "baza": "construirea 2012–2019 rulată pe 28.11.2026 (claude/prompt_continuare_2026-11-28.md)",
+  "faza_verificare": {"de_la": "2020-01-01", "pana_la": "ultima dată cu prețuri"},
+  "variante": {
+    "v1": {"coloana": "fund_score", "descriere": "scorul fundamental de azi (aceleași funcții ca aplicația)"},
+    "v2": {"coloana": "v5_fund_score", "descriere": "creșterea livrată pe 5 ani (în loc de 3) în DCF invers și PEG"},
+    "v3": {"coloana": "v3_sector_rank", "descriere": "scorul (1) ca percentilă în interiorul sectorului, la fiecare dată"},
+    "v4": {"coloana": "v4_score",
+           "descriere": "media simplă a componentelor cu IC > 0 la 12 luni pe C în construire",
+           "componente": ["c_Piotroski F-Score", "c_Altman Z''", "c_Datorie netă / EBITDA", "c_Acoperirea dobânzii",
+                          "c_PEG", "c_P/BV față de ROE"],
+           "excluse": ["c_DCF invers", "c_ROE − ke", "c_Altman Z"],
+           "min_componente_nefinanciare": 2,
+           "min_componente_financiare": 1}
+  },
+  "benzi": {"praguri": [40, 70], "etichete": ["NEFAVORABIL", "NEUTRU", "FAVORABIL"]},
+  "exces": "randamentul minus mediana celorlalte companii din grup (data; data + sector), fără compania însăși",
+  "criterii": {
+    "sursa": "claude/propunere_faza3_xbrl_2026-11-27.md §10.3",
+    "univers_decizie": "C",
+    "orizont_luni": 12,
+    "trunchiate": "cu",
+    "ic_mediu_minim": 0.0,
+    "t_newey_west_minim": 2.0,
+    "ani_sus_bate_jos": "cel puțin 4 din 6 (aceeași proporție dacă numărul de ani diferă)",
+    "benzi_monotone": "FAVORABIL > NEUTRU > NEFAVORABIL la mediana excesului față de univers",
+    "B": "raportat, nu decide"
+  }
+}

@@ -119,14 +119,44 @@ def forward_return_at(close, date, months, horizon_limit, data_end):
     return None, False
 
 
-def add_median_excess(df, ret_col, by=("date",), min_n=MIN_SYMBOLS_PER_DATE, suffix="_ex"):
+def _loo_median(values):
+    """Pentru fiecare element: mediana CELORLALTE elemente (fără el). Evită excesul exact 0 al companiei din mijlocul
+    grupului, care făcea benzile „nemonotone” din egalități (decizia lui Daniel, 01.12.2026)."""
+    v = np.asarray(values, dtype=float)
+    n = len(v)
+    if n < 2:
+        return np.full(n, np.nan)
+    order = np.argsort(v, kind="mergesort")
+    s = v[order]
+    rank = np.empty(n, dtype=int)
+    rank[order] = np.arange(n)
+    m = n - 1                                              # câte rămân
+
+    def pick(j):
+        """Elementul j (0-based) din șirul sortat fără poziția `rank`."""
+        return np.where(j < rank, s[np.minimum(j, n - 1)], s[np.minimum(j + 1, n - 1)])
+
+    if m % 2 == 1:
+        return pick(np.full(n, m // 2))
+    return (pick(np.full(n, m // 2 - 1)) + pick(np.full(n, m // 2))) / 2.0
+
+
+def add_median_excess(df, ret_col, by=("date",), min_n=MIN_SYMBOLS_PER_DATE, suffix="_ex", loo=True):
     """Coloana `<ret_col><suffix>` = randamentul − mediana grupului (`by`: data, sau data + sector).
-    Grupurile cu mai puțin de `min_n` randamente primesc NaN."""
+    `loo=True` (implicit): mediana celorlalte companii din grup, fără compania însăși. Grupurile cu mai puțin de
+    `min_n` randamente primesc NaN."""
     out = df.copy()
     r = pd.to_numeric(out[ret_col], errors="coerce")
     keys = [out[k] for k in by]
     grp = r.groupby(keys)
-    med, cnt = grp.transform("median"), grp.transform("count")
+    cnt = grp.transform("count")
+    if loo:
+        med = pd.Series(np.nan, index=r.index)
+        valid = r.notna()
+        for _, idx in r[valid].groupby([k[valid] for k in keys]).groups.items():
+            med.loc[idx] = _loo_median(r.loc[idx].to_numpy())
+    else:
+        med = grp.transform("median")
     out[f"{ret_col}{suffix}"] = (r - med).where(cnt >= min_n)
     return out
 
@@ -209,6 +239,34 @@ def band_medians(df, score_col, ex_col, bins=VERDICT_BINS, labels=VERDICT_LABELS
     return t, bool(all(a < b for a, b in zip(med, med[1:])))
 
 
+def variant4_score(df, components, min_nonfin=2, min_fin=1):
+    """Varianta (4): media simplă a scorurilor (0–100) ale componentelor alese în construire (IC > 0), pe cele
+    disponibile. Minimum `min_nonfin` componente la companiile nefinanciare, `min_fin` la financiare; altfel NaN."""
+    cols = [c for c in components if c in df.columns]
+    if not cols:
+        return pd.Series(np.nan, index=df.index)
+    vals = df[cols].apply(pd.to_numeric, errors="coerce")
+    n = vals.notna().sum(axis=1)
+    fin = df["financial"].fillna(False).astype(bool) if "financial" in df.columns else pd.Series(False, index=df.index)
+    need = np.where(fin, min_fin, min_nonfin)
+    return vals.mean(axis=1).where(n >= need)
+
+
+def acceptance(ic, years, monotone, t_min=2.0, years_share=4 / 6):
+    """Criteriile §10.3 pe o variantă (univers, orizont): IC mediu > 0 cu t Newey-West ≥ `t_min`; cincimea de sus
+    bate cincimea de jos în cel puțin 4 din 6 ani (aceeași proporție dacă numărul de ani diferă); benzi monotone.
+    `ic`: dict din `ic_summary`; `years`: din `quintile_spread_by_year`; `monotone`: bool din `band_medians`."""
+    ic_ok = ic.get("ic_mediu") is not None and ic["ic_mediu"] > 0 and (ic.get("t_nw") or 0) >= t_min
+    total = int(len(years))
+    up = int(years["sus_bate_jos"].sum()) if total else 0
+    need = math.ceil(total * years_share - 1e-9) if total else None
+    years_ok = bool(total) and up >= need
+    bands_ok = monotone is True
+    return {"ic_mediu": ic.get("ic_mediu"), "t_nw": ic.get("t_nw"), "ic_ok": ic_ok,
+            "ani_sus": up, "ani_total": total, "ani_necesari": need, "ani_ok": years_ok,
+            "benzi_ok": bands_ok, "acceptat": bool(ic_ok and years_ok and bands_ok)}
+
+
 def sector_rank_score(df, score_col, sector_col="sector", min_n=MIN_SYMBOLS_PER_DATE):
     """Varianta (3): scorul ca percentilă (0–100) în interiorul sectorului, la fiecare dată. NaN pentru sectoarele
     cu mai puțin de `min_n` scoruri la dată sau fără sector."""
@@ -222,4 +280,4 @@ def sector_rank_score(df, score_col, sector_col="sector", min_n=MIN_SYMBOLS_PER_
 
 __all__ = ["yahoo_symbol", "intervals_from_snapshots", "members_at", "current_members", "accept_mapping",
            "forward_return_at", "add_median_excess", "newey_west_t", "ic_series", "ic_summary",
-           "quintile_spread_by_year", "band_medians", "sector_rank_score"]
+           "quintile_spread_by_year", "band_medians", "sector_rank_score", "variant4_score", "acceptance"]

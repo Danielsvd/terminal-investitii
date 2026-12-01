@@ -80,11 +80,52 @@ def test_forward_return_at_normal_limita_si_trunchiat():
 
 def test_add_median_excess_univers_si_sector():
     df = pd.DataFrame({"date": ["d"] * 6, "sector": ["X"] * 5 + ["Y"], "r": [0.1, 0.2, 0.3, 0.4, 0.5, 0.9]})
-    out = bs.add_median_excess(df, "r")                                   # mediana datei = 0,35
-    assert out["r_ex"].tolist() == pytest.approx([-0.25, -0.15, -0.05, 0.05, 0.15, 0.55])
+    # mediana celorlalte (fără compania însăși): fără 0,1 → {0,2 0,3 0,4 0,5 0,9} → 0,4; … fără 0,4 → 0,3; fără 0,9 → 0,3
+    out = bs.add_median_excess(df, "r")
+    assert out["r_ex"].tolist() == pytest.approx([-0.3, -0.2, -0.1, 0.1, 0.2, 0.6])
+    # sectorul X (5): fără 0,1 → {0,2 0,3 0,4 0,5} → 0,35; fără 0,3 → {0,1 0,2 0,4 0,5} → 0,3; fără 0,5 → 0,25
     out = bs.add_median_excess(df, "r", by=("date", "sector"), suffix="_s")
-    assert out["r_s"].iloc[:5].tolist() == pytest.approx([-0.2, -0.1, 0.0, 0.1, 0.2])   # mediana X = 0,3
+    assert out["r_s"].iloc[:5].tolist() == pytest.approx([-0.25, -0.15, 0.0, 0.15, 0.25])
     assert math.isnan(out["r_s"].iloc[5])                                 # sectorul Y: 1 < 5 observații
+    # varianta veche (mediana grupului, cu compania însăși), păstrată pentru comparație
+    old = bs.add_median_excess(df, "r", loo=False)
+    assert old["r_ex"].tolist() == pytest.approx([-0.25, -0.15, -0.05, 0.05, 0.15, 0.55])
+
+
+def test_loo_median_cazuri_limita():
+    assert bs._loo_median([3.0, 1.0]).tolist() == [1.0, 3.0]
+    assert bs._loo_median([2.0, 2.0, 2.0]).tolist() == [2.0, 2.0, 2.0]
+    assert np.isnan(bs._loo_median([5.0])).all()
+    # aceleași valori ca mediana calculată direct, pe date aleatoare
+    rng = np.random.default_rng(1)
+    v = rng.normal(size=11)
+    ref = [np.median(np.delete(v, i)) for i in range(len(v))]
+    assert bs._loo_median(v) == pytest.approx(ref)
+    v = rng.normal(size=10)
+    assert bs._loo_median(v) == pytest.approx([np.median(np.delete(v, i)) for i in range(len(v))])
+
+
+def test_variant4_score_minim_componente():
+    df = pd.DataFrame({"financial": [False, False, True, True],
+                       "c_A": [80.0, 80.0, None, None], "c_B": [40.0, None, None, None],
+                       "c_C": [None, None, 60.0, None]})
+    v = bs.variant4_score(df, ["c_A", "c_B", "c_C", "c_lipsa"], min_nonfin=2, min_fin=1)
+    assert v.iloc[0] == 60.0                                              # (80 + 40) / 2
+    assert math.isnan(v.iloc[1])                                          # nefinanciară cu o singură componentă
+    assert v.iloc[2] == 60.0                                              # financiară: ajunge una
+    assert math.isnan(v.iloc[3])
+
+
+def test_acceptance_criteriile_10_3():
+    years = pd.DataFrame({"an": range(2020, 2026), "sus_bate_jos": [True, True, True, True, False, False]})
+    ok = bs.acceptance({"ic_mediu": 0.04, "t_nw": 2.1}, years, True)
+    assert ok["acceptat"] and ok["ani_necesari"] == 4 and ok["ani_sus"] == 4
+    assert not bs.acceptance({"ic_mediu": 0.04, "t_nw": 1.99}, years, True)["acceptat"]        # t sub 2
+    assert not bs.acceptance({"ic_mediu": -0.01, "t_nw": 2.5}, years, True)["acceptat"]       # IC negativ
+    three = years.assign(sus_bate_jos=[True, True, True, False, False, False])
+    assert not bs.acceptance({"ic_mediu": 0.04, "t_nw": 2.1}, three, True)["acceptat"]       # 3 din 6
+    assert not bs.acceptance({"ic_mediu": 0.04, "t_nw": 2.1}, years, None)["acceptat"]       # bandă lipsă
+    assert bs.acceptance({"ic_mediu": 0.04, "t_nw": 2.1}, years.iloc[:5], True)["ani_necesari"] == 4  # 4/6 din 5
 
 
 # --- statistici ------------------------------------------------------------------
@@ -140,7 +181,7 @@ def test_sector_rank_score():
 
 # --- rulare cap-coadă pe date sintetice ---------------------------------------------
 
-def _run_synthetic(tmp_path, monkeypatch, tst_interval="TST,2010-01-04,"):
+def _run_synthetic(tmp_path, monkeypatch, tst_interval="TST,2010-01-04,", phase="construire", extra=()):
     import tools.backtest_sec as tb
     from tests.test_sec_statements import Q_EXTRA, _company
 
@@ -173,7 +214,7 @@ def _run_synthetic(tmp_path, monkeypatch, tst_interval="TST,2010-01-04,"):
     monkeypatch.setattr(tb, "download_fred", lambda code, refresh=False: pd.Series(
         5.0, index=pd.date_range("2009-01-01", "2020-06-01", freq="MS")))
     out = tmp_path / "rez"
-    assert tb.main(["--faza", "construire", "--out-dir", str(out), "--procese", "1"]) == 0
+    assert tb.main(["--faza", phase, "--out-dir", str(out), "--procese", "1", *extra]) == 0
     return out
 
 
@@ -198,6 +239,7 @@ def test_backtest_sec_cap_coada(tmp_path, monkeypatch):
     c2015 = cov[(cov["univers"] == "C") & (cov["an"] == 2015)].iloc[0]
     assert c2015["membri"] == 1.0 and c2015["pct_cu_scor"] == 100.0       # OLD a ieșit în ian. 2014
     assert (out / "rezumat_construire.csv").exists()
+    assert "v4_score" in obs.columns and (out / "criterii_construire.csv").exists()
     sect = pd.read_csv(out / "sectoare_construire.csv")
     assert sect["sector"].tolist() == ["Technology"] and sect["N"].iloc[0] == fs.notna().sum()
 
@@ -231,3 +273,30 @@ def test_preturile_din_cache_propriu(monkeypatch):
     monkeypatch.setattr(tb, "_download", lambda sym, s, e, r, cache_dir=None: seen.update(dir=cache_dir) or "ok")
     assert tb.download("SPY", "2009-01-01", "2020-01-01") == "ok"
     assert seen["dir"] == tb.PRICES_DIR and tb.PRICES_DIR.parts[-2:] == ("sec", "preturi")
+
+
+def test_verificarea_o_singura_data(tmp_path, monkeypatch):
+    import tools.backtest_sec as tb
+    out = _run_synthetic(tmp_path, monkeypatch, phase="verificare")
+    obs = pd.read_csv(out / "observatii_verificare.csv")
+    assert obs["date"].min() == "2020-01-31" and obs["date"].max() == "2020-06-30"    # doar 2020+
+    mark = json.loads((out / "verificare_rulata.json").read_text(encoding="utf-8"))
+    assert mark["fortata"] is False and mark["varianta_fixata"] == "2026-12-01"
+    crit = pd.read_csv(out / "criterii_verificare.csv")
+    assert set(crit["varianta"]) == {"v1", "v2", "v3", "v4"} and crit.loc[crit["univers"] == "C", "decide"].all()
+    # a doua rulare refuză; --simboluri nu e permis
+    assert tb.main(["--faza", "verificare", "--out-dir", str(out), "--procese", "1"]) == 2
+    assert tb.main(["--faza", "verificare", "--out-dir", str(out), "--simboluri", "TST"]) == 2
+    # --forteaza rulează și o scrie
+    assert tb.main(["--faza", "verificare", "--out-dir", str(out), "--procese", "1", "--forteaza"]) == 0
+    mark = json.loads((out / "verificare_rulata.json").read_text(encoding="utf-8"))
+    assert mark["fortata"] is True and len(mark["rulari_anterioare"]) == 1
+
+
+def test_varianta_fixata_json_coerenta():
+    import tools.backtest_sec as tb
+    v = tb.read_variants()
+    assert [x["coloana"] for x in v["variante"].values()] == list(tb.MAIN_SCORES)
+    assert v["benzi"]["praguri"] == [40, 70] and v["criterii"]["univers_decizie"] == "C"
+    assert v["criterii"]["orizont_luni"] == 12 and v["criterii"]["t_newey_west_minim"] == 2.0
+    assert not set(v["variante"]["v4"]["componente"]) & set(v["variante"]["v4"]["excluse"])
