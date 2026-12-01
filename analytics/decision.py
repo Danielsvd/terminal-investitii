@@ -369,6 +369,26 @@ def sentiment_band(score):
     return "Neutru", "muted"
 
 
+def finbert_contribution(label, confidence):
+    """Contribuția unui titlu la scorul de sentiment (aceeași regulă ca media FinBERT din `ai_engine._finbert_mean`):
+    +încrederea la „positive”, −încrederea la „negative”, 0 la „neutral”. Etichetă necunoscută sau încredere
+    lipsă → None (lipsă, nu 0)."""
+    c = _num(confidence)
+    if label == "neutral":
+        return 0.0
+    if c is None or label not in ("positive", "negative"):
+        return None
+    return c if label == "positive" else -c
+
+
+def contributions_mean(contribs):
+    """(media, n) pe contribuțiile cu valoare. Fără nicio valoare → (None, 0)."""
+    vals = [v for v in (_num(c) for c in contribs) if v is not None]
+    if not vals:
+        return None, 0
+    return sum(vals) / len(vals), len(vals)
+
+
 def news_window(items):
     """„N titluri, dd.mm–dd.mm” din câmpul `date_str` („AAAA-LL-ZZ HH:MM”) al știrilor analizate.
     Știrile fără dată se numără, dar nu intră în interval. Listă goală → „0 titluri”."""

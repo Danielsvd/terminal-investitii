@@ -74,3 +74,33 @@ def test_fara_stiri_sau_fara_titlu(ai_engine):
     assert ai_engine.analyze_sentiment_ai([]) is None
     assert ai_engine.analyze_sentiment_ai(None) is None
     assert ai_engine.analyze_sentiment_ai([{"link": "x"}]) is None      # KeyError → None, nu excepție
+
+
+def test_contributia_din_lista_reface_media_cardului(ai_engine, monkeypatch):
+    """Lista „Ultimele știri” și cardul folosesc același model: media contribuțiilor = analyze_sentiment_ai."""
+    from analytics.decision import contributions_mean
+    ai_engine._finbert_mean.clear()
+    ai_engine._finbert_result.clear()
+    state = {"calls": 0}
+    monkeypatch.setattr(ai_engine, "get_finbert_pipeline", lambda: _analyzer(state))
+    news = [{"title": "stocks up"}, {"title": "bonds down"}, {"title": "gold up"}]
+    rows = [ai_engine.finbert_title_score(n["title"]) for n in news]
+    assert [r[:3] for r in rows] == [("Pozitiv", "impact-poz", "📈"), ("Negativ", "impact-neg", "📉"),
+                                     ("Pozitiv", "impact-poz", "📈")]
+    assert [r[3] for r in rows] == [pytest.approx(0.8), pytest.approx(-0.6), pytest.approx(0.8)]
+    m, n = contributions_mean([r[3] for r in rows])
+    # (0,8 − 0,6 + 0,8) / 3 = 0,3333
+    assert n == 3 and m == pytest.approx(ai_engine.analyze_sentiment_ai(news)) == pytest.approx(1.0 / 3)
+    ai_engine._finbert_result.clear()
+
+
+def test_contributia_eroare_si_eticheta_necunoscuta(ai_engine, monkeypatch):
+    ai_engine._finbert_result.clear()
+    monkeypatch.setattr(ai_engine, "get_finbert_pipeline", lambda: _analyzer({"calls": 0}, fail=True))
+    assert ai_engine.finbert_title_score("x up") == ("N/A", "impact-neu", "❔", None)
+    monkeypatch.setattr(ai_engine, "get_finbert_pipeline", lambda: (lambda t: [{"label": "neutral", "score": 0.7}]))
+    assert ai_engine.finbert_title_score("x up") == ("Neutru", "impact-neu", "➡️", 0.0)   # eroarea nu a rămas în cache
+    ai_engine._finbert_result.clear()
+    monkeypatch.setattr(ai_engine, "get_finbert_pipeline", lambda: (lambda t: [{"label": "LABEL_7", "score": 0.7}]))
+    assert ai_engine.finbert_title_score("altceva") == ("N/A", "impact-neu", "❔", None)
+    ai_engine._finbert_result.clear()

@@ -835,6 +835,12 @@ def main():
     curve_expect = {"AAPL": "SUA, titluri de stat 10 ani 4,20% − 3 luni 3,99%", "SAP.DE": "zona euro, curba titlurilor de stat AAA",
                     "SNP.RO": "România, titluri de stat 10 ani 7,12% (BCE) − ROBOR 3M 5,87% (Eurostat), 2026-08"}
     assert curve_expect["AAPL"] in page_text(), "lipsește curba SUA în ratingul AAPL"
+    news_caps = [str(c.value) for c in at.caption if "Media contribuțiilor de mai sus" in str(c.value)]
+    if news_caps:   # fluxul substitut poate să nu aibă știri despre AAPL; când are, lista reface scorul cardului
+        assert "= scorul din cardul „Analiză Sentiment AI”" in news_caps[0], news_caps[0]
+        print("Știri AAPL:", news_caps[0][:60])
+    else:
+        print("Știri AAPL: fără știri în fluxul substitut (media contribuțiilor nu se afișează)")
     metric_labels = [str(m.label) for m in at.metric]
     assert "Delta call / put" in metric_labels, f"lipsesc greeks la AAPL: {metric_labels}"
     rank_metric = next((m for m in at.metric if str(m.label) == "IV Rank"), None)

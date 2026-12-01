@@ -211,3 +211,26 @@ def test_characterize_profil_sua_fara_candidat_si_incomplet():
     # BVB: textul „candidat” rămâne
     bvb = characterize(is_bvb=True, fund_label="FAVORABIL", fund_score=80, moment_score=60)
     assert "Compania e candidat; momentul intrării nu e confirmat de tehnic." in bvb
+
+
+# --- Contribuția fiecărui titlu la scorul de sentiment (01.12) ---
+
+def test_finbert_contributie_pe_titlu():
+    from analytics.decision import finbert_contribution
+    assert finbert_contribution("positive", 0.92) == 0.92
+    assert finbert_contribution("negative", 0.81) == -0.81
+    assert finbert_contribution("neutral", 0.77) == 0.0
+    assert finbert_contribution("neutral", None) == 0.0          # la neutru încrederea nu contează
+    assert finbert_contribution("positive", None) is None         # lipsă, nu 0
+    assert finbert_contribution("LABEL_7", 0.9) is None
+
+
+def test_media_contributiilor_reface_scorul():
+    from analytics.decision import contributions_mean
+    # 7 titluri: (0,90 − 0,95 − 0,88 + 0 + 0 + 0 + 0) / 7 = −0,93 / 7 = −0,1329
+    m, n = contributions_mean([0.90, -0.95, -0.88, 0.0, 0.0, 0.0, 0.0])
+    assert n == 7 and abs(m - (-0.93 / 7)) < 1e-12
+    m, n = contributions_mean([0.5, None, -0.1])                  # titlul fără etichetă e exclus
+    assert n == 2 and abs(m - 0.2) < 1e-12
+    assert contributions_mean([None]) == (None, 0)
+    assert contributions_mean([]) == (None, 0)
