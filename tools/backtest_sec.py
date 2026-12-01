@@ -298,7 +298,8 @@ def coverage(status, months, intervals, b_set):
                     acc["cu_cik"] += bool(st.get("cik"))
                     acc["cu_situatii"] += bool(st.get("facts"))
                     acc["acceptati"] += bool(st.get("accepted_c" if univ == "C" else "accepted_b"))
-                    acc["cu_scor"] += d in st.get("scored_dates", set())
+                    # scorul numărat pe universul lui: o lună punctată doar prin B nu intră în acoperirea lui C
+                    acc["cu_scor"] += d in st.get("scored_c" if univ == "C" else "scored_b", set())
             out.append({"univers": univ, "an": y, **{k: round(v / len(ds), 1) for k, v in acc.items()},
                         "pct_cu_scor": round(acc["cu_scor"] / acc["membri"] * 100, 1) if acc["membri"] else None})
     return pd.DataFrame(out)
@@ -394,7 +395,7 @@ def main(argv=None):
         actual, cik = alias.get(sym, (sym, None))
         ysym = bs.yahoo_symbol(actual or sym)
         cik = cik or cik_for_ticker(tickers, ysym)
-        st = status.setdefault(sym, {"yahoo": ysym, "cik": cik, "scored_dates": set()})
+        st = status.setdefault(sym, {"yahoo": ysym, "cik": cik, "scored_c": set(), "scored_b": set()})
         if cik is None:
             st["reason"] = "fără CIK (simbol ieșit sau redenumit: de completat în sp500_alias.csv)"
             continue
@@ -483,7 +484,10 @@ def main(argv=None):
                 r, tr = bs.forward_return_at(adj, d, h, horizon_limit, data_end)
                 row[f"fwd_{h}m"], row[f"trunc_{h}m"] = r, tr
             rows.append(row)
-            st["scored_dates"].add(d)
+            if in_c:
+                st["scored_c"].add(d)
+            if in_b:
+                st["scored_b"].add(d)
             n += 1
         if i % 50 == 0 or args.simboluri:
             print(f"[{i}/{len(jobs)}] {sym} ({ysym}, CIK {cik}): {n} luni; {time.time() - t_start:.0f} s")
