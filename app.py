@@ -10350,7 +10350,7 @@ def main():
                                                            "(câte din: preț > SMA 50, preț > SMA 200, SMA 50 > SMA 200) și a momentumului "
                                                            "12-1 (−30% → 0, +30% → 100), pe prețuri ajustate; RSI nu intră. BVB: eticheta pe "
                                                            "pragurile testate 2012–2025 (≥ 80 FAVORABIL, 40–80 NEUTRU, < 40 NEFAVORABIL). "
-                                                           "Celelalte piețe: fără verdict (testul pe SUA nu a găsit putere de predicție). "
+                                                           "Celelalte piețe: aceleași etichete ca în Analiză, descriptiv (≥ 80 TREND POZITIV, 40–80 TREND NECLAR, < 40 TREND NEGATIV; testul pe SUA nu a găsit putere de predicție). "
                                                            "N/A = istoric sub 50 de ședințe sau fără date. Nu se adună cu scorul fundamental."),
                     "Scor fundamental": st.column_config.Column(help="Scorul companiei, același ca în Analiză Companie. BVB: media "
                                                                      "percentilelor E/P, B/P, randament dividend și Piotroski simplificat față "
