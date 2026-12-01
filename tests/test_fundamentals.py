@@ -495,6 +495,24 @@ def test_piotroski_fara_datorie_in_ambii_ani_trece_criteriul_5():
     assert F.piotroski(income, balance, cashflow)["criteria"][4]["passed"] is True
 
 
+def test_piotroski_actiuni_zero_sunt_lipsa_nu_impartire_la_zero():
+    # Verificarea 3c se oprea cu ZeroDivisionError: fără rând de acțiuni în bilanț, iar acțiunile diluate medii
+    # din anul anterior = 0 (fapt SEC eronat).
+    income, balance, cashflow = _piotroski_frames()
+    balance = balance.drop(index="Ordinary Shares Number")
+    income.loc["Diluted Average Shares"] = [50.0, 0.0]
+    r = F.piotroski(income, balance, cashflow)
+    assert r["criteria"][6]["passed"] is None and r["criteria"][6]["detail"] == "N/A"
+    assert r["passed"] == 8 and r["evaluable"] == 8
+    # 0 în anul curent: tot lipsă (înainte trecea pe tăcute, 0 ≤ 50).
+    income.loc["Diluted Average Shares"] = [0.0, 50.0]
+    assert F.piotroski(income, balance, cashflow)["criteria"][6]["passed"] is None
+    # Bilanțul cu 0, dar acțiunile diluate medii există: se folosesc acestea (50 față de 50 -> trece).
+    income, balance, cashflow = _piotroski_frames()
+    balance.loc["Ordinary Shares Number"] = 0.0
+    income.loc["Diluted Average Shares"] = [50.0, 50.0]
+    assert F.piotroski(income, balance, cashflow)["criteria"][6]["passed"] is True
+
 # --- Îndatorare --------------------------------------------------------------
 
 def test_leverage_ratios():
