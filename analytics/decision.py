@@ -212,12 +212,11 @@ def context_flags(*, is_bvb, is_financial=False, altman_zone=None, spread=None, 
     s = _num(sentiment)
     if not n_news or s is None:
         flags.append(_flag("info", "Știri", "fără știri citite; sentiment N/A."))
-    elif s > SENT_POS:
-        flags.append(_flag("pozitiv", "Știri", f"sentiment optimist ({ro(s):+.2f}, {n_news} titluri; {NEWS_CAVEAT})."))
-    elif s < SENT_NEG:
-        flags.append(_flag("atentie", "Știri", f"sentiment negativ ({ro(s):+.2f}, {n_news} titluri; {NEWS_CAVEAT})."))
     else:
-        flags.append(_flag("info", "Știri", f"sentiment neutru ({ro(s):+.2f}, {n_news} titluri; {NEWS_CAVEAT})."))
+        # Aceleași 5 trepte ca în cardul FinBERT și în „Prezentare generală” (sentiment_band, 01.12)
+        s_lbl, s_lvl = sentiment_band(s)
+        level = {"up": "pozitiv", "down": "atentie"}.get(s_lvl, "info")
+        flags.append(_flag(level, "Știri", f"sentiment {s_lbl.lower()} ({ro(s):+.2f}, {n_news} titluri; {NEWS_CAVEAT})."))
 
     # Instituționali: fără sens la BVB (acționari majoritari stat / grup)
     ip = _num(inst_pct)
@@ -387,6 +386,33 @@ def contributions_mean(contribs):
     if not vals:
         return None, 0
     return sum(vals) / len(vals), len(vals)
+
+
+def news_sentiment_sentence(score, items):
+    """Fraza despre știri din „Prezentare generală cu AI”: (nivel 'up'/'down'/'muted', text).
+
+    `items`: (titlu, contribuție) pentru titlurile analizate (cele din scor), contribuția din `finbert_contribution`
+    (None = fără etichetă). Eticheta vine din `sentiment_band` (aceleași 5 trepte ca în card). Exemplul se potrivește
+    cu eticheta: la Optimism / Euforie titlul cu cea mai mare contribuție pozitivă, la Pesimism / Panică cel cu cea mai
+    negativă; la Neutru ambele extreme, ca să se vadă de ce media e aproape de 0. Scor lipsă → (None, None)."""
+    s = _num(score)
+    if s is None:
+        return None, None
+    label, level = sentiment_band(s)
+    scored = [(str(t), float(c)) for t, c in items if _num(c) is not None]
+    n = len(list(items))
+    head = f"Sentimentul știrilor recente: {label.lower()} ({ro(s):+.2f}, media pe {n} {'titlu' if n == 1 else 'titluri'})."
+    pos = max((x for x in scored if x[1] > 0), key=lambda x: x[1], default=None)
+    neg = min((x for x in scored if x[1] < 0), key=lambda x: x[1], default=None)
+    fmt = lambda x: f"«{x[0]}» ({ro(x[1]):+.2f})"
+    if level == "up":
+        tail = f" Titlul cel mai pozitiv: {fmt(pos)}." if pos else ""
+    elif level == "down":
+        tail = f" Titlul cel mai negativ: {fmt(neg)}." if neg else ""
+    else:
+        parts = ([f"cel mai pozitiv {fmt(pos)}"] if pos else []) + ([f"cel mai negativ {fmt(neg)}"] if neg else [])
+        tail = (" Titlurile se compensează: " + "; ".join(parts) + ".") if parts else " Toate titlurile sunt neutre."
+    return level, head + tail
 
 
 def news_window(items):
