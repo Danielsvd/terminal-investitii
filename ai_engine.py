@@ -15,7 +15,7 @@ from datetime import date, datetime
 from analytics import options as opt_calc
 from analytics.options import max_pain
 from analytics.macro import period_return, pillar_credit, credit_sentence
-from analytics.decision import SENT_EXTREME
+from analytics.decision import SENT_EXTREME, finbert_contribution
 from data.helpers import num, now_ro, ro
 from analytics.technical import regime_hit_rates
 from ui import theme as ui_theme
@@ -791,6 +791,30 @@ def _finbert_label(title):
     return get_finbert_pipeline()(title)[0]['label']
 
 FINBERT_NA_LABEL = ("N/A", "impact-neu", "❔")   # eroare FinBERT sau etichetă necunoscută
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _finbert_result(title):
+    """(eticheta, încrederea) FinBERT pentru un titlu, în cache 24 h după text. Eroarea iese ca excepție (nu intră în cache)."""
+    r = get_finbert_pipeline()(title)[0]
+    return r["label"], float(r["score"])
+
+
+def finbert_title_score(title):
+    """(eticheta, clasa css, icon, contribuția la scor) pentru lista „Ultimele știri”. Contribuția: +încrederea la
+    pozitiv, −încrederea la negativ, 0 la neutru (aceeași regulă ca `analyze_sentiment_ai`), ca scorul cardului să se
+    poată reface din listă. Eroare sau etichetă necunoscută → N/A și contribuție None (lipsă, nu 0)."""
+    try:
+        label, conf = _finbert_result(title)
+    except Exception as e:  # model indisponibil / răspuns neașteptat
+        logger.warning(f"[FinBERT ERROR] {e}")
+        return FINBERT_NA_LABEL + (None,)
+    contrib = finbert_contribution(label, conf)
+    shown = {"positive": ("Pozitiv", "impact-poz", "📈"), "negative": ("Negativ", "impact-neg", "📉"),
+             "neutral": ("Neutru", "impact-neu", "➡️")}.get(label)
+    if shown is None or contrib is None:
+        logger.warning(f"[FinBERT] etichetă necunoscută: {label!r}")
+        return FINBERT_NA_LABEL + (None,)
+    return shown + (contrib,)
 
 def get_gemini_sentiment_label(title):
     """
