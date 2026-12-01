@@ -14,6 +14,14 @@ Verificarea (2020 → ultima dată cu prețuri), O SINGURĂ DATĂ, cu variantele
     python -m tools.backtest_sec --faza verificare --user-agent "…"
 A doua rulare refuză (există `verificare_rulata.json`), cu excepția `--forteaza`, care se scrie în raport.
 
+Varianta A (decizia lui Daniel, 01.12.2026; `tools/univers/varianta_a.json`): scorul de azi, neschimbat, pe membrii
+de azi ai S&P 400 + 600 fără cei văzuți în S&P 500 (survivorship bias). Universul: o dată, pe MacBook,
+    python -m tools.univers.sp_midsmall_din_wikipedia
+apoi o probă a lanțului pe 2012–2019 (informativă) și verificarea A, O SINGURĂ DATĂ:
+    python -m tools.backtest_sec --faza construire_a --user-agent "…"
+    python -m tools.backtest_sec --faza verificare_a --user-agent "…"
+În A există un singur univers (raportat ca „B” în fișiere), care decide.
+
 Ce face (faza „construire”, 2012–2019; observațiile din 2020+ NU se calculează):
   1. Universul C = membrii S&P 500 la fiecare sfârșit de lună (`tools/univers/sp500_intervale.csv`), B = membrii de
      azi, aplicați pe toată perioada. Simbolurile redenumite: `tools/univers/sp500_alias.csv`.
@@ -59,12 +67,16 @@ from tools.backtest_scor import download as _download  # noqa: E402
 
 UNIV = ROOT / "tools" / "univers"
 SEC_DIR = CACHE / "sec"
-PHASES = {"construire": ("2012-01-01", "2019-12-31"), "verificare": ("2020-01-01", None)}
+PHASES = {"construire": ("2012-01-01", "2019-12-31"), "verificare": ("2020-01-01", None),
+          "construire_a": ("2012-01-01", "2019-12-31"), "verificare_a": ("2020-01-01", None)}
 HORIZONS = (1, 3, 6, 12)
 MAIN_HORIZONS = (6, 12)
 MAIN_SCORES = ("fund_score", "v5_fund_score", "v3_sector_rank", "v4_score")
 VARIANT_FILE = UNIV / "varianta_fixata.json"
 VERIF_MARK = "verificare_rulata.json"          # existența lui = verificarea a fost rulată (o singură dată)
+VARIANT_FILE_A = UNIV / "varianta_a.json"
+VERIF_MARK_A = "verificare_a_rulata.json"     # la fel pentru varianta A
+UNIV_A_FILE = CACHE / "univers" / "sp400_600_azi.csv"   # tools/univers/sp_midsmall_din_wikipedia.py
 BENCH, RF_SYMBOL = "SPY", "^TNX"
 DL_START = "2009-01-01"
 PRICES_DIR = CACHE / "sec" / "preturi"      # cache separat: fișierele altor teste încep mai târziu (ex. 2018)
@@ -226,8 +238,11 @@ def read_variants(path=VARIANT_FILE):
 
 
 def add_variant4(df, variants):
-    v4 = variants["variante"]["v4"]
     out = df.copy()
+    v4 = variants["variante"].get("v4")
+    if v4 is None:                                    # varianta A: doar v1
+        out["v4_score"] = float("nan")
+        return out
     out["v4_score"] = bs.variant4_score(out, v4["componente"], v4["min_componente_nefinanciare"],
                                         v4["min_componente_financiare"])
     return out
@@ -322,14 +337,20 @@ def main(argv=None):
                     help="verificare: rulează din nou deși a mai fost rulată (se scrie în raport)")
     args = ap.parse_args(argv)
 
-    variants = read_variants()
+    is_a = args.faza.endswith("_a")
+    is_verif = args.faza in ("verificare", "verificare_a")
+    verif_mark = VERIF_MARK_A if is_a else VERIF_MARK
+    variants = read_variants(VARIANT_FILE_A if is_a else VARIANT_FILE)
     out_dir = Path(args.out_dir)
     previous = None
-    if args.faza == "verificare":
+    if is_a and not UNIV_A_FILE.exists():
+        print(f"Lipsește universul A ({UNIV_A_FILE}). Rulează întâi: python -m tools.univers.sp_midsmall_din_wikipedia")
+        return 2
+    if is_verif:
         if args.simboluri:
             print("Verificarea se rulează o singură dată, pe tot universul: --simboluri nu e permis.")
             return 2
-        mark = out_dir / VERIF_MARK
+        mark = out_dir / verif_mark
         if mark.exists():
             previous = json.loads(mark.read_text(encoding="utf-8"))
             if not args.forteaza:
@@ -360,6 +381,21 @@ def main(argv=None):
     intervals = read_intervals()
     alias = read_alias()
     b_set = bs.current_members(intervals)
+    univ_a_info = None
+    if is_a:
+        # A: un singur univers (raportat ca „B”), membrii de azi S&P 400 + 600 fără cei văzuți în S&P 500; C gol
+        import hashlib
+        raw_a = UNIV_A_FILE.read_bytes()
+        keep, drop = bs.unseen_universe(pd.read_csv(UNIV_A_FILE, comment="#", dtype=str)["simbol"], intervals)
+        univ_a_info = {"fisier": str(UNIV_A_FILE.name), "sha256": hashlib.sha256(raw_a).hexdigest(),
+                       "simboluri": len(keep), "excluse_sp500": len(drop),
+                       "extras": next((ln for ln in raw_a.decode("utf-8").splitlines() if "extras la" in ln), "")}
+        out_dir.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"simbol": drop}).to_csv(out_dir / f"excluse_sp500_{args.faza}.csv", index=False)
+        print(f"Universul A: {len(keep)} simboluri; {len(drop)} excluse (au fost în S&P 500, deja văzute).")
+        intervals = intervals.iloc[0:0]
+        alias = {}
+        b_set = set(keep)
     t0, t1 = pd.Timestamp(start), (pd.Timestamp(end) if end else pd.Timestamp.today().normalize())
     active = intervals[(intervals["de_la"] <= t1) & (intervals["pana_la"].isna() | (intervals["pana_la"] > t0))]
     symbols = sorted(set(active["simbol"]) | b_set)
@@ -509,7 +545,7 @@ def main(argv=None):
     rez, years = summarize(df)
     rez.to_csv(out_dir / f"rezumat_{tag}.csv", index=False)
     years.to_csv(out_dir / f"cincimi_pe_ani_{tag}.csv", index=False)
-    sect = sector_table(df)
+    sect = sector_table(df, univ="B" if is_a else "C")
     sect.to_csv(out_dir / f"sectoare_{tag}.csv", index=False)
 
     print(f"\nObservații: {len(df)} | simboluri cu scor: {df['symbol'].nunique()} | fără date: {len(missing)} | "
@@ -522,7 +558,7 @@ def main(argv=None):
             "ani_sus_bate_jos", "ani_total", "benzi_monotone_univers", "benzi_monotone_sector"]
     print(f"\nScorurile ({args.faza}):")
     print(main_rows[[c for c in cols if c in main_rows.columns]].to_string(index=False))
-    comp = rez[(rez["orizont_luni"] == 12) & (rez["trunchiate"] == "cu") & (rez["univers"] == "C")
+    comp = rez[(rez["orizont_luni"] == 12) & (rez["trunchiate"] == "cu") & (rez["univers"] == ("B" if is_a else "C"))
                & rez["scor"].str.match(r"^(p_|c_)")]
     if not comp.empty:
         print("\nIC la 12 luni pe piloni și componente (C, cu trunchiate) — baza variantei (4):")
@@ -533,23 +569,27 @@ def main(argv=None):
     crit = criteria_table(df, variants)
     crit.to_csv(out_dir / f"criterii_{tag}.csv", index=False)
     title = ("VERIFICAREA 2020–2026 — criteriile §10.3 (decide universul C; B doar raportat)" if tag == "verificare"
+             else "VERIFICAREA A 2020–2026 — S&P 400 + 600 de azi, scorul neschimbat (decide; survivorship bias)"
+             if tag == "verificare_a"
              else "Criteriile §10.3 calculate pe construire (DOAR informativ; decide numai verificarea)")
     print(f"\n{title}:")
     print(crit[["univers", "varianta", "ic_mediu", "t_nw", "ic_ok", "ani_sus", "ani_total", "ani_ok", "benzi_ok",
                 "acceptat"]].to_string(index=False))
-    if tag == "verificare":
+    if is_verif:
         mark = {"rulata_la": pd.Timestamp.now(tz="Europe/Bucharest").isoformat(timespec="seconds"),
                 "commit": git_commit(), "varianta_fixata": variants.get("fixat_la"),
                 "fortata": bool(previous), "rulari_anterioare": ([previous] + previous.get("rulari_anterioare", []))
                 if previous else [],
-                "acceptate_C": crit.loc[(crit["univers"] == "C") & crit["acceptat"], "varianta"].tolist()}
-        (out_dir / VERIF_MARK).write_text(json.dumps(mark, ensure_ascii=False, indent=2), encoding="utf-8")
+                "acceptate_C": crit.loc[(crit["univers"] == "C") & crit["acceptat"], "varianta"].tolist(),
+                **({"acceptate_A": crit.loc[(crit["univers"] == "B") & crit["acceptat"], "varianta"].tolist(),
+                    "univers_a": univ_a_info} if is_a else {})}
+        (out_dir / verif_mark).write_text(json.dumps(mark, ensure_ascii=False, indent=2), encoding="utf-8")
         if previous:
             print(f"\nATENȚIE: rulare FORȚATĂ; verificarea fusese rulată pe {previous.get('rulata_la')}. "
                   "Rezultatul primei rulări rămâne cel de referință.")
     print(f"\nScris în {out_dir}: observatii_{tag}.csv, rezumat_{tag}.csv, cincimi_pe_ani_{tag}.csv, "
           f"acoperire_{tag}.csv, fara_date_{tag}.csv, sectoare_{tag}.csv, criterii_{tag}.csv"
-          + (f", {VERIF_MARK}" if tag == "verificare" else ""))
+          + (f", {verif_mark}" if is_verif else ""))
     return 0
 
 
