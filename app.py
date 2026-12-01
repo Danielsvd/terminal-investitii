@@ -80,7 +80,7 @@ import zipfile
 from analytics.risk import beta_benchmark, beta_weekly, beta_corr_weekly, jensen_alpha, performance_risk, common_day_correlation
 from analytics.risk import CORR_HIGH, CORR_MID, CORR_BANDS, correlation_band
 from analytics.audit import get_sector_benchmarks, generate_advanced_audit_v2
-from analytics.scoring import technical_subscore, technical_components, moment_label, rsi_description, explain_moment
+from analytics.scoring import technical_subscore, technical_components, moment_label, trend_label, rsi_description, explain_moment
 from analytics.decision import sentiment_band, news_window
 from analytics import global_fundamental as gfund
 from analytics.bvb_fundamental import current_indicators, cross_section, verdict_banner, score_rank, explain_fundamental, piotroski_value_text, final_verdict, GN_LIMIT, TEST_NOTE
@@ -848,7 +848,7 @@ def render_global_decision(real_sym, info, hist, risk_stats):
     close = hist["Close"] if hist is not None and not hist.empty else pd.Series(dtype=float)
     moment = technical_subscore(close)
     comp = technical_components(close, hist["RSI"].iloc[-1] if "RSI" in getattr(hist, "columns", []) else None)
-    m_label, m_color, m_note = moment_label(moment, False)
+    m_label, m_color, m_note = trend_label(moment)
     n_ok = sum(1 for p in res["pillars"] if p["score"] is not None)
     fund_detail = ("N/A" if res["score"] is None
                    else f"{score_ro(res['score'])}/100 · {n_ok} din {len(res['pillars'])} piloni cu date · descriptiv")

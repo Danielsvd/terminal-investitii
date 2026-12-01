@@ -247,6 +247,24 @@ def moment_label(score, is_bvb):
     return MOMENT_BANDS_BVB[-1][1], MOMENT_BANDS_BVB[-1][2], "Prag testat pe BVB 2012–2025."
 
 
+# SUA/UE (decizia lui Daniel, 01.12.2026): în cardul de scor momentul poartă aceleași etichete ca verdictul
+# descriptiv („PROFIL … · TREND …”, decision.TREND_LABEL), pe aceleași praguri 80 / 40. Descriptiv, netestat ca semnal.
+TREND_BANDS = ((80.0, "TREND POZITIV", "#3FB950"), (40.0, "TREND NECLAR", "#D29922"), (0.0, "TREND NEGATIV", "#F85149"))
+
+
+def trend_label(score):
+    """(eticheta, culoarea, nota) pentru momentul din cardul de scor SUA/UE: TREND POZITIV (≥ 80),
+    TREND NECLAR (40–80), TREND NEGATIV (< 40). Fără istoric de preț rămâne ca în `moment_label` (lipsă ≠ trend)."""
+    if not _valid(score):
+        return moment_label(score, False)
+    note = ("Descriptiv: testul istoric pe acțiunile mari din SUA (2012–2025) nu a găsit putere de predicție; "
+            "aceleași praguri (80 / 40) ca în verdictul descriptiv.")
+    for floor, label, color in TREND_BANDS:
+        if score >= floor:
+            return label, color, note
+    return TREND_BANDS[-1][1], TREND_BANDS[-1][2], note
+
+
 def explain_moment(close, rsi_last=None):
     """Explicația momentului în propoziții scurte (descriptiv, fără îndemnuri). Listă de șiruri."""
     c = pd.Series(close, dtype="float64").dropna()

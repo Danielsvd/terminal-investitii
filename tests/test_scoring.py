@@ -154,3 +154,24 @@ def test_moment_bvb_si_alte_piete():
     assert moment_label(39.9, True)[0] == "NEFAVORABIL"
     assert moment_label(95, False)[0] == "FĂRĂ VERDICT"
     assert moment_label(None, True)[0] == "N/A"
+
+
+def test_trend_label_sua_ue():
+    # Aceleași praguri ca în verdictul descriptiv (decision.moment_band: 80 / 40)
+    from analytics.scoring import trend_label
+    assert trend_label(80)[:2] == ("TREND POZITIV", "#3FB950")
+    assert trend_label(79.9)[0] == "TREND NECLAR"
+    assert trend_label(64.9)[:2] == ("TREND NECLAR", "#D29922")   # MSFT, captura din 01.12
+    assert trend_label(40)[0] == "TREND NECLAR"
+    assert trend_label(39.9)[:2] == ("TREND NEGATIV", "#F85149")
+    assert trend_label(0)[0] == "TREND NEGATIV"
+    # fără istoric de preț: lipsă, nu un trend inventat (neschimbat față de moment_label)
+    assert trend_label(None)[0] == "N/A"
+    assert trend_label(float("nan"))[0] == "N/A"
+
+
+def test_trend_label_potrivit_cu_verdictul():
+    from analytics.decision import TREND_LABEL, moment_band
+    from analytics.scoring import trend_label
+    for s in (0, 12.5, 39.99, 40, 64.9, 79.99, 80, 100):
+        assert trend_label(s)[0] == TREND_LABEL[moment_band(s)]
