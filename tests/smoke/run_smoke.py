@@ -1288,6 +1288,8 @@ def main():
     assert stock_cards, "Idei: nicio fișă de acțiune cu filtrul de calitate neutralizat"
     assert any("rezultate trimestriale peste 6 zile" in str(m.value) for m in at.markdown), "Idei: lipsește steagul de rezultate"
     print(f"Idei, fișe acțiuni: {len(stock_cards)}, de ex. {stock_cards[0]}")
+    tech = " ".join(str(m.value) for m in at.markdown if "momentum 12-1" in str(m.value) and "moment " in str(m.value))
+    assert re.search(r"\(TREND (POZITIV|NECLAR|NEGATIV)\)", tech) and "FĂRĂ VERDICT" not in tech, f"Idei: momentul SUA fără TREND: {tech[:300]}"
     at.button(key="ideas_bvb_btn").click().run()
     check(at, "10. Idei (BVB)")
     saves = [b for b in at.button if b.label == "📓 Salvează în jurnal"]
