@@ -1040,6 +1040,12 @@ def main():
             assert qty.get("TLV.RO") == "80", f"pozițiile nu vin din registrul Tranzactii: {qty}"
             # titlul de stat nu e în foaie: rămâne din registru
             assert qty.get("R9901AE") == "3", f"titlul de stat lipsește din poziții: {qty}"
+            # costurile pe broker și an: BrokerA 2024 RON, comision de execuție 5 + 3, comision pe dividend 1
+            cost_df = next((d.value for d in at.dataframe
+                            if {"An", "Monedă", "Comision execuție"} <= set(getattr(d.value, "columns", []))), None)
+            assert cost_df is not None, "lipsește tabelul costurilor pe broker și an"
+            row = cost_df[(cost_df["An"] == "2024") & (cost_df["Monedă"] == "RON")].iloc[0]
+            assert row["Comision execuție"] == "8,00" and row["Comision dividende / cupoane"] == "1,00", dict(row)
             # taburile pe monedă folosesc tot registrul: tabul RON are poziții (nu mesajul de portofoliu gol)
             assert not any("Nu există acțiuni sau ETF-uri deschise" in str(e.value) for e in at.info), "taburile nu primesc pozițiile din registru"
             # Diagnosticul pe monedă vine din TWR-ul registrului: Sharpe are rata fără risc a monedei în „?”

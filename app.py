@@ -2540,8 +2540,9 @@ LEDGER_COLUMN_HELP = {
     "Realizat": "Suma, pe toate vânzările, a încasării nete minus costul mediu al acțiunilor vândute. Profitul deja încasat.",
     "Dividende / cupoane": "Dividendele și cupoanele încasate. La Tradeville sunt nete (impozitul e deja reținut); la XTB sunt brute, iar impozitul apare separat.",
     "Impozite": "Impozitele raportate separat de broker (reținere la sursă pe dividende, taxa RO la vânzare). Valoare negativă.",
-    "Comisioane": "Comisioanele raportate separat de broker (de ex. taxa SEC). Comisioanele de tranzacționare sunt deja incluse în cost și în realizat.",
-    "Rezultat total": "Realizat + nerealizat + dividende/cupoane + impozite + comisioane. Câștigul total al clasei, în moneda ei.",
+    "Alte comisioane": "Doar costurile care nu țin de o tranzacție anume: taxa SEC, comisioane bancare refacturate, comisionul IBKR la schimbul valutar. "
+                       "Comisioanele de execuție nu apar aici: sunt deja incluse în cost și în realizat. Totalul lor pe broker și pe an e în „Costuri și rețineri pe broker și an”.",
+    "Rezultat total": "Realizat + nerealizat + dividende/cupoane + impozite + alte comisioane. Câștigul total al clasei, în moneda ei.",
     "XIRR (% pe an)": "Randamentul anual ponderat cu banii, în moneda clasei: rata care egalează cumpărările cu vânzările, dividendele și valoarea de azi. N/A sub 90 de zile.",
     "Fluxuri": "Câte mișcări de bani au intrat în calculul XIRR. Cu puține fluxuri (sub ~20), randamentul e orientativ.",
 }
@@ -2984,6 +2985,67 @@ def render_ledger_import(values):
             st.success(f"Adăugate {len(fresh_all)} rânduri. Verifică mai jos numerarul pe broker față de soldul din aplicația brokerului.")
             st.rerun()
 
+BROKER_COST_HELP = {
+    "An": "Anul calendaristic al operațiunii (data din registru, ora României).",
+    "Monedă": "Moneda costului, ca în registru. Sumele în monede diferite se adună doar în tabul „Total (RON)”.",
+    ledger_calc.COST_EXEC: "Comisionul brokerului pe cumpărări și vânzări (coloana Fees din registru); la IBKR și comisionul la schimbul valutar. "
+                           "Comisioanele de execuție sunt deja incluse în costul pozițiilor și în profitul realizat; aici sunt doar adunate separat.",
+    ledger_calc.COST_MARKET: "Calculat: sumă plătită − cantitate × preț − comision (la vânzare invers). La Tradeville sunt taxele ASF, BVB și "
+                             "Depozitarul Central (~0,06% la cumpărare); la IBKR, taxele de stat pe tranzacții (Franța, Italia, Spania, Marea Britanie). "
+                             "Nu se calculează la titlurile de stat (diferența e dobânda acumulată) și la XTB (prețul și suma sunt în monede diferite).",
+    ledger_calc.COST_SEC: "Taxa SEC pe vânzările de acțiuni americane, reținută de XTB; include corecțiile ulterioare ale brokerului.",
+    ledger_calc.COST_INCOME_FEE: "Comisionul reținut de broker la plata dividendelor și cupoanelor (Tradeville: ~1%, cu minim, din 2024).",
+    ledger_calc.COST_OTHER: "Comisioane care nu țin de o tranzacție: comision bancar refacturat, date de piață IBKR etc. Valoare negativă = sumă returnată de broker.",
+    ledger_calc.COST_GAIN_TAX: "Impozitul pe câștig reținut la sursă la vânzare (1% / 3% din profit, după perioada de deținere). "
+                               "Tradeville: calculat din diferența de pe vânzare, identic cu coloana impozlei din raportul de activitate. XTB: rândurile „RO tax” / „Romania Tax”. "
+                               "Nu include impozitul reținut la vânzarea titlurilor de stat sau obligațiunilor (exclus din calcul).",
+    ledger_calc.COST_DIV_TAX: "Impozitul pe dividende raportat separat de broker: XTB „WHT” (reținut în SUA etc.), IBKR „Withholding Tax”. Valoare negativă = corecție în favoarea ta.",
+    ledger_calc.COST_DIV_TAX_PROXY: "PROXY, nu sumă raportată. Tradeville plătește dividendele nete și nu arată impozitul; aici e estimat: net / (1 − cotă) − net, "
+                                    "cu cota din România pe anul plății: 5% până în 2022, 8% în 2023–2024, 10% în 2025, 16% din 2026. "
+                                    "Nu se estimează pentru cupoane și răscumpărări de fracții.",
+    "Total": "Suma coloanelor din rând (costuri plătite; valorile negative sunt returnări). N/A dacă un cost nu are curs valutar.",
+}
+
+def render_broker_costs(ledger_df):
+    """Costurile și reținerile pe broker și pe an, din registrul `Tranzactii`. Calculul e în analytics/ledger.py (tests/test_broker_costs.py)."""
+    with st.expander("💸 Costuri și rețineri pe broker și an"):
+        costs, problems = ledger_calc.broker_costs(ledger_df)
+        if costs.empty:
+            st.info("Registrul nu conține comisioane, taxe sau impozite.")
+            return
+        st.caption(
+            "Ce ai plătit brokerilor, bursei și statului, pe fiecare an. Valori pozitive = plătit, negative = returnat. "
+            "Coloana marcată „(proxy)” e estimată, nu raportată de broker. Apasă „?” din antetul fiecărei coloane pentru calcul."
+        )
+
+        def show(table):
+            frame = table.rename(columns={"Year": "An", "Currency": "Monedă"})
+            for col in frame.columns:
+                if col not in ("An", "Monedă"):
+                    frame[col] = frame[col].map(_ledger_num)
+            frame["An"] = frame["An"].astype(str)          # fără separator de mii la an
+            st.dataframe(frame, hide_index=True, width='stretch',
+                         column_config={name: st.column_config.Column(help=text) for name, text in BROKER_COST_HELP.items()
+                                        if name in frame.columns})
+
+        brokers = [b for b in ("Tradeville", "XTB", "IBKR") if b in set(costs["Broker"])]
+        brokers += sorted(set(costs["Broker"]) - set(brokers))
+        tabs = st.tabs(brokers + ["Total (RON)"])
+        for tab, broker in zip(tabs, brokers):
+            with tab:
+                show(ledger_calc.costs_by_year(costs[costs["Broker"] == broker]))
+        with tabs[-1]:
+            start = (ledger_df["Date"].min() - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+            based, fx_problems = ledger_calc.costs_in_base(costs, get_ledger_fx_history(start))
+            problems = problems + fx_problems
+            st.markdown("**Pe categorii**, toți brokerii")
+            show(ledger_calc.costs_by_year(based, value="AmountBase", by_currency=False))
+            st.markdown("**Pe brokeri**, toate categoriile")
+            show(ledger_calc.costs_by_year(based, value="AmountBase", by_currency=False, column="Broker"))
+            st.caption("Fiecare cost e convertit în RON la cursul din ziua lui (Yahoo, EURRON=X / USDRON=X).")
+        for problem in problems[:20]:
+            st.caption(f"⚠️ {problem}")
+
 def render_ledger_results():
     """Rezultatele din tranzacțiile reale: pe clase (în moneda fiecăreia) și valoarea totală de azi în RON.
 
@@ -3073,14 +3135,14 @@ def render_ledger_results():
         "Realizat": results["Realized"].map(_ledger_num),
         "Dividende / cupoane": results["Income"].map(_ledger_num),
         "Impozite": results["Taxes"].map(_ledger_num),
-        "Comisioane": results["Fees"].map(_ledger_num),
+        "Alte comisioane": results["Fees"].map(_ledger_num),
         "Rezultat total": results["Total"].map(_ledger_num),
         "XIRR (% pe an)": results["XIRR"].map(lambda v: _ledger_num(v, 1, "%")),
         "Fluxuri": results["Flows"].astype(int),
     }), hide_index=True, width='stretch',
         column_config={name: st.column_config.Column(help=text) for name, text in LEDGER_COLUMN_HELP.items()})
     st.caption(
-        "Rezultat total = realizat + nerealizat + dividende/cupoane + impozite + comisioane. "
+        "Rezultat total = realizat + nerealizat + dividende/cupoane + impozite + alte comisioane. "
         "XIRR = randament anualizat ponderat cu banii, în moneda clasei; cu puține fluxuri (sub ~20) e orientativ. "
         "Costul e mediu ponderat; acțiunile gratuite au cost 0. "
         "* Obligațiunile și titlurile de stat fără preț în foaia `Preturi_manuale` sunt evaluate la nominal (proxy): "
@@ -3090,6 +3152,7 @@ def render_ledger_results():
     )
 
     render_ledger_total(ledger_df, positions, total_ron, asof)
+    render_broker_costs(ledger_df)
 
     with st.expander("Poziții deschise din registru"):
         st.dataframe(pd.DataFrame({
