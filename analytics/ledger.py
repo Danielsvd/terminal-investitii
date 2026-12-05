@@ -836,3 +836,152 @@ def twr_in_out(values, inflows, outflows):
     r = r.fillna(0.0)
     cumulative = (1.0 + r).cumprod() - 1.0
     return r, cumulative, float(cumulative.iloc[-1])
+
+
+# --- Costuri și rețineri pe broker și pe an ------------------------------------------
+
+COST_EXEC = "Comision execuție"
+COST_MARKET = "Taxe pe tranzacții"
+COST_SEC = "Taxă SEC"
+COST_INCOME_FEE = "Comision dividende / cupoane"
+COST_OTHER = "Alte comisioane"
+COST_GAIN_TAX = "Impozit pe câștig"
+COST_DIV_TAX = "Impozit pe dividende"
+COST_DIV_TAX_PROXY = "Impozit pe dividende (proxy)"
+COST_CATEGORIES = [COST_EXEC, COST_MARKET, COST_SEC, COST_INCOME_FEE, COST_OTHER,
+                   COST_GAIN_TAX, COST_DIV_TAX, COST_DIV_TAX_PROXY]
+COST_COLUMNS = ["Date", "Year", "Broker", "Currency", "Category", "Amount", "ID"]
+
+# Brokerii la care `Amount` e în moneda prețului, deci Amount − cantitate × preț − comision e un cost
+# real: la Tradeville taxele ASF/BVB/DC la cumpărare și impozitul pe câștig la vânzare, la IBKR taxele
+# de stat pe tranzacții. La XTB prețul e în moneda instrumentului, iar `Amount` în moneda contului.
+RESIDUAL_BROKERS = {"Tradeville", "IBKR"}
+GAIN_TAX_IN_SELL_RESIDUAL = {"Tradeville"}     # la vânzare, diferența e impozitul reținut la sursă
+RESIDUAL_EXCLUDED_CLASSES = {"Obligatiuni"}    # diferența e dobânda acumulată (preț murdar), nu un cost
+RESIDUAL_EPS = 0.005
+
+# Brokerii care raportează dividendele nete și cota impozitului pe dividende din România, pe anul plății.
+NET_DIVIDEND_BROKERS = {"Tradeville"}
+RO_DIVIDEND_TAX = ((2022, 0.05), (2024, 0.08), (2025, 0.10), (9999, 0.16))    # (până în anul inclusiv, cotă)
+
+
+def ro_dividend_tax_rate(year):
+    """Cota impozitului pe dividende în România pentru dividendele plătite în `year`."""
+    for last_year, rate in RO_DIVIDEND_TAX:
+        if year <= last_year:
+            return rate
+    return RO_DIVIDEND_TAX[-1][1]
+
+
+def _is_dividend_tax(rec):
+    """TAX reținut pe dividend (WHT la XTB, Withholding la IBKR); restul e impozit pe câștig la vânzare."""
+    notes = str(rec.Notes).lower()
+    return rec.Broker == "IBKR" or "wht" in notes or "withholding" in notes
+
+
+def broker_costs(ledger):
+    """Costurile și reținerile din registru, câte un rând pe cost, în moneda rândului.
+
+    `Amount` din rezultat e pozitiv pentru un cost plătit și negativ pentru o returnare.
+    Reguli:
+    - BUY/SELL: `Fees` → comision de execuție. La Tradeville și IBKR, diferența rămasă în
+      `Amount` (față de cantitate × preț ± comision) e taxă pe tranzacții; la vânzările
+      Tradeville e impozitul pe câștig reținut la sursă. Obligațiunile nu au calculul diferenței,
+      pentru că `Amount` include dobânda acumulată.
+    - DIV/COUPON: `Fees` → comision pe dividende și cupoane. La brokerii cu dividende nete
+      (Tradeville), impozitul pe dividende e estimat (proxy): net / (1 − cotă) − net, unde
+      net = Amount + Fees. Cupoanele și răscumpărările de fracții nu au impozit estimat.
+    - FEE: „Sec fee” → taxă SEC; rândurile IBKR cu ID „-FEE” → comision de execuție; restul
+      → alte comisioane.
+    - TAX: WHT / Withholding / IBKR → impozit pe dividende; restul → impozit pe câștig.
+    Întoarce (DataFrame cu COST_COLUMNS, listă de probleme).
+    """
+    rows, problems = [], []
+
+    def add(rec, category, amount):
+        if amount is None or pd.isna(amount) or abs(amount) < RESIDUAL_EPS:
+            return
+        rows.append({"Date": rec.Date, "Year": int(rec.Date.year), "Broker": rec.Broker, "Currency": rec.Currency,
+                     "Category": category, "Amount": float(amount), "ID": rec.ID})
+
+    for rec in ledger.itertuples(index=False):
+        fees = 0.0 if pd.isna(rec.Fees) else float(rec.Fees)
+        if rec.Type in ("BUY", "SELL"):
+            add(rec, COST_EXEC, fees)
+            if rec.Broker not in RESIDUAL_BROKERS or rec.Class in RESIDUAL_EXCLUDED_CLASSES:
+                continue
+            if pd.isna(rec.Quantity) or pd.isna(rec.Price) or pd.isna(rec.Amount):
+                continue
+            gross = float(rec.Quantity) * float(rec.Price)
+            residual = (-rec.Amount - gross - fees) if rec.Type == "BUY" else (gross - fees - rec.Amount)
+            if residual < -RESIDUAL_EPS:
+                problems.append(f"{rec.Date:%Y-%m-%d} {rec.Symbol} ({rec.Broker}): suma încasată/plătită e mai bună decât "
+                                f"cantitate × preț ± comision cu {ro(-residual):,.2f} {rec.Currency}; diferența nu e trecută la costuri.")
+                continue
+            sell_tax = rec.Type == "SELL" and rec.Broker in GAIN_TAX_IN_SELL_RESIDUAL
+            add(rec, COST_GAIN_TAX if sell_tax else COST_MARKET, residual)
+        elif rec.Type in INCOME_TYPES:
+            add(rec, COST_INCOME_FEE, fees)
+            notes = str(rec.Notes).lower()
+            if (rec.Type == "DIV" and rec.Broker in NET_DIVIDEND_BROKERS and not pd.isna(rec.Amount)
+                    and "fractie" not in notes and "rascump" not in notes):
+                net = float(rec.Amount) + fees
+                if net > 0:
+                    rate = ro_dividend_tax_rate(rec.Date.year)
+                    add(rec, COST_DIV_TAX_PROXY, net / (1.0 - rate) - net)
+        elif rec.Type == "FEE":
+            if pd.isna(rec.Amount):
+                continue
+            if "sec fee" in str(rec.Notes).lower():
+                category = COST_SEC
+            elif rec.Broker == "IBKR" and str(rec.ID).endswith("-FEE"):
+                category = COST_EXEC
+            else:
+                category = COST_OTHER
+            add(rec, category, -float(rec.Amount))
+        elif rec.Type == "TAX":
+            if pd.isna(rec.Amount):
+                continue
+            add(rec, COST_DIV_TAX if _is_dividend_tax(rec) else COST_GAIN_TAX, -float(rec.Amount))
+    return pd.DataFrame(rows, columns=COST_COLUMNS), problems
+
+
+def costs_in_base(costs, fx_history, base="RON"):
+    """Adaugă cursul din ziua costului și suma în moneda de bază (`Rate`, `AmountBase`).
+
+    Un cost fără curs rămâne cu `AmountBase` lipsă și e raportat. Întoarce (DataFrame, probleme).
+    """
+    out = costs.copy()
+    rates = [fx_on(fx_history, cur, day, base) for cur, day in zip(out["Currency"], out["Date"])]
+    out["Rate"] = [np.nan if r is None else r for r in rates]
+    out["AmountBase"] = out["Amount"] * out["Rate"]
+    missing = out[out["Rate"].isna()]
+    problems = [f"Fără curs {cur}/{base} pentru {n} costuri din {year}." for (cur, year), n
+                in missing.groupby(["Currency", "Year"]).size().items()]
+    return out, problems
+
+
+def costs_by_year(costs, value="Amount", by_currency=True, column="Category"):
+    """Tabel pe ani (și pe monedă): o coloană pe valoare din `column`, plus `Total`.
+
+    Cu `column="Category"` coloanele sunt în ordinea COST_CATEGORIES; altfel (de ex. „Broker”), alfabetic.
+
+    O categorie fără niciun cost în tot tabelul lipsește din coloane; un an fără costuri dintr-o
+    categorie prezentă are 0. Când `value` e o sumă convertită, celula și totalul unui an cu cel puțin
+    un cost neconvertit sunt lipsă (NaN), nu o sumă parțială.
+    """
+    index = ["Year", "Currency"] if by_currency else ["Year"]
+    if costs.empty:
+        return pd.DataFrame(columns=index + ["Total"])
+
+    def strict_sum(values):
+        return float(values.sum()) if values.notna().all() else np.nan
+
+    keys = index + [column]
+    table = costs.groupby(keys)[value].agg(strict_sum).unstack(column)
+    present = costs.groupby(keys).size().unstack(column, fill_value=0) > 0
+    table = table.where(present, 0.0)                    # un an fără costuri dintr-o categorie: 0, nu lipsă
+    order = COST_CATEGORIES if column == "Category" else sorted(table.columns)
+    table = table[[c for c in order if c in table.columns]]
+    table["Total"] = costs.groupby(index)[value].agg(strict_sum)
+    return table.reset_index().rename_axis(columns=None).sort_values(index).reset_index(drop=True)
