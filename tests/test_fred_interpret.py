@@ -34,3 +34,27 @@ def test_somaj_in_crestere():
 
 def test_gol():
     assert interpret_fred(pd.DataFrame()) == []
+
+
+def test_somaj_in_crestere_nu_mai_pretinde_regula_sahm():
+    out = interpret_fred(_df([("UNRATE", 4.3, 0.2, None)]))
+    b = next(x for x in out if "ȘOMAJ ÎN CREȘTERE" in x)
+    assert "mai sensibilă decât regula Sahm" in b
+    assert not any("REGULA SAHM" in x for x in out)          # fără SAHMREALTIME nu se dă verdict Sahm
+    assert any("regula Sahm" in x and "Fără date" in x for x in out)
+
+
+def test_regula_sahm_declansata_la_prag():
+    out = interpret_fred(_df([("SAHMREALTIME", 0.50, 0.10, None)]))      # exact pragul 0,50 → declanșat
+    assert any("REGULA SAHM DECLANȘATĂ" in b and "0,50 pp" in b for b in out)
+
+
+def test_regula_sahm_zona_de_atentie():
+    out = interpret_fred(_df([("SAHMREALTIME", 0.37, 0.04, None)]))
+    assert any("SE APROPIE DE PRAG" in b and "0,37 pp" in b for b in out)
+    assert not any("DECLANȘATĂ" in b for b in out)
+
+
+def test_regula_sahm_sub_zona_fara_mesaj():
+    out = interpret_fred(_df([("SAHMREALTIME", 0.13, 0.0, None)]))
+    assert not any("REGULA SAHM" in b for b in out)

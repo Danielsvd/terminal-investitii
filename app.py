@@ -48,6 +48,7 @@ from analytics import macro as macro_calc
 from analytics import markets as markets_calc
 from analytics import rates as rates_calc
 from analytics import stress as stress_calc
+from analytics import cycle as cycle_calc
 from analytics import briefing as briefing_calc
 from analytics import day_notes
 from analytics import portfolio_day as pday_calc
@@ -3702,7 +3703,8 @@ def get_fred_macro_data():
         'RSAFS': 'Vânzări de Retail (Consum)',
         'INDPRO': 'Producție Industrială',
         'HOUST': 'Housing Starts (Case Noi)',
-        'UMCSENT': 'Sentiment Consumatori (U. Mich)'
+        'UMCSENT': 'Sentiment Consumatori (U. Mich)',
+        macro_calc.FRED_SAHM: 'Regula Sahm (pp, timp real)'
     }
     
     results = []
@@ -3720,7 +3722,7 @@ def get_fred_macro_data():
                 if code in ['PAYEMS', macro_calc.FRED_ADP, 'JTSJOL']:
                     change = val_curr - val_prev
                     trend = f"{ro(change):+.0f}K"
-                elif code in ['UNRATE', 'FEDFUNDS', 'UMCSENT']:
+                elif code in ['UNRATE', 'FEDFUNDS', 'UMCSENT', macro_calc.FRED_SAHM]:
                     change = val_curr - val_prev
                     trend = f"{ro(change):+.2f} pct."
                 else:
@@ -3744,6 +3746,140 @@ def get_fred_macro_data():
             continue
             
     return pd.DataFrame(results)
+
+# ==================================================================================================
+# CICLUL ECONOMIC SUA (analytics/cycle.py). Cererea lui Daniel, 08.12.2026: graficul cu cele patru semnale
+# din glosar (CFNAI-MA3, regula Sahm, panta 10 ani − 3 luni, recesiunile NBER), descriptiv, fără verdict de fază.
+# ==================================================================================================
+CYCLE_START = pd.Timestamp("1985-01-01")
+CYCLE_FRED_DAYS = 15000          # ~41 de ani: acoperă 1985 încoace (constantă, ca cheia de cache să nu se schimbe zilnic)
+CYCLE_CODES = ("CFNAIMA3", macro_calc.FRED_SAHM, "USREC", "DGS10", "DGS3MO")
+CYCLE_HELP = {
+    "cfnai": "Indicele Chicago Fed al activității naționale, media pe 3 luni (FRED CFNAIMA3), din 85 de serii lunare "
+             "(producție, muncă, consum, comenzi). 0 = economia SUA crește în ritmul ei de trend; peste 0 = peste trend. "
+             "Sub −0,70, după o perioadă de expansiune, Chicago Fed îl citește ca probabilitate mare de recesiune. "
+             "Banda ±0,10 e aceeași „graniță” ca în cadranul din Idei și strategii (prag netestat). "
+             "Publicat cu ~3 săptămâni întârziere.",
+    "sahm": "Regula Sahm în timp real (FRED SAHMREALTIME): media pe 3 luni a ratei șomajului SUA minus cea mai mică "
+            "medie pe 3 luni din ultimele 12 luni, în puncte procentuale. De la 0,50 pp, semnalul e declanșat: "
+            "a însoțit toate recesiunile SUA din 1970 încoace; în 2024 a dat o alarmă fără recesiune. "
+            "Zona 0,30–0,50 pp e doar o atenționare aleasă de noi, netestată.",
+    "slope": "Randamentul titlurilor SUA pe 10 ani minus cel pe 3 luni (FRED DGS10 − DGS3MO), ultima zi. Sub 0 = curbă "
+             "inversată: piața se așteaptă ca dobânzile să scadă, de obicei din cauza unei încetiniri. Istoric, "
+             "recesiunile au venit de regulă după ce curba s-a inversat și apoi a revenit peste 0, cu 6–24 de luni "
+             "decalaj, dar decalajul variază mult. Pe grafic: media lunară.",
+    "usrec": "Lunile datate ca recesiune de comitetul NBER (FRED USREC). NBER anunță începutul și sfârșitul unei "
+             "recesiuni cu mai multe luni, uneori peste un an, întârziere: ultimele luni din serie sunt 0 până la "
+             "anunț, deci această serie nu spune dacă suntem acum în recesiune.",
+}
+
+
+def get_cycle_data():
+    """Seriile graficului „Ciclul economic” din 1985: (dict cod → serie sau None, listă de erori).
+    O serie care nu poate fi citită rămâne None (N/A în interfață), fără să oprească restul."""
+    out, errors = {}, []
+    for code in CYCLE_CODES:
+        try:
+            ser = _fred_rate_series(code, CYCLE_FRED_DAYS).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser[ser.index >= CYCLE_START]
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_cycle_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    return out, errors
+
+
+def render_cycle_section():
+    """„🔄 Ciclul economic SUA” din Piață globală: patru carduri și graficul pe trei paneluri, cu explicații."""
+    st.subheader("🔄 Ciclul economic SUA")
+    st.caption("Semnalele din glosar (capitolul „Ciclul economic și rotația sectorială”), pe aceeași axă de timp, din 1985. "
+               "Benzile gri sunt recesiunile datate de NBER. Lectură descriptivă: aplicația nu spune în ce fază a ciclului "
+               "suntem, pentru că o astfel de etichetă nu a fost testată.")
+    with st.spinner("Se citesc seriile ciclului de la FRED..."):
+        cyc, cyc_err = get_cycle_data()
+    slope_d = (rates_calc.daily_diff(cyc["DGS10"], cyc["DGS3MO"])
+               if cyc["DGS10"] is not None and cyc["DGS3MO"] is not None else None)
+    snap = cycle_calc.cycle_snapshot(cyc["CFNAIMA3"], cyc[macro_calc.FRED_SAHM], slope_d, cyc["USREC"])
+
+    def _when(ts, daily=False):
+        return "N/A" if ts is None else (f"{ts:%d.%m.%Y}" if daily else f"{ts:%m.%Y}")
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Activitate: CFNAI-MA3", format_ro(snap["cfnai"], 2), help=CYCLE_HELP["cfnai"])
+    k1.caption(f"{snap['cfnai_status'] or 'N/A'} · luna {_when(snap['cfnai_date'])}")
+    k2.metric("Regula Sahm", format_ro(snap["sahm"], 2, " pp"), help=CYCLE_HELP["sahm"])
+    k2.caption(f"{snap['sahm_status'] or 'N/A'} · luna {_when(snap['sahm_date'])}")
+    k3.metric("Panta 10 ani − 3 luni", format_ro(snap["slope"], 2, " pp"), help=CYCLE_HELP["slope"])
+    k3.caption(f"{snap['slope_status'] or 'N/A'} · {_when(snap['slope_date'], daily=True)}")
+    rec = snap["last_recession"]
+    rec_txt = "N/A" if rec is None else f"{rec[0]:%m.%Y} – {(rec[1] - pd.DateOffset(months=1)):%m.%Y}"
+    k4.metric("Ultima recesiune NBER", rec_txt, help=CYCLE_HELP["usrec"])
+    k4.caption(f"serie actualizată până la {_when(snap['usrec_date'])}; NBER datează recesiunile cu întârziere")
+
+    panels = [(1, cyc["CFNAIMA3"], "CFNAI-MA3", "#3987e5", "%{y:.2f}"),
+              (2, cyc[macro_calc.FRED_SAHM], "Regula Sahm", "#d95926", "%{y:.2f} pp"),
+              (3, cycle_calc.monthly_mean(slope_d) if slope_d is not None else None, "Panta 10a − 3l (media lunară)",
+               "#3FB950", "%{y:.2f} pp")]
+    if all(p[1] is None for p in panels):
+        st.info("Seriile ciclului nu au putut fi citite acum de la FRED: N/A.")
+    else:
+        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
+                            subplot_titles=("Activitate: CFNAI-MA3 (0 = trend)", "Regula Sahm (pp)",
+                                            "Panta curbei SUA 10 ani − 3 luni (pp)"))
+        for row, ser, name, colr, fmt in panels:
+            if ser is None or len(ser) == 0:
+                continue
+            ser = cycle_calc.monthly_last(ser) if row < 3 else ser
+            fig.add_trace(go.Scatter(x=ser.index, y=ser.values, mode="lines", name=name, line=dict(color=colr, width=1.8),
+                                     hovertemplate=name + " %{x|%m.%Y}: " + fmt + "<extra></extra>"), row=row, col=1)
+        fig.add_hrect(y0=-cycle_calc.CFNAI_BORDER, y1=cycle_calc.CFNAI_BORDER, fillcolor="rgba(139,148,158,0.18)",
+                      line_width=0, row=1, col=1)
+        fig.add_hline(y=cycle_calc.CFNAI_RECESSION, line=dict(color="#F85149", dash="dash", width=1), row=1, col=1)
+        fig.add_hline(y=macro_calc.SAHM_TRIGGER, line=dict(color="#F85149", dash="dash", width=1), row=2, col=1)
+        fig.add_hline(y=0, line=dict(color="#8B949E", dash="dot", width=1), row=3, col=1)
+        for start, end in cycle_calc.recession_spans(cyc["USREC"]):
+            fig.add_vrect(x0=start, x1=end, fillcolor="rgba(139,148,158,0.30)", line_width=0, layer="below",
+                          row="all", col=1)
+        fig.update_layout(height=640, margin=dict(l=0, r=0, t=30, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', showlegend=False,
+                          hovermode="x unified")
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="cycle_chart")
+        st.caption("Sursa: FRED (CFNAIMA3, SAHMREALTIME, DGS10, DGS3MO, USREC). Linii roșii întrerupte: CFNAI −0,70 și "
+                   "Sahm 0,50 pp. Pe primul panel, banda ±0,10 (la trend) apare ca o linie gri subțire pe 0: "
+                   "scala e întinsă de 2020 (−7…+4). Linia punctată: panta 0.")
+    if cyc_err:
+        st.warning("Fără date acum: " + ", ".join(cyc_err) + " (cardurile și panelurile lor apar N/A sau lipsesc).")
+
+    with st.expander("📖 Cum citești graficul ciclului", expanded=False):
+        st.markdown(CYCLE_GUIDE)
+
+
+CYCLE_GUIDE = """
+**Cele patru semnale**
+- **CFNAI-MA3 (panelul 1):** cât de repede crește economia SUA față de trendul ei. Coborârea sub 0 și apoi sub −0,70 a
+  însoțit istoric intrarea în recesiune; revenirea spre 0 din adânc a marcat de obicei revenirea.
+- **Regula Sahm (panelul 2):** piața muncii. Șomajul crește încet la început și apoi accelerează: când media pe 3 luni
+  e cu 0,5 pp peste minimul anului, de regulă recesiunea a început deja (semnalul confirmă, nu anticipează).
+- **Panta 10 ani − 3 luni (panelul 3):** așteptările pieței de obligațiuni. Se inversează (sub 0) de obicei cu luni bune
+  înaintea recesiunii; momentul periculos a fost istoric revenirea peste 0 după inversare.
+- **Benzile gri:** recesiunile oficiale (NBER), datate retroactiv.
+
+**Legătura cu fazele din glosar** (orientativ; aplicația nu calculează faza)
+| Fază din glosar | Cum arată de obicei pe grafic |
+|---|---|
+| Revenire | CFNAI urcă de jos spre 0, Sahm încă sus dar în scădere, panta pozitivă și abruptă |
+| Expansiune | CFNAI în jurul lui 0 sau peste, Sahm aproape de 0, panta pozitivă |
+| Vârf / încetinire | CFNAI coboară spre 0 sau sub, panta se aplatizează sau se inversează |
+| Contracție | CFNAI sub −0,70, Sahm peste 0,50 pp, de regulă bandă gri |
+
+**Limite**
+- Toate seriile vin cu întârziere: CFNAI ~3 săptămâni, șomajul o lună, NBER luni sau peste un an.
+- Semnalele dau și alarme false: regula Sahm în 2024; panta s-a inversat în 2022–2024 (verifică pe grafic ce a urmat).
+- Sunt date doar pentru SUA. Pentru Europa și România nu există aici echivalent.
+- Graficul descrie trecutul și prezentul; nu e un model de prognoză și nu a fost testat ca semnal de investiții.
+"""
+
 
 def interpret_macro_data_ai(df_macro):
     """Interpretarea Barometrului FED (analytics/macro.py: interpret_fred, testată)."""
@@ -9340,6 +9476,10 @@ def main():
                            "caut-o aici și spune-mi numele exact.")
                 st.write(", ".join(fred_cal.all_release_names(cal_data)) or "N/A")
 
+        # --- CICLUL ECONOMIC SUA (08.12.2026) ---
+        st.markdown("---")
+        render_cycle_section()
+
         # =================================================================
         # MODUL NOU: TABEL MACROECONOMIE & SĂNĂTATEA ECONOMIEI REALE
         # =================================================================
@@ -9372,7 +9512,8 @@ def main():
                         .format(ro_spec(',.0f'), subset=pd.IndexSlice[count_rows, val_cols]),
                         width='stretch', hide_index=True
                     )
-                    st.caption("Sursa: Federal Reserve Economic Data (FRED). MoM = față de luna precedentă. An/An = față de aceeași lună a anului trecut; pentru indicii de prețuri, aceasta este rata inflației.")
+                    st.caption("Sursa: Federal Reserve Economic Data (FRED). MoM = față de luna precedentă. An/An = față de aceeași lună a anului trecut; pentru indicii de prețuri, aceasta este rata inflației. "
+                               "Regula Sahm (FRED SAHMREALTIME): media pe 3 luni a șomajului minus minimul mediilor pe 3 luni din ultimele 12 luni, în pp; de la 0,50 pp semnalul e declanșat.")
                 
                 with col_ai:
                     st.markdown("#### 🧠 Interpretare Strategică")

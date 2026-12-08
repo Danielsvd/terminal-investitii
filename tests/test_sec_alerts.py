@@ -184,8 +184,16 @@ class _Client:
         return self.files[url.rsplit("/", 1)[-1]]
 
 
+class _FixedDate(__import__("datetime").date):
+    """Ziua rulării fixată la 25.11.2026: raportul fals e depus pe 24.11, în fereastra de DEFAULT_DAYS zile."""
+    @classmethod
+    def today(cls):
+        return cls(2026, 11, 25)
+
+
 def _patch(monkeypatch, sheets, sent):
     from tools.sec import run
+    monkeypatch.setattr(run, "date", _FixedDate)
     hold, mov, cmap = _panels()
     books = {"1067983": None}
     monkeypatch.setattr(run, "open_spreadsheet", lambda _p: _SH(sheets))

@@ -151,7 +151,7 @@ CHAPTERS = [
 - **Regula Sahm**: media pe 3 luni a șomajului urcă cu 0,5 pp peste minimul ultimelor 12 luni → semnalul a însoțit toate recesiunile din SUA din 1970 încoace; în 2024 a dat și o alarmă fără recesiune.
 - **Spread-urile de credit** cresc înaintea și în timpul recesiunilor.
 - **Câștigurile pe acțiune** ale indicilor scad de obicei în recesiune cu 15–30%; piața le anticipează cu 6–9 luni.
-- În aplicație: Piață globală → harta sectoarelor (Money Flow) și barometrul economiei reale.
+- În aplicație: Piață globală → ciclul economic SUA (CFNAI, regula Sahm, panta curbei, recesiunile NBER pe același grafic), harta sectoarelor (Money Flow) și barometrul economiei reale. PMI / ISM nu sunt în aplicație (seria ISM nu e publică pe FRED).
 """),
         ],
     },
