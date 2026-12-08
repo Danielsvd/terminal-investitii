@@ -313,7 +313,7 @@ class FakeTickers:
 
 
 FRED_DAILY = {"DFEDTARL": 4.25, "DFEDTARU": 4.50, "DFF": 4.33, "DGS3MO": 4.20, "DGS2": 3.90, "DGS10": 4.40, "BAMLH0A0HYM2": 3.10, "BAMLC0A0CM": 0.85,
-             "DFII10": 1.90, "T5YIFR": 2.25, "DTWEXBGS": 121.0}
+             "DFII10": 1.90, "T5YIFR": 2.25, "DTWEXBGS": 121.0, "RRPONTSYD": 0.7}
 
 
 def fake_fred(code, source, start, end):
@@ -324,7 +324,8 @@ def fake_fred(code, source, start, end):
     base = {"CPIAUCSL": 320.0, "CPILFESL": 325.0, "PCEPILFE": 125.0, "UNRATE": 4.2, "FEDFUNDS": 4.3,
             "PAYEMS": 159000.0, "ADPMNUSNERSA": 132971000.0, "JTSJOL": 7400.0, "RSAFS": 720000.0,
             "INDPRO": 103.0, "HOUST": 1350.0, "UMCSENT": 62.0, "IRLTLT01DEM156N": 3.1, "AAA": 5.4, "GS10": 4.5, "CFNAIMA3": 0.25,
-            "SAHMREALTIME": 0.20, "USREC": 0.0, "ICSA": 225000.0, "NFCI": -0.45}[code]
+            "SAHMREALTIME": 0.20, "USREC": 0.0, "ICSA": 225000.0, "NFCI": -0.45,
+            "WALCL": 6737773.0, "WTREGEN": 962700.0}[code]
     step = 0.0025 if code not in ("UNRATE", "FEDFUNDS", "IRLTLT01DEM156N", "AAA", "GS10", "CFNAIMA3", "SAHMREALTIME", "USREC", "NFCI") else 0.0
     return pd.DataFrame({code: [base * (1 + step) ** i for i in range(len(idx))]}, index=idx)
 

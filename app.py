@@ -50,6 +50,7 @@ from analytics import rates as rates_calc
 from analytics import stress as stress_calc
 from analytics import cycle as cycle_calc
 from analytics import direction as direction_calc
+from analytics import liquidity as liquidity_calc
 from analytics import briefing as briefing_calc
 from analytics import day_notes
 from analytics import portfolio_day as pday_calc
@@ -3763,7 +3764,7 @@ DIRECTION_HELP = {
     "Direcție": "↑ / ↓ după semnul lui Δ pe 3 luni. „≈” = schimbare mai mică decât 0,25 abateri standard ale schimbărilor "
                 "pe 3 luni din ultimii 10 ani ai aceleiași serii (prag netestat).",
     "Efect": "Doar pe rândurile în care sensul e același în orice regim: creștere, producție, consum ↑ = favorabil; "
-             "șomaj, cereri de șomaj, spread de credit, NFCI ↑ = nefavorabil. Inflația, dobânzile, panta și dolarul "
+             "lichiditatea Fed ↑ = favorabil; șomaj, cereri de șomaj, spread de credit, NFCI ↑ = nefavorabil. Inflația, dobânzile, panta și dolarul "
              "rămân fără culoare: efectul lor depinde de motivul mișcării.",
 }
 
@@ -3798,7 +3799,7 @@ def render_direction_section():
         v = r[col]
         if v is None or pd.isna(v):
             return "N/A"
-        unit = " pp" if r["Unitate"] in ("%", " pp") else ""
+        unit = " pp" if r["Unitate"] in ("%", " pp") else r["Unitate"]
         return ("+" if v > 0 else "") + format_ro(v, int(r["Zecimale"]), unit)
 
     view = pd.DataFrame({
@@ -3843,6 +3844,8 @@ DIRECTION_GUIDE = """
   peste 0 = mai greu de finanțat.
 - **Dolar:** indicele larg al Fed față de partenerii comerciali; un dolar puternic strânge condițiile globale și
   apasă piețele emergente.
+- **Lichiditate:** bilanțul Fed minus banii parcați la Trezorerie (TGA) și în reverse repo; detalii în secțiunea
+  „Lichiditatea netă a Fed”.
 
 **Limite:** seriile vin cu întârzieri diferite (vezi coloana Data); Δ pe 3 luni poate fi zgomot pentru seriile
 volatile; numărătoarea de sub tabel nu e un scor testat.
@@ -3979,6 +3982,129 @@ CYCLE_GUIDE = """
 - Semnalele dau și alarme false: regula Sahm în 2024; panta s-a inversat în 2022–2024 (verifică pe grafic ce a urmat).
 - Sunt date doar pentru SUA. Pentru Europa și România nu există aici echivalent.
 - Graficul descrie trecutul și prezentul; nu e un model de prognoză și nu a fost testat ca semnal de investiții.
+"""
+
+
+# ==================================================================================================
+# LICHIDITATEA NETĂ A FED (analytics/liquidity.py). Propunerea aprobată de Daniel, 08.12.2026.
+# ==================================================================================================
+LIQ_START = pd.Timestamp("2015-01-01")
+LIQ_CODES = ("WALCL", "WTREGEN", "RRPONTSYD")
+LIQ_HELP = {
+    "level": "Bilanțul Fed (FRED WALCL) minus contul general al Trezoreriei la Fed (WTREGEN) minus reverse repo "
+             "overnight (RRPONTSYD), în trilioane USD, la data bilanțului (miercuri). Ideea: banii creați de Fed, "
+             "fără cei parcați la Trezorerie sau înapoi la Fed. Identitate contabilă, proxy; nu o cauză dovedită.",
+    "d4": "Lichiditatea de acum minus cea de acum 4 săptămâni (trilioane USD). Pe termen scurt, TGA mișcă mult "
+          "seria (încasări de taxe, emisiuni de titluri).",
+    "d13": "Lichiditatea de acum minus cea de acum 13 săptămâni (~un trimestru), în trilioane USD.",
+}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_liquidity_spx():
+    """S&P 500 (^GSPC, indice de preț, Yahoo) din 10.2014. Fără date → excepție (nu se salvează în cache)."""
+    _yf_limiter.wait_if_needed()
+    closes = close_frame(yf.download("^GSPC", start="2014-10-01", progress=False, auto_adjust=False), ["^GSPC"])
+    if closes is None or closes.empty or "^GSPC" not in closes.columns:
+        raise ValueError("Yahoo: ^GSPC fără date")
+    return closes["^GSPC"].dropna()
+
+
+def get_liquidity_data():
+    """(lichiditatea netă din 2015, S&P 500 sau None, listă de erori)."""
+    raw, errors = {}, []
+    for code in LIQ_CODES:
+        try:
+            ser = _fred_rate_series(code, DIRECTION_FRED_DAYS).copy()
+            ser.index = pd.to_datetime(ser.index)
+            raw[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_liquidity_data %s: %s", code, exc)
+            raw[code], errors = None, errors + [f"FRED {code}"]
+    liq = (liquidity_calc.net_liquidity(raw["WALCL"], raw["WTREGEN"], raw["RRPONTSYD"])
+           if all(raw[c] is not None for c in LIQ_CODES) else pd.Series(dtype="float64"))
+    try:
+        spx = get_liquidity_spx()
+    except Exception as exc:  # Yahoo: rețea, limită, simbol fără date
+        logger.warning("get_liquidity_spx: %s", exc)
+        spx, errors = None, errors + ["Yahoo ^GSPC"]
+    return liq, spx, errors
+
+
+def render_liquidity_section():
+    """„💧 Lichiditatea netă a Fed”: trei carduri, graficul față de S&P 500 și corelația pe ferestre de 13 săptămâni."""
+    st.subheader("💧 Lichiditatea netă a Fed")
+    st.caption("Banii pe care Fed i-a pus în sistem, minus cei parcați la Trezorerie și în reverse repo. "
+               "Comparat cu S&P 500 pe aceeași axă de timp, din 2015. Descriptiv, fără semnal.")
+    with st.spinner("Se citesc bilanțul Fed, TGA și reverse repo..."):
+        liq, spx, errors = get_liquidity_data()
+    liq_view = liq[liq.index >= LIQ_START] if len(liq) else liq
+    last = float(liq.iloc[-1]) if len(liq) else None
+    when = f"{liq.index[-1]:%d.%m.%Y}" if len(liq) else "N/A"
+
+    def _d(v):
+        return "N/A" if v is None else ("+" if v > 0 else "") + format_ro(v, 2, " tril. USD")
+
+    l1, l2, l3 = st.columns(3)
+    l1.metric("Lichiditatea netă", format_ro(last, 2, " tril. USD"), help=LIQ_HELP["level"])
+    l1.caption(f"bilanțul din {when}")
+    l2.metric("Δ 4 săptămâni", _d(liquidity_calc.change_weeks(liq, 4)), help=LIQ_HELP["d4"])
+    l3.metric("Δ 13 săptămâni", _d(liquidity_calc.change_weeks(liq, 13)), help=LIQ_HELP["d13"])
+
+    if liq_view.empty:
+        st.info("Lichiditatea netă nu a putut fi calculată acum (lipsește cel puțin o serie FRED): N/A.")
+    else:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+                            subplot_titles=("Lichiditatea netă a Fed (trilioane USD)", "S&P 500 (indice de preț)"))
+        fig.add_trace(go.Scatter(x=liq_view.index, y=liq_view.values, mode="lines", name="Lichiditate",
+                                 line=dict(color="#3987e5", width=1.8),
+                                 hovertemplate="Lichiditate %{x|%d.%m.%Y}: %{y:.2f} tril.<extra></extra>"), row=1, col=1)
+        if spx is not None and len(spx):
+            spx_view = spx[spx.index >= LIQ_START]
+            fig.add_trace(go.Scatter(x=spx_view.index, y=spx_view.values, mode="lines", name="S&P 500",
+                                     line=dict(color="#d95926", width=1.5),
+                                     hovertemplate="S&P 500 %{x|%d.%m.%Y}: %{y:,.0f}<extra></extra>"), row=2, col=1)
+        fig.update_layout(height=480, margin=dict(l=0, r=0, t=30, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', showlegend=False,
+                          hovermode="x unified")
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="liquidity_chart")
+
+    if len(liq) and spx is not None and len(spx):
+        rows = liquidity_calc.correlations(liq, spx)
+        st.markdown("**Cât de mult au mers împreună** (schimbări pe 13 săptămâni, ferestre care nu se suprapun)")
+        st.dataframe(pd.DataFrame({
+            "Perioada": [r["Perioada"] for r in rows],
+            "Corelație": [("N/A" if r["corr"] is None else format_ro(r["corr"], 2)) for r in rows],
+            "Ferestre (N)": [r["n"] for r in rows],
+        }), width='stretch', hide_index=True, column_config={
+            "Corelație": st.column_config.Column(help="Corelația Pearson dintre schimbarea lichidității și randamentul "
+                                                      "S&P 500 în aceeași fereastră de 13 săptămâni. 1 = au mers perfect "
+                                                      "împreună, 0 = nicio legătură liniară, −1 = invers."),
+            "Ferestre (N)": st.column_config.Column(help="Numărul de ferestre de 13 săptămâni din perioadă. Ferestrele nu "
+                                                         "se suprapun, ca fiecare să fie o observație separată."),
+        })
+        small = [r["Perioada"] for r in rows if r["n"] < liquidity_calc.CORR_MIN_OBS]
+        st.caption("Statistică descriptivă, în eșantion, fără interpretare de semnal."
+                   + (f" Eșantion mic (sub {liquidity_calc.CORR_MIN_OBS} ferestre): {', '.join(small)}." if small else ""))
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, graficul sau corelația lor apar N/A).")
+    with st.expander("📖 Cum citești lichiditatea", expanded=False):
+        st.markdown(LIQ_GUIDE)
+
+
+LIQ_GUIDE = """
+- **Ce e:** Fed cumpără titluri (QE) → bilanțul crește → băncile au mai multe rezerve. Banii care stau în contul
+  Trezoreriei la Fed (TGA) sau care se întorc la Fed prin reverse repo (RRP) nu circulă, deci se scad.
+- **De ce contează:** în 2020–2022 lichiditatea și acțiunile americane au urcat și au coborât mult împreună. Tabelul de
+  corelații arată dacă legătura a existat și înainte de 2020 și cât de puternică e pe tot eșantionul.
+- **Ce mișcă seria pe termen scurt:** încasările de taxe și emisiunile de titluri ale Trezoreriei (TGA), golirea RRP,
+  ritmul în care Fed își reduce bilanțul (QT).
+
+**Limite**
+- Identitate contabilă, nu un model: corelația nu dovedește că lichiditatea mișcă bursa.
+- Doar Fed-ul. BCE, Banca Japoniei și China nu intră, deși contează pentru lichiditatea globală.
+- Corelația e calculată pe aceleași date pe care le vezi (în eșantion) și pe puține ferestre (vezi N).
 """
 
 
@@ -9582,6 +9708,8 @@ def main():
         render_direction_section()
         st.markdown("---")
         render_cycle_section()
+        st.markdown("---")
+        render_liquidity_section()
 
         # =================================================================
         # MODUL NOU: TABEL MACROECONOMIE & SĂNĂTATEA ECONOMIEI REALE
