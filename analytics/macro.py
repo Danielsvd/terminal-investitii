@@ -15,6 +15,14 @@ FRED_PERSONS_TO_THOUSANDS = frozenset({FRED_ADP})
 # Celelalte (indici de prețuri, producție, rate în %, sentiment) rămân cu 2 zecimale.
 FRED_COUNT_CODES = frozenset({"PAYEMS", FRED_ADP, "JTSJOL", "RSAFS", "HOUST"})
 
+# Regula Sahm (Claudia Sahm, 2019): media pe 3 luni a șomajului SUA minus minimul mediilor pe 3 luni din ultimele
+# 12 luni. FRED SAHMREALTIME o publică gata calculată, pe datele disponibile la momentul fiecărei publicări.
+# Pragul 0,50 pp e cel din lucrarea originală (a însoțit toate recesiunile SUA din 1970; în 2024 a dat o alarmă
+# fără recesiune). Sub prag, 0,30 pp e doar o zonă de atenție aleasă de noi, netestată.
+FRED_SAHM = "SAHMREALTIME"
+SAHM_TRIGGER = 0.50
+SAHM_WATCH = 0.30
+
 
 def fred_decimals(code):
     """Zecimalele afișate pentru valoarea unei serii FRED: 0 la numărători, 2 în rest."""
@@ -437,9 +445,18 @@ def interpret_fred(df_macro):
     if has(nfp, adp) and nfp > 200 and adp < 100:
         bullets.append("🔄 **DIVERGENȚĂ PRIVAT-STAT:** Angajările oficiale (NFP) sunt susținute de sectorul public, în timp ce sectorul privat (ADP) frânează. Semnal de ciclu târziu.")
     if has(unrate, unrate_chg) and unrate_chg > 0.1 and unrate > 4.0:
-        bullets.append("🚨 **ȘOMAJ ÎN CREȘTERE:** Rata șomajului a urcat peste 4% și crește de la o lună la alta. "
-                       "Regula Sahm (media pe 3 luni cu 0,5 pp peste minimul din ultimele 12 luni) a semnalat istoric începutul recesiunilor; "
-                       "aici nu e calculată, e doar o atenționare.")
+        bullets.append("🚨 **ȘOMAJ ÎN CREȘTERE:** Rata șomajului e peste 4% și a urcat cu peste 0,1 pp față de luna precedentă. "
+                       "E o atenționare pe o singură lună, mai sensibilă decât regula Sahm (rândul de mai jos).")
+    sahm = gv(FRED_SAHM)
+    if sahm is not None:
+        sahm_txt = f"{ro(sahm):.2f} pp"
+        if sahm >= SAHM_TRIGGER:
+            bullets.append(f"🚨 **REGULA SAHM DECLANȘATĂ:** {sahm_txt} (prag {ro(SAHM_TRIGGER):.2f} pp). Media pe 3 luni a șomajului "
+                           "e cu cel puțin 0,5 pp peste minimul din ultimele 12 luni. Semnalul a însoțit toate recesiunile SUA "
+                           "din 1970; în 2024 a dat o alarmă fără recesiune.")
+        elif sahm >= SAHM_WATCH:
+            bullets.append(f"⚠️ **REGULA SAHM SE APROPIE DE PRAG:** {sahm_txt}, pragul e {ro(SAHM_TRIGGER):.2f} pp. "
+                           f"Zona {ro(SAHM_WATCH):.2f}–{ro(SAHM_TRIGGER):.2f} pp e aleasă de noi ca atenționare, netestată.")
     if jolts_chg is not None and jolts_chg < -400:
         bullets.append("📉 **SCĂDERE A LOCURILOR DE MUNCĂ VACANTE:** Peste 400 de mii de posturi vacante mai puțin (JOLTS) într-o lună: firmele își taie planurile de angajare. "
                        "Presiunea pe salarii scade (ajută inflația), dar consumul poate încetini.")
@@ -466,7 +483,7 @@ def interpret_fred(df_macro):
 
     missing = [n for n, v in (("Core PCE", pce), ("Core CPI", cpi_core), ("șomaj", unrate), ("NFP", nfp), ("ADP", adp),
                                ("JOLTS", jolts_chg), ("retail", retail), ("sentiment", sentiment), ("construcții", housing),
-                               ("producție industrială", ind_prod)) if v is None]
+                               ("producție industrială", ind_prod), ("regula Sahm", sahm)) if v is None]
     if bullets or missing:
         bullets.append("ℹ️ Reguli orientative, netestate, pe ultima lună publicată."
                        + (f" Fără date: {', '.join(missing)} (regulile lor nu s-au evaluat)." if missing else ""))

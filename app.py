@@ -3702,7 +3702,8 @@ def get_fred_macro_data():
         'RSAFS': 'Vânzări de Retail (Consum)',
         'INDPRO': 'Producție Industrială',
         'HOUST': 'Housing Starts (Case Noi)',
-        'UMCSENT': 'Sentiment Consumatori (U. Mich)'
+        'UMCSENT': 'Sentiment Consumatori (U. Mich)',
+        macro_calc.FRED_SAHM: 'Regula Sahm (pp, timp real)'
     }
     
     results = []
@@ -3720,7 +3721,7 @@ def get_fred_macro_data():
                 if code in ['PAYEMS', macro_calc.FRED_ADP, 'JTSJOL']:
                     change = val_curr - val_prev
                     trend = f"{ro(change):+.0f}K"
-                elif code in ['UNRATE', 'FEDFUNDS', 'UMCSENT']:
+                elif code in ['UNRATE', 'FEDFUNDS', 'UMCSENT', macro_calc.FRED_SAHM]:
                     change = val_curr - val_prev
                     trend = f"{ro(change):+.2f} pct."
                 else:
@@ -9372,7 +9373,8 @@ def main():
                         .format(ro_spec(',.0f'), subset=pd.IndexSlice[count_rows, val_cols]),
                         width='stretch', hide_index=True
                     )
-                    st.caption("Sursa: Federal Reserve Economic Data (FRED). MoM = față de luna precedentă. An/An = față de aceeași lună a anului trecut; pentru indicii de prețuri, aceasta este rata inflației.")
+                    st.caption("Sursa: Federal Reserve Economic Data (FRED). MoM = față de luna precedentă. An/An = față de aceeași lună a anului trecut; pentru indicii de prețuri, aceasta este rata inflației. "
+                               "Regula Sahm (FRED SAHMREALTIME): media pe 3 luni a șomajului minus minimul mediilor pe 3 luni din ultimele 12 luni, în pp; de la 0,50 pp semnalul e declanșat.")
                 
                 with col_ai:
                     st.markdown("#### 🧠 Interpretare Strategică")
