@@ -313,7 +313,7 @@ class FakeTickers:
 
 
 FRED_DAILY = {"DFEDTARL": 4.25, "DFEDTARU": 4.50, "DFF": 4.33, "DGS3MO": 4.20, "DGS2": 3.90, "DGS10": 4.40, "BAMLH0A0HYM2": 3.10, "BAMLC0A0CM": 0.85,
-             "DFII10": 1.90, "T5YIFR": 2.25, "DTWEXBGS": 121.0, "RRPONTSYD": 0.7}
+             "DFII10": 1.90, "T5YIFR": 2.25, "DTWEXBGS": 121.0, "RRPONTSYD": 0.7, "BAA10Y": 1.80}
 
 
 def fake_fred(code, source, start, end):
@@ -1247,6 +1247,20 @@ def main():
             assert xc_t is not None and list(xc_t["Perioada"]) == ["2000–2021", "2022–azi", "Tot eșantionul"], xc_t
             print("Legături cupru/aur, corelații:", xc_t.values.tolist())
             _xa_aligned(at, ["Cupru/aur: corelație", "Cupru/aur: N"])
+            # §5 spread-ul de credit: 4 carduri cu valori, tabelul cu 4 perioade, aliniat, fără erori FRED pe BAA10Y
+            at.radio(key="xa_choice").set_value("Spread-ul de credit → S&P 500").run()
+            check(at, "4. Piață Globală legături credit")
+            xr_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Spread Baa − 10 ani (proxy)", "Spread high yield (ICE)", "Baa − 10 ani: percentila pe istoric")}
+            xr_m["S&P 500"] = next((str(m.value) for m in at.metric if m.label == "S&P 500"), "lipsă")
+            print("Legături credit, carduri:", xr_m)
+            assert len(xr_m) == 4 and all(v not in ("N/A", "lipsă") for v in xr_m.values()), xr_m
+            xr_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"S&P 500: corelație", "S&P 500: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xr_t is not None and list(xr_t["Perioada"]) == ["1986–2007", "2008–2019", "2020–azi", "Tot eșantionul"], xr_t
+            _xa_aligned(at, ["S&P 500: corelație", "S&P 500: N"])
+            print("Legături credit, corelații:", xr_t.values.tolist())
+            assert not any("FRED BAA10Y" in str(e.value) for e in at.warning), "BAA10Y lipsă în smoke"
             at.radio(key="xa_choice").set_value("Dobânda reală → aur, Nasdaq și S&P 500").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"

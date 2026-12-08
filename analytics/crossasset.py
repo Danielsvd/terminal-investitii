@@ -45,6 +45,12 @@ COPPER_GOLD_SCALE = 1000.0     # raportul USD/livră ÷ USD/uncie e un număr mi
 COPPER_GOLD_PERIODS = (("2000–2021", "2000-01-01", "2021-12-31"), ("2022–azi", "2022-01-01", None),
                        ("Tot eșantionul", "2000-01-01", None))
 
+# §5: spread-ul de credit față de S&P 500. FRED dă ICE BofA HY (BAMLH0A0HYM2) doar pe ultimii 3 ani, deci istoricul
+# folosește proxy-ul Moody's Baa − titlul SUA 10 ani (BAA10Y, din 1986). Decizia lui Daniel, 08.12.2026 (varianta A).
+CREDIT_START = pd.Timestamp("1986-01-01")
+CREDIT_PERIODS = (("1986–2007", "1986-01-01", "2007-12-31"), ("2008–2019", "2008-01-01", "2019-12-31"),
+                  ("2020–azi", "2020-01-01", None), ("Tot eșantionul", "1986-01-01", None))
+
 
 def weekly(series):
     """Ultima valoare din fiecare săptămână încheiată vineri (W-FRI). Săptămânile fără observații lipsesc:
