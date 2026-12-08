@@ -12,9 +12,10 @@ def _monthly(values, start="2020-01-01"):
 
 def test_coduri_fred():
     assert dr.FRED_CODES == ("CFNAIMA3", "INDPRO", "RSAFS", "UNRATE", "ICSA", "PCEPILFE", "T5YIFR", "DGS2", "DFII10",
-                             "DGS10", "DGS3MO", "BAMLH0A0HYM2", "NFCI", "DTWEXBGS")
+                             "DGS10", "DGS3MO", "BAMLH0A0HYM2", "NFCI", "DTWEXBGS", "WALCL", "WTREGEN",
+                             "RRPONTSYD")
     colored = [i[0] for i in dr.INDICATORS if i[6] is not None]
-    assert colored == ["cfnai", "indpro", "retail", "unrate", "claims", "hy", "nfci"]
+    assert colored == ["cfnai", "indpro", "retail", "unrate", "claims", "hy", "nfci", "liquidity"]
 
 
 def test_change_pe_luni_calendaristice():
@@ -86,3 +87,12 @@ def test_tabel_si_sinteza():
     # fără date: rândul rămâne, cu None (N/A), nu 0
     assert pd.isna(t.loc["hy", "Valoare"]) and pd.isna(t.loc["hy", "Direcție"]) and pd.isna(t.loc["hy", "Efect"])
     assert dr.summary(dr.direction_table(data)) == (1, 1, 2)
+
+
+def test_rand_lichiditate():
+    wed = pd.date_range("2026-06-03", "2026-12-02", freq="7D")
+    walcl = pd.Series([6.8e6 - 2000.0 * i for i in range(len(wed))], index=wed)
+    data = {"WALCL": walcl, "WTREGEN": pd.Series(0.9e6, index=wed), "RRPONTSYD": pd.Series(1.0, index=wed)}
+    s = dr.build_series("liquidity:WALCL-WTREGEN-RRPONTSYD", data)
+    assert s.iloc[-1] == pytest.approx((6.8e6 - 2000.0 * (len(wed) - 1)) / 1e6 - 0.9 - 0.001)
+    assert dr.build_series("liquidity:WALCL-WTREGEN-RRPONTSYD", {"WALCL": walcl}).empty

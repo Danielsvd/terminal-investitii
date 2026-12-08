@@ -6,6 +6,7 @@ Pragul „≈” (0,25 abateri standard ale schimbărilor pe 3 luni din ultimii 
 """
 import pandas as pd
 
+from analytics.liquidity import net_liquidity
 from analytics.rates import daily_diff, to_daily, yoy_monthly
 
 FLAT_SIGMA = 0.25          # |Δ3l| < 0,25σ → „≈” (netestat)
@@ -30,6 +31,8 @@ INDICATORS = (
     ("nfci", "Condiții financiare", "Chicago Fed NFCI (peste 0 = mai strânse)", "level:NFCI", "", 2, "down",
      "FRED NFCI, săptămânal"),
     ("dollar", "Dolar", "Dolarul larg (indicele Fed)", "level:DTWEXBGS", "", 2, None, "FRED DTWEXBGS, zilnic"),
+    ("liquidity", "Lichiditate", "Lichiditatea netă a Fed (bilanț − TGA − RRP)", "liquidity:WALCL-WTREGEN-RRPONTSYD",
+     " tril. USD", 2, "up", "FRED WALCL − WTREGEN − RRPONTSYD, săptămânal"),
 )
 
 FRED_CODES = tuple(dict.fromkeys(c for ind in INDICATORS for c in ind[3].split(":", 1)[1].split("-")))
@@ -47,7 +50,7 @@ def _as_daily(s):
 def build_series(spec, data):
     """Seria afișată pentru un indicator, din seriile brute FRED (`data`: cod → serie sau None).
     level: nivelul; yoy: rata an/an (%) din nivelul lunar; claims: media pe 28 de zile calendaristice, în mii;
-    slope: a − b pe zilele comune. Lipsa oricărei serii brute → serie goală."""
+    slope: a − b pe zilele comune; liquidity: analytics/liquidity.net_liquidity. Lipsa oricărei serii brute → serie goală."""
     kind, codes = spec.split(":", 1)
     raw = [data.get(c) for c in codes.split("-")]
     if any(r is None for r in raw):
@@ -61,6 +64,8 @@ def build_series(spec, data):
         return (d.rolling("28D").mean() / 1000.0).dropna() if len(d) else d
     if kind == "slope":
         return daily_diff(raw[0], raw[1])
+    if kind == "liquidity":
+        return net_liquidity(*raw)
     raise ValueError(f"transformare necunoscută: {kind}")
 
 
