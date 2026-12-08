@@ -35,6 +35,13 @@ DOLLAR_PERIODS = (("2006–2019", "2006-01-01", "2019-12-31"), ("2020–azi", "2
 NFCI_START = pd.Timestamp("1971-01-01")
 NFCI_WINDOW_WEEKS = 52
 
+# §4: raportul cupru/aur față de randamentul pe 10 ani. Împărțirea la 2022, ca la §1: aurul urcat de cumpărările
+# băncilor centrale a tras raportul în jos fără ca randamentele să scadă.
+COPPER_GOLD_START = pd.Timestamp("2000-09-01")
+COPPER_GOLD_SCALE = 1000.0     # raportul USD/livră ÷ USD/uncie e un număr mic; ×1.000 doar pentru citire
+COPPER_GOLD_PERIODS = (("2000–2021", "2000-01-01", "2021-12-31"), ("2022–azi", "2022-01-01", None),
+                       ("Tot eșantionul", "2000-01-01", None))
+
 
 def weekly(series):
     """Ultima valoare din fiecare săptămână încheiată vineri (W-FRI). Săptămânile fără observații lipsesc:
@@ -186,3 +193,14 @@ def history_position(series, window_weeks=NFCI_WINDOW_WEEKS):
     out.update(last=last, date=s.index[-1], percentile=100.0 * float((s <= last).sum()) / len(s),
                max=float(s.max()), max_date=s.idxmax(), above0=int((win > 0).sum()), n_window=len(win))
     return out
+
+
+def ratio(numerator, denominator, scale=1.0):
+    """numerator ÷ denominator × scale, doar în zilele în care există ambele valori (fără umplere).
+    Valorile ≤ 0 sunt erori de date și se scot."""
+    a, b = to_daily(numerator), to_daily(denominator)
+    if a.empty or b.empty:
+        return pd.Series(dtype="float64")
+    df = pd.concat([a.rename("a"), b.rename("b")], axis=1, join="inner")
+    df = df[(df["a"] > 0) & (df["b"] > 0)]
+    return (df["a"] / df["b"] * float(scale)).astype("float64")

@@ -4134,12 +4134,12 @@ XA_HELP = {
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_crossasset_yahoo(symbols):
-    """Închiderile zilnice (auto_adjust=False) din 06.2006 pentru `symbols` (tuplu). Fără date → excepție (nu intră în cache).
+def get_crossasset_yahoo(symbols, start=XA_YAHOO_START):
+    """Închiderile zilnice (auto_adjust=False) de la `start` (implicit 06.2006) pentru `symbols` (tuplu). Fără date → excepție (nu intră în cache).
     Un simbol fără date apare ca o coloană goală; apelantul îl raportează."""
     _yf_limiter.wait_if_needed()
     syms = list(symbols)
-    closes = close_frame(yf.download(syms, start=XA_YAHOO_START, progress=False, auto_adjust=False), syms)
+    closes = close_frame(yf.download(syms, start=start, progress=False, auto_adjust=False), syms)
     if closes is None or closes.empty:
         raise ValueError("Yahoo: nicio închidere pentru " + ", ".join(syms))
     return closes
@@ -4568,9 +4568,123 @@ XA_NFCI_GUIDE = """
 """
 
 
+# --- §4: raportul cupru/aur față de randamentul titlurilor SUA pe 10 ani ---
+XA_COPPER_YAHOO = ("HG=F", "GC=F")
+XA_COPPER_YAHOO_START = "2000-06-01"
+XA_COPPER_FRED_DAYS = 9900       # ~27 de ani: din 1999 (constantă, pentru cheia de cache)
+XA_COPPER_HELP = {
+    "copper": "Cupru, contractul futures cel mai apropiat de scadență (Yahoo HG=F), USD/livră, ultima închidere. "
+              "Δ = randamentul simplu pe 13 săptămâni, în %.",
+    "gold": "Aur, contractul futures cel mai apropiat de scadență (Yahoo GC=F), USD/uncie. Δ = randamentul simplu pe "
+            "13 săptămâni, în %.",
+    "ratio": "Prețul cuprului (USD/livră) ÷ prețul aurului (USD/uncie) × 1.000, în zilele în care există ambele cotații. "
+             "Crește când metalul industrial (cerere economică) bate metalul-refugiu. Unitatea nu are sens economic; "
+             "contează direcția. Δ = variația simplă pe 13 săptămâni, în %.",
+    "dgs10": "Randamentul titlurilor de stat SUA pe 10 ani (FRED DGS10), zilnic. Δ = schimbarea pe 13 săptămâni, în "
+             "puncte procentuale.",
+}
+
+
+def get_copper_gold_data():
+    """Seriile pentru §4: dict cheie → serie sau None (HG=F, GC=F, RATIO, DGS10, USREC) și lista de erori."""
+    out, errors = {}, []
+    for code, days in (("DGS10", XA_COPPER_FRED_DAYS), ("USREC", XA_NFCI_DAYS)):
+        try:
+            ser = _fred_rate_series(code, days).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_copper_gold_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    try:
+        closes = get_crossasset_yahoo(XA_COPPER_YAHOO, start=XA_COPPER_YAHOO_START)
+    except Exception as exc:  # Yahoo: rețea, limită, simboluri fără date
+        logger.warning("get_crossasset_yahoo %s: %s", XA_COPPER_YAHOO, exc)
+        closes = None
+    for sym in XA_COPPER_YAHOO:
+        ser = closes[sym].dropna() if closes is not None and sym in closes.columns else pd.Series(dtype="float64")
+        out[sym] = ser if len(ser) else None
+        if out[sym] is None:
+            errors.append(f"Yahoo {sym}")
+    r = (xa_calc.ratio(out["HG=F"], out["GC=F"], xa_calc.COPPER_GOLD_SCALE)
+         if out["HG=F"] is not None and out["GC=F"] is not None else pd.Series(dtype="float64"))
+    out["RATIO"] = r if len(r) else None
+    return out, errors
+
+
+def _render_xa_copper_gold():
+    """§4: raportul cupru/aur (HG=F ÷ GC=F × 1.000) față de randamentul pe 10 ani (DGS10), din 2000."""
+    st.caption("Cuprul urmează cererea industrială, aurul urmează frica și băncile centrale. Raportul lor e o regulă "
+               "empirică a pieței pentru direcția randamentelor pe termen lung. Graficul arată cât s-a confirmat asta în date.")
+    with st.spinner("Se citesc cuprul, aurul și randamentul pe 10 ani..."):
+        d, errors = get_copper_gold_data()
+    start = xa_calc.COPPER_GOLD_START
+
+    def _last(ser):
+        return (None, "N/A") if ser is None or ser.empty else (float(ser.iloc[-1]), f"{ser.index[-1]:%d.%m.%Y}")
+
+    cards = [("Cupru (USD/livră)", "HG=F", "pct", "", 2, "copper"), ("Aur (USD/uncie)", "GC=F", "pct", "", 0, "gold"),
+             ("Cupru/aur × 1.000", "RATIO", "pct", "", 3, "ratio"), ("Randament 10 ani SUA", "DGS10", "pp", " %", 2, "dgs10")]
+    for col, (label, key, kind, unit, dec, hk) in zip(st.columns(4), cards):
+        val, when = _last(d[key])
+        col.metric(label, format_ro(val, dec, unit), _xa_delta(xa_calc.change_weeks(d[key], kind), kind) if d[key] is not None else None,
+                   delta_color="off", delta_arrow="off", help=XA_COPPER_HELP[hk])
+        col.caption(f"{when} · Δ pe 13 săptămâni")
+
+    if d["RATIO"] is None and d["DGS10"] is None:
+        st.info("Seriile nu au putut fi citite acum (Yahoo și FRED): N/A.")
+    else:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+                            subplot_titles=("Raportul cupru/aur (× 1.000)", "Randamentul titlurilor SUA pe 10 ani (%)"))
+        for row, key, name, colr, fmt in ((1, "RATIO", "Cupru/aur", "#E3B341", "%{y:.3f}"),
+                                          (2, "DGS10", "Randament 10 ani", "#3987e5", "%{y:.2f}%")):
+            if d[key] is None:
+                continue
+            w = xa_calc.weekly(d[key])
+            w = w[w.index >= start]
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=1.7),
+                                     hovertemplate=name + " %{x|%d.%m.%Y}: " + fmt + "<extra></extra>"), row=row, col=1)
+        _xa_recession_bands(fig, d["USREC"], start)
+        fig.update_layout(height=520, margin=dict(l=0, r=0, t=30, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', showlegend=False,
+                          hovermode="x unified")
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="xa_copper_chart")
+        st.caption("Sursa: Yahoo (HG=F, GC=F, auto_adjust=False), FRED (DGS10, USREC). Valori săptămânale (ultima zi de "
+                   "vineri). Benzile gri: recesiunile NBER.")
+
+    if d["DGS10"] is not None and d["RATIO"] is not None:
+        st.markdown("**Cât de mult au mers împreună** (randamentul pe 10 ani față de raportul cupru/aur; schimbări pe "
+                    "13 săptămâni, ferestre care nu se suprapun)")
+        rows = {"Cupru/aur": xa_calc.correlations(d["DGS10"], d["RATIO"], "pp", "log", xa_calc.COPPER_GOLD_PERIODS)}
+        _xa_corr_table(rows, "schimbarea randamentului pe 10 ani (pp)")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, panelurile sau corelațiile lor apar N/A sau lipsesc).")
+    with st.expander("📖 Cum citești raportul cupru/aur", expanded=False):
+        st.markdown(XA_COPPER_GUIDE)
+
+
+XA_COPPER_GUIDE = """
+- **Raportul cupru/aur (panelul 1):** cuprul se folosește în construcții, rețele electrice și industrie, deci urcă
+  odată cu cererea economică; aurul urcă în perioade de frică și când băncile centrale cumpără. Raportul crește când
+  piața se uită spre creștere și scade când se uită spre refugiu.
+- **Randamentul pe 10 ani (panelul 2):** urcă și el, de obicei, când piața așteaptă creștere și inflație.
+- **Tabelul de corelații:** semnul așteptat istoric e **pozitiv** (raportul și randamentul urcă și coboară împreună).
+  Perioadele sunt separate la 2022 pentru că de atunci aurul a urcat mult, pus de analiști pe seama cumpărărilor
+  băncilor centrale, în timp ce randamentele au crescut; cifrele arată dacă legătura a slăbit, aplicația nu o presupune.
+
+**Limite**
+- Ambele prețuri sunt futures cu scadența cea mai apropiată, legate în serie de Yahoo: salturile de la schimbarea
+  contractului se adună în raport.
+- Cuprul depinde puternic de China (aproximativ jumătate din cererea mondială) și de șocuri de ofertă (mine, tarife).
+- E o regulă empirică a pieței, nu un model; corelația e în eșantion, nu dovedește cauzalitate și nu e un semnal.
+"""
+
+
 XA_CHARTS = {"Dobânda reală → aur și Nasdaq": _render_xa_real_rate,
              "Dolarul → piețe emergente și leu": _render_xa_dollar,
-             "Condițiile financiare (NFCI)": _render_xa_nfci}
+             "Condițiile financiare (NFCI)": _render_xa_nfci,
+             "Cupru/aur → randamentul pe 10 ani": _render_xa_copper_gold}
 
 
 def render_crossasset_section():

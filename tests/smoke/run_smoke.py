@@ -1211,6 +1211,17 @@ def main():
                 getattr(getattr(d.value, "data", d.value), "columns", []))), None)
             assert xn_t is not None and len(xn_t) == 5 and "N/A" not in list(xn_t["Ultima"]), xn_t
             assert not any("FRED NFCI" in str(e.value) or "FRED ANFCI" in str(e.value) for e in at.warning), "NFCI lipsă în smoke"
+            # §4 cupru/aur: 4 carduri cu valori, tabelul cu 3 perioade, fără erori Yahoo / FRED
+            at.radio(key="xa_choice").set_value("Cupru/aur → randamentul pe 10 ani").run()
+            check(at, "4. Piață Globală legături cupru/aur")
+            xc_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Cupru (USD/livră)", "Aur (USD/uncie)", "Cupru/aur × 1.000", "Randament 10 ani SUA")}
+            print("Legături cupru/aur, carduri:", xc_m)
+            assert len(xc_m) == 4 and all(v != "N/A" for v in xc_m.values()), xc_m
+            xc_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Cupru/aur: corelație", "Cupru/aur: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xc_t is not None and list(xc_t["Perioada"]) == ["2000–2021", "2022–azi", "Tot eșantionul"], xc_t
+            print("Legături cupru/aur, corelații:", xc_t.values.tolist())
             at.radio(key="xa_choice").set_value("Dobânda reală → aur și Nasdaq").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"
