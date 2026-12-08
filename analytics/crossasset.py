@@ -51,6 +51,12 @@ CREDIT_START = pd.Timestamp("1986-01-01")
 CREDIT_PERIODS = (("1986–2007", "1986-01-01", "2007-12-31"), ("2008–2019", "2008-01-01", "2019-12-31"),
                   ("2020–azi", "2020-01-01", None), ("Tot eșantionul", "1986-01-01", None))
 
+# §6: petrolul Brent (spot, FRED DCOILBRENTEU, din 1987) față de inflația așteptată, S&P 500 și OMV Petrom (SNP.RO).
+# Spot în loc de futures: fără salturi la schimbarea contractelor și fără prețul negativ al WTI din aprilie 2020.
+OIL_START = pd.Timestamp("1988-01-01")
+OIL_PERIODS = (("1988–2007", "1988-01-01", "2007-12-31"), ("2008–2019", "2008-01-01", "2019-12-31"),
+               ("2020–azi", "2020-01-01", None), ("Tot eșantionul", "1988-01-01", None))
+
 
 def weekly(series):
     """Ultima valoare din fiecare săptămână încheiată vineri (W-FRI). Săptămânile fără observații lipsesc:

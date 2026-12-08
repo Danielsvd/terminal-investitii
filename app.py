@@ -1091,6 +1091,7 @@ def get_macro_data_visuals():
         'US 10Y Yield 🇺🇸': '^TNX', 
         'Dolar Index 💲': 'DX-Y.NYB', 
         'Petrol WTI 🛢️': 'CL=F', 
+        'Petrol Brent 🛢️': 'BZ=F',
         'Aur 🥇': 'GC=F',
         'Argint 🥇': 'SI=F',
         'Copper': 'HG=F',
@@ -4136,12 +4137,13 @@ XA_HELP = {
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_crossasset_yahoo(symbols, start=XA_YAHOO_START):
-    """Închiderile zilnice (auto_adjust=False) de la `start` (implicit 06.2006) pentru `symbols` (tuplu). Fără date → excepție (nu intră în cache).
+def get_crossasset_yahoo(symbols, start=XA_YAHOO_START, auto_adjust=False):
+    """Închiderile zilnice de la `start` (implicit 06.2006) pentru `symbols` (tuplu); `auto_adjust` explicit (implicit
+    False = prețuri neajustate; True doar unde dividendele mari ar deforma randamentele, ex. SNP.RO). Fără date → excepție (nu intră în cache).
     Un simbol fără date apare ca o coloană goală; apelantul îl raportează."""
     _yf_limiter.wait_if_needed()
     syms = list(symbols)
-    closes = close_frame(yf.download(syms, start=start, progress=False, auto_adjust=False), syms)
+    closes = close_frame(yf.download(syms, start=start, progress=False, auto_adjust=auto_adjust), syms)
     if closes is None or closes.empty:
         raise ValueError("Yahoo: nicio închidere pentru " + ", ".join(syms))
     return closes
@@ -4206,7 +4208,8 @@ def _xa_corr_table(rows_by_name, x_desc):
         data[f"{name}: N"] = [r["n"] for r in rows]
         config[f"{name}: corelație"] = st.column_config.Column(
             alignment=XA_TABLE_VALUE_ALIGN,
-            help=f"Corelația Pearson dintre {x_desc} și randamentul logaritmic al activului în aceeași "
+            help=f"Corelația Pearson dintre {x_desc} și schimbarea seriei din coloană (randament logaritmic la prețuri, "
+                 "puncte procentuale la rate) în aceeași "
                  "fereastră de 13 săptămâni. Negativ = au mers în sens opus. 1 / 0 / −1 = "
                  "legătură perfectă în același sens / nicio legătură liniară / perfectă invers.")
         config[f"{name}: N"] = st.column_config.Column(
@@ -4875,11 +4878,138 @@ XA_CREDIT_GUIDE = """
 """
 
 
+# --- §6: petrolul Brent (spot) față de inflația așteptată, S&P 500 și OMV Petrom (cererea lui Daniel, 08.12.2026) ---
+XA_OIL_SNP_START = "2004-01-01"
+XA_OIL_HELP = {
+    "brent": "Petrol Brent, prețul spot Europa (FRED DCOILBRENTEU, sursa EIA), USD/baril, zilnic, publicat cu câteva zile "
+             "întârziere. Spot, nu futures: fără salturi la schimbarea contractelor. Δ = variația simplă pe 13 săptămâni.",
+    "t5yie": "Inflația medie așteptată de piață pe următorii 5 ani (FRED T5YIE), dedusă din titlurile nominale și TIPS "
+             "pe 5 ani. Reacționează repede la prețul petrolului. Δ = schimbarea pe 13 săptămâni, în pp.",
+    "sp500": "S&P 500 (Yahoo ^GSPC), indice de preț, fără dividende. Δ = randamentul simplu pe 13 săptămâni, în %.",
+    "snp": "OMV Petrom (Yahoo SNP.RO), în lei, preț ajustat cu dividendele (auto_adjust=True), ca dividendele mari ale "
+           "Petrom să nu apară ca scăderi de preț. Datele Yahoo pentru BVB au goluri. Δ = randamentul simplu pe 13 săptămâni.",
+}
+
+
+def get_oil_data():
+    """Seriile pentru §6: dict cheie → serie sau None (DCOILBRENTEU, T5YIE, USREC, ^GSPC, SNP.RO) și lista de erori."""
+    out, errors = {}, []
+    for code in ("DCOILBRENTEU", "T5YIE", "USREC"):
+        try:
+            ser = _fred_rate_series(code, CYCLE_FRED_DAYS).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_oil_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    for sym, start, adj in (("^GSPC", XA_CREDIT_SP_START, False), ("SNP.RO", XA_OIL_SNP_START, True)):
+        try:
+            closes = get_crossasset_yahoo((sym,), start=start, auto_adjust=adj)
+        except Exception as exc:  # Yahoo: rețea, limită, simbol fără date
+            logger.warning("get_crossasset_yahoo %s (petrol): %s", sym, exc)
+            closes = None
+        ser = closes[sym].dropna() if closes is not None and sym in closes.columns else pd.Series(dtype="float64")
+        out[sym] = ser if len(ser) else None
+        if out[sym] is None:
+            errors.append(f"Yahoo {sym}")
+    return out, errors
+
+
+def _render_xa_oil():
+    """§6: Brent spot (FRED) față de inflația așteptată pe 5 ani, S&P 500 și OMV Petrom, din 1988."""
+    st.caption("Petrolul intră în inflație (benzină, transport), în costurile companiilor și în profiturile producătorilor. "
+               "Legătura cu bursa își schimbă semnul: petrol scump din cerere merge cu bursa în sus, din șoc de ofertă o trage în jos.")
+    with st.spinner("Se citesc Brent, inflația așteptată, S&P 500 și OMV Petrom..."):
+        d, errors = get_oil_data()
+    start = xa_calc.OIL_START
+
+    def _last(ser):
+        return (None, "N/A") if ser is None or ser.empty else (float(ser.iloc[-1]), f"{ser.index[-1]:%d.%m.%Y}")
+
+    cards = [("Brent spot (USD/baril)", "DCOILBRENTEU", "pct", "", 2, "brent"),
+             ("Inflația așteptată 5 ani", "T5YIE", "pp", " %", 2, "t5yie"),
+             ("S&P 500", "^GSPC", "pct", "", 0, "sp500"),
+             ("OMV Petrom (lei, ajustat)", "SNP.RO", "pct", "", 4, "snp")]
+    for col, (label, key, kind, unit, dec, hk) in zip(st.columns(4), cards):
+        val, when = _last(d[key])
+        col.metric(label, format_ro(val, dec, unit), _xa_delta(xa_calc.change_weeks(d[key], kind), kind) if d[key] is not None else None,
+                   delta_color="off", delta_arrow="off", help=XA_OIL_HELP[hk])
+        col.caption(f"{when} · Δ pe 13 săptămâni")
+
+    if all(d[k] is None for k in ("DCOILBRENTEU", "T5YIE", "^GSPC", "SNP.RO")):
+        st.info("Seriile nu au putut fi citite acum (FRED și Yahoo): N/A.")
+    else:
+        fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.06,
+                            subplot_titles=("Brent spot (USD/baril, scară logaritmică)",
+                                            "Inflația așteptată pe 5 ani (%), din 2003",
+                                            "S&P 500 (indice de preț, scară logaritmică)",
+                                            "OMV Petrom, SNP.RO (lei, ajustat cu dividendele, scară logaritmică)"))
+        panels = [(1, "DCOILBRENTEU", "Brent", "#E3B341", "%{y:.2f} USD", True),
+                  (2, "T5YIE", "Inflația așteptată 5 ani", "#d95926", "%{y:.2f}%", False),
+                  (3, "^GSPC", "S&P 500", "#A371F7", "%{y:,.0f}", True),
+                  (4, "SNP.RO", "OMV Petrom", "#3987e5", "%{y:.4f} lei", True)]
+        for row, key, name, colr, fmt, log in panels:
+            if d[key] is None:
+                continue
+            w = xa_calc.weekly(d[key])
+            w = w[w.index >= start]
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=1.5),
+                                     hovertemplate=name + " %{x|%d.%m.%Y}: " + fmt + "<extra></extra>"), row=row, col=1)
+            if log:
+                lo, hi = (w.min(), w.max()) if len(w) else (None, None)
+                ticks = xa_calc.log_ticks(lo, hi)
+                dec = 1 if (lo is not None and lo < 1) else 0
+                fig.update_yaxes(type="log", tickvals=ticks or None, ticktext=[format_ro(t, dec) for t in ticks] or None,
+                                 row=row, col=1)
+        _xa_recession_bands(fig, d["USREC"], start)
+        fig.update_layout(height=860, margin=dict(l=0, r=0, t=30, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', showlegend=False,
+                          hovermode="x unified")
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="xa_oil_chart")
+        st.caption("Sursa: FRED (DCOILBRENTEU — EIA, T5YIE, USREC), Yahoo (^GSPC auto_adjust=False; SNP.RO auto_adjust=True). "
+                   "Valori săptămânale (ultima zi de vineri). Benzile gri: recesiunile NBER.")
+
+    if d["DCOILBRENTEU"] is not None and any(d[k] is not None for k in ("T5YIE", "^GSPC", "SNP.RO")):
+        st.markdown("**Cât de mult au mers împreună** (Brent față de fiecare serie; schimbări pe 13 săptămâni, ferestre "
+                    "care nu se suprapun)")
+        rows = {name: xa_calc.correlations(d["DCOILBRENTEU"], d[key], "log", kind, xa_calc.OIL_PERIODS)
+                for name, key, kind in (("Inflația așteptată", "T5YIE", "pp"), ("S&P 500", "^GSPC", "log"),
+                                        ("OMV Petrom", "SNP.RO", "log")) if d[key] is not None}
+        _xa_corr_table(rows, "randamentul logaritmic al petrolului Brent")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, panelurile sau corelațiile lor apar N/A sau lipsesc).")
+    with st.expander("📖 Cum citești petrolul față de inflație, bursă și Petrom", expanded=False):
+        st.markdown(XA_OIL_GUIDE)
+
+
+XA_OIL_GUIDE = """
+- **Brent (panelul 1):** prețul de referință al petrolului pentru Europa, inclusiv România. Seria e prețul spot
+  publicat de EIA: nu are salturile de la schimbarea contractelor futures și nici prețul negativ al WTI din aprilie 2020.
+- **Inflația așteptată pe 5 ani (panelul 2, din 2003):** semnul așteptat față de petrol e **pozitiv**: benzina scumpă
+  ridică repede inflația și ce așteaptă piața pentru următorii ani.
+- **S&P 500 (panelul 3):** semnul **se schimbă de la o perioadă la alta**. Când petrolul urcă din cauza cererii (economie
+  puternică), bursa urcă și ea; când urcă din cauza ofertei (războaie, OPEC), bursa scade. De aceea contează mai mult
+  corelația pe perioade decât cea pe tot eșantionul.
+- **OMV Petrom (panelul 4):** cel mai mare producător de petrol din România și una dintre cele mai mari ponderi din BET.
+  Semnul așteptat e **pozitiv** (prețul petrolului îi ridică veniturile), dar taxele pe profiturile excepționale și
+  plafonările de preț din România pot slăbi legătura.
+
+**Limite**
+- Brent e în dolari, Petrom în lei: în corelația lor intră și mișcarea cursului USD/RON.
+- Datele Yahoo pentru BVB au goluri; ferestrele fără date la capete se scot (vezi N). Ajustarea cu dividendele e cea
+  calculată de Yahoo, neverificată față de BVB.
+- Brent spot e publicat de FRED cu câteva zile întârziere (vezi data de pe card).
+- Corelația e calculată pe aceleași date pe care le vezi (în eșantion), nu dovedește cauzalitate și nu e un semnal.
+"""
+
+
 XA_CHARTS = {"Dobânda reală → aur, Nasdaq și S&P 500": _render_xa_real_rate,
              "Dolarul → piețe emergente și leu": _render_xa_dollar,
              "Condițiile financiare (NFCI)": _render_xa_nfci,
              "Cupru/aur → randamentul pe 10 ani": _render_xa_copper_gold,
-             "Spread-ul de credit → S&P 500": _render_xa_credit}
+             "Spread-ul de credit → S&P 500": _render_xa_credit,
+             "Petrol Brent → inflație, S&P 500 și Petrom": _render_xa_oil}
 
 
 def render_crossasset_section():
