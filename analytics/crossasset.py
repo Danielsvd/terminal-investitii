@@ -1,0 +1,120 @@
+"""Legături între piețe (Piață globală, blocul „🔗 Legături între piețe”). Funcții pure, fără rețea.
+
+Propunerea aprobată de Daniel pe 08.12.2026 (claude/propunere_grafice_macro_2026-12-08.md, D1–D7).
+Grafice descriptive: nicio funcție de aici nu dă semnal, scor sau verdict.
+
+Statistica e aceeași ca la lichiditate (analytics/liquidity.py): corelația Pearson pe ferestre de 13 săptămâni care
+nu se suprapun, numărate înapoi de la ultima dată comună a celor două serii. Schimbările se măsoară în puncte
+procentuale (`"pp"`) pentru rate și ca randament logaritmic în % (`"log"`) pentru prețuri și indici. Nu se calculează
+corelații pe niveluri: două serii cu trend dau corelații mari fără legătură reală.
+"""
+import numpy as np
+import pandas as pd
+
+from analytics.rates import to_daily
+
+CORR_WEEKS = 13            # lungimea unei ferestre
+CORR_MIN_OBS = 20          # sub 20 de ferestre: „eșantion mic”, fără interpretare
+ASOF_DAYS = 7              # la capătul unei ferestre: ultima observație din ziua aceea sau din cele 7 zile dinainte
+KINDS = ("pp", "log")
+
+# §1: dobânda reală față de aur și Nasdaq. Împărțirea la 2022: după 2022 aurul a urcat odată cu dobânda reală.
+REAL_RATE_START = pd.Timestamp("2007-01-01")
+REAL_RATE_PERIODS = (("2007–2021", "2007-01-01", "2021-12-31"), ("2022–azi", "2022-01-01", None),
+                     ("Tot eșantionul", "2007-01-01", None))
+
+
+def weekly(series):
+    """Ultima valoare din fiecare săptămână încheiată vineri (W-FRI). Săptămânile fără observații lipsesc:
+    nu se umple nimic înainte (ffill) sau înapoi (bfill)."""
+    s = to_daily(series)
+    if s.empty:
+        return s
+    return s.resample("W-FRI").last().dropna()
+
+
+def _asof(s, dates):
+    """Valoarea lui `s` la fiecare dată din `dates` (ultima observație din ziua aceea sau din 7 zile dinainte); altfel NaN."""
+    if s.empty:
+        return np.full(len(dates), np.nan)
+    left = pd.DataFrame({"d": pd.DatetimeIndex(dates)})
+    right = pd.DataFrame({"d": s.index, "v": s.to_numpy()})
+    m = pd.merge_asof(left, right, on="d", direction="backward", tolerance=pd.Timedelta(days=ASOF_DAYS))
+    return m["v"].to_numpy(dtype="float64")
+
+
+def change(kind, end_value, start_value):
+    """Schimbarea dintre două valori (scalari sau vectori numpy): `"pp"` = diferența; `"log"` = 100 × ln(final ÷ inițial).
+    La `"log"`, o valoare ≤ 0 dă NaN (un preț ≤ 0 e o eroare de date, nu un randament)."""
+    if kind not in KINDS:
+        raise ValueError(f"tip de schimbare necunoscut: {kind}")
+    a1 = np.asarray(end_value, dtype="float64")
+    a0 = np.asarray(start_value, dtype="float64")
+    if kind == "pp":
+        return a1 - a0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = 100.0 * np.log(a1 / a0)
+    return np.where((a1 > 0) & (a0 > 0), out, np.nan)
+
+
+def window_changes(x, y, kind_x, kind_y, weeks=CORR_WEEKS):
+    """Ferestre de `weeks` săptămâni care nu se suprapun, numărate înapoi de la ultima dată comună a lui x și y.
+    DataFrame cu start, end, dx, dy. Ferestrele fără date la ambele capete (pentru oricare serie) se scot."""
+    empty = pd.DataFrame(columns=["start", "end", "dx", "dy"])
+    if kind_x not in KINDS or kind_y not in KINDS:
+        raise ValueError(f"tip de schimbare necunoscut: {kind_x}, {kind_y}")
+    x, y = to_daily(x), to_daily(y)
+    if x.empty or y.empty:
+        return empty
+    last = min(x.index[-1], y.index[-1])
+    first = max(x.index[0], y.index[0])
+    ends = []
+    d = last
+    while d - pd.DateOffset(weeks=weeks) >= first:
+        ends.append(d)
+        d = d - pd.DateOffset(weeks=weeks)
+    if not ends:
+        return empty
+    ends = pd.DatetimeIndex(sorted(ends))
+    starts = pd.DatetimeIndex([e - pd.DateOffset(weeks=weeks) for e in ends])
+    out = pd.DataFrame({
+        "start": starts, "end": ends,
+        "dx": change(kind_x, _asof(x, ends), _asof(x, starts)),
+        "dy": change(kind_y, _asof(y, ends), _asof(y, starts)),
+    })
+    return out.dropna().reset_index(drop=True)
+
+
+def _varies(values):
+    """True dacă valorile nu sunt toate egale (cu toleranță pentru erorile de rotunjire ale scăderilor)."""
+    v = np.asarray(values, dtype="float64")
+    return bool(np.ptp(v) > 1e-9 * max(1.0, float(np.abs(v).max())))
+
+
+def correlations(x, y, kind_x, kind_y, periods, weeks=CORR_WEEKS):
+    """Corelația Pearson dintre schimbările lui x și y pe ferestre fără suprapunere, pe fiecare perioadă din `periods`
+    ((eticheta, început, sfârșit sau None), ...). O fereastră aparține perioadei în care se termină.
+    Listă de dict: Perioada, corr (None sub 3 ferestre sau la variație zero), n."""
+    w = window_changes(x, y, kind_x, kind_y, weeks)
+    rows = []
+    for label, start, end in periods:
+        sel = w[w["end"] >= pd.Timestamp(start)] if len(w) else w
+        if end is not None and len(sel):
+            sel = sel[sel["end"] <= pd.Timestamp(end)]
+        n = len(sel)
+        corr = None
+        if n >= 3 and _varies(sel["dx"]) and _varies(sel["dy"]):
+            corr = float(np.corrcoef(sel["dx"].to_numpy(float), sel["dy"].to_numpy(float))[0, 1])
+        rows.append({"Perioada": label, "corr": corr, "n": n})
+    return rows
+
+
+def change_weeks(series, kind, weeks=CORR_WEEKS):
+    """Schimbarea pe ultimele `weeks` săptămâni (în `kind`): ultima valoare față de observația din ziua
+    `ultima dată − weeks` sau din cele 7 zile dinainte. None dacă lipsește un capăt."""
+    s = to_daily(series)
+    if s.empty:
+        return None
+    base = _asof(s, [s.index[-1] - pd.DateOffset(weeks=weeks)])[0]
+    v = float(change(kind, s.iloc[-1], base))
+    return None if np.isnan(v) else v

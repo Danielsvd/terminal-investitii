@@ -1170,6 +1170,17 @@ def main():
             # rotația Nasdaq/Dow pe o lună calendaristică; barometrul refolosește sentimentul de sus (nu rulează FinBERT a doua oară)
             assert any("Trend Rotație (1 lună)" in str(e.value) for e in at.markdown), "rotația nu e pe o lună"
             assert not any("Barometrul de sentiment se actualizează" in str(e.value) for e in at.info), "barometrul a căzut pe excepție"
+            # legături între piețe (08.12.2026, §1): 4 carduri cu valori, tabelul de corelații cu N, fără erori de date
+            assert any("Legături între piețe" in str(h.value) for h in at.subheader), "lipsește blocul Legături între piețe"
+            xa_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Dobânda reală 10 ani", "Inflația așteptată 5y5y", "Aur (USD/uncie)", "Nasdaq Composite")}
+            print("Legături, carduri:", xa_m)
+            assert len(xa_m) == 4 and all(v != "N/A" for v in xa_m.values()), xa_m
+            xa_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Aur: corelație", "Nasdaq: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xa_t is not None and list(xa_t["Perioada"]) == ["2007–2021", "2022–azi", "Tot eșantionul"], xa_t
+            print("Legături, corelații:", xa_t.values.tolist())
+            assert not any("DFII10" in str(e.value) and "Fără date" in str(e.value) for e in at.warning), "DFII10 lipsă în smoke"
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"
             at.radio(key="sec_heat_hz").set_value("Azi").run()

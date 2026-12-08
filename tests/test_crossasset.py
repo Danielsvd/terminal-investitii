@@ -1,0 +1,91 @@
+"""Legături între piețe (analytics/crossasset.py): valori sintetice, calculate de mână."""
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from analytics import crossasset as xa
+
+
+def _weekly_fridays(values, start="2025-01-03"):
+    return pd.Series(values, index=pd.date_range(start, periods=len(values), freq="7D"), dtype="float64")
+
+
+def _three_windows():
+    """40 de vineri; doar indicii 0, 13, 26, 39 contează pentru cele 3 ferestre de 13 săptămâni."""
+    x = [np.nan] * 40
+    y = [np.nan] * 40
+    for i, (a, b) in zip((0, 13, 26, 39), ((1.0, 100.0), (2.0, 110.0), (1.5, 99.0), (3.0, 121.0))):
+        x[i], y[i] = a, b
+    # valori intermediare oarecare (nu intră în ferestre, dar fac seria continuă)
+    for i in range(40):
+        if np.isnan(x[i]):
+            x[i], y[i] = 9.0, 500.0
+    return _weekly_fridays(x), _weekly_fridays(y)
+
+
+def test_change_pp_si_log():
+    assert xa.change("pp", 2.9, 2.4) == pytest.approx(0.5)
+    assert xa.change("log", 110.0, 100.0) == pytest.approx(100 * math.log(1.1))      # 9,531 %
+    assert np.isnan(xa.change("log", 110.0, 0.0))                                      # preț 0 = eroare, nu randament
+    assert np.isnan(xa.change("log", -1.0, 100.0))
+    with pytest.raises(ValueError):
+        xa.change("pct", 1.0, 1.0)
+
+
+def test_window_changes_ferestre_fara_suprapunere():
+    x, y = _three_windows()
+    w = xa.window_changes(x, y, "pp", "log")
+    assert len(w) == 3
+    assert list(w["end"]) == list(x.index[[13, 26, 39]])
+    assert list(w["start"]) == list(x.index[[0, 13, 26]])
+    assert w["dx"].tolist() == pytest.approx([1.0, -0.5, 1.5])
+    assert w["dy"].tolist() == pytest.approx([100 * math.log(1.1), 100 * math.log(99 / 110), 100 * math.log(121 / 99)])
+
+
+def test_correlations_valoare_de_referinta_si_perioade():
+    x, y = _three_windows()
+    # Pearson calculat de mână pe dx = [1; −0,5; 1,5] și dy = [9,531; −10,536; 20,067] → 0,99469
+    periods = (("toate", "2020-01-01", None), ("până la a doua fereastră", "2020-01-01", str(x.index[26].date())),
+               ("după", "2030-01-01", None))
+    rows = xa.correlations(x, y, "pp", "log", periods)
+    assert rows[0]["n"] == 3 and rows[0]["corr"] == pytest.approx(0.994687, abs=1e-6)
+    assert rows[1]["n"] == 2 and rows[1]["corr"] is None                                # sub 3 ferestre
+    assert rows[2] == {"Perioada": "după", "corr": None, "n": 0}
+
+
+def test_window_changes_capat_lipsa_scoate_fereastra():
+    x, y = _three_windows()
+    y = y.drop(y.index[10:14])               # în jurul indicelui 13 nu există observație în 7 zile → ferestrele 1 și 2 cad
+    w = xa.window_changes(x, y, "pp", "log")
+    assert list(w["end"]) == [x.index[39]]
+
+
+def test_window_changes_ultima_data_comuna():
+    x, y = _three_windows()
+    w = xa.window_changes(x, y.iloc[:-1], "pp", "log")
+    assert w["end"].iloc[-1] == y.index[-2]  # numărarea pornește de la ultima dată pe care o au ambele serii
+
+
+def test_correlation_variatie_zero_da_none():
+    x = _weekly_fridays([1.0 + 0.1 * i for i in range(40)])   # schimbări identice → abaterea standard 0
+    y = _weekly_fridays([100.0 + i for i in range(40)])
+    rows = xa.correlations(x, y, "pp", "log", (("toate", "2020-01-01", None),))
+    assert rows[0]["n"] == 3 and rows[0]["corr"] is None
+
+
+def test_weekly_vineri_fara_umplere():
+    days = pd.to_datetime(["2026-11-30", "2026-12-02", "2026-12-04", "2026-12-15"])   # luni, mie, vin; mar. săpt. 3
+    w = xa.weekly(pd.Series([1.0, 2.0, 3.0, 4.0], index=days))
+    assert list(w.index) == list(pd.to_datetime(["2026-12-04", "2026-12-18"]))         # săptămâna 05–11.12 lipsește
+    assert w.tolist() == [3.0, 4.0]
+    assert xa.weekly(None).empty
+
+
+def test_change_weeks():
+    x, y = _three_windows()
+    assert xa.change_weeks(x, "pp") == pytest.approx(1.5)
+    assert xa.change_weeks(y, "log") == pytest.approx(100 * math.log(121 / 99))
+    assert xa.change_weeks(y.iloc[:5], "log") is None                                   # istoric prea scurt
+    assert xa.change_weeks(None, "pp") is None
