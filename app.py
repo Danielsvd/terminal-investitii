@@ -4749,10 +4749,137 @@ XA_COPPER_GUIDE = """
 """
 
 
+# --- §5: spread-ul de credit față de S&P 500 (varianta A, 08.12.2026: BAA10Y ca proxy cu istoric, HY doar context) ---
+XA_CREDIT_SP_START = "1985-06-01"
+XA_CREDIT_HELP = {
+    "baa": "Proxy pentru spread-ul de credit: randamentul obligațiunilor corporative Moody's Baa (cel mai jos rating "
+           "„investment grade”) minus randamentul titlurilor SUA pe 10 ani (FRED BAA10Y), în puncte procentuale. "
+           "Crește când investitorii cer mai mult pentru riscul de neplată. Δ = schimbarea pe 13 săptămâni, în pp.",
+    "hy": "Spread-ul obligațiunilor „high yield” (sub investment grade) față de titlurile de stat SUA, ICE BofA "
+          "(FRED BAMLH0A0HYM2), în pp. FRED publică doar ultimii ~3 ani (licența ICE), deci seria apare doar ca "
+          "context, fără corelații. Δ = schimbarea pe 13 săptămâni, în pp.",
+    "pct": "Procentul din toate săptămânile din 1986 încoace în care proxy-ul Baa − 10 ani a fost mai mic sau egal cu "
+           "valoarea de acum. Mic = credit ieftin (risc perceput mic); mare = credit scump.",
+    "sp500": "S&P 500 (Yahoo ^GSPC), indice de preț, fără dividende. Δ = randamentul simplu pe 13 săptămâni, în %.",
+}
+
+
+def get_credit_data():
+    """Seriile pentru §5: dict cheie → serie sau None (BAA10Y, BAMLH0A0HYM2, USREC, ^GSPC) și lista de erori."""
+    out, errors = {}, []
+    for code, days in (("BAA10Y", CYCLE_FRED_DAYS), ("BAMLH0A0HYM2", DIRECTION_FRED_DAYS), ("USREC", CYCLE_FRED_DAYS)):
+        try:
+            ser = _fred_rate_series(code, days).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_credit_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    try:
+        closes = get_crossasset_yahoo(("^GSPC",), start=XA_CREDIT_SP_START)
+    except Exception as exc:  # Yahoo: rețea, limită, simbol fără date
+        logger.warning("get_crossasset_yahoo ^GSPC (credit): %s", exc)
+        closes = None
+    spx = closes["^GSPC"].dropna() if closes is not None and "^GSPC" in closes.columns else pd.Series(dtype="float64")
+    out["^GSPC"] = spx if len(spx) else None
+    if out["^GSPC"] is None:
+        errors.append("Yahoo ^GSPC")
+    return out, errors
+
+
+def _render_xa_credit():
+    """§5: spread-ul de credit (proxy Baa − 10 ani din 1986; HY pe ultimii 3 ani ca context) față de S&P 500."""
+    st.caption("Cât cer investitorii în plus ca să împrumute companiile, față de statul american. Spread-ul crește în "
+               "perioade de stres și scade când apetitul de risc e mare; bursa merge de obicei invers.")
+    with st.spinner("Se citesc spread-urile de credit și S&P 500..."):
+        d, errors = get_credit_data()
+    start = xa_calc.CREDIT_START
+    pos = xa_calc.history_position(d["BAA10Y"]) if d["BAA10Y"] is not None else xa_calc.history_position(None)
+
+    def _last(ser):
+        return (None, "N/A") if ser is None or ser.empty else (float(ser.iloc[-1]), f"{ser.index[-1]:%d.%m.%Y}")
+
+    cards = [("Spread Baa − 10 ani (proxy)", "BAA10Y", "pp", " pp", 2, "baa"),
+             ("Spread high yield (ICE)", "BAMLH0A0HYM2", "pp", " pp", 2, "hy"),
+             ("S&P 500", "^GSPC", "pct", "", 0, "sp500")]
+    cols = st.columns(4)
+    for col, (label, key, kind, unit, dec, hk) in zip(cols, cards):
+        val, when = _last(d[key])
+        col.metric(label, format_ro(val, dec, unit), _xa_delta(xa_calc.change_weeks(d[key], kind), kind) if d[key] is not None else None,
+                   delta_color="off", delta_arrow="off", help=XA_CREDIT_HELP[hk])
+        col.caption(f"{when} · Δ pe 13 săptămâni")
+    cols[3].metric("Baa − 10 ani: percentila pe istoric", "N/A" if pos["percentile"] is None else format_ro(pos["percentile"], 0, "%"),
+                   help=XA_CREDIT_HELP["pct"])
+    cols[3].caption(f"din {format_ro(pos['n'], 0)} zile; maxim {format_ro(pos['max'], 2, ' pp')}"
+                    + (f" ({pos['max_date']:%m.%Y})" if pos["max_date"] is not None else ""))
+
+    if all(d[k] is None for k in ("BAA10Y", "BAMLH0A0HYM2", "^GSPC")):
+        st.info("Seriile nu au putut fi citite acum (FRED și Yahoo): N/A.")
+    else:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+                            subplot_titles=("Spread-ul de credit (pp): Baa − 10 ani din 1986; high yield doar ultimii ~3 ani",
+                                            "S&P 500 (indice de preț, scară logaritmică)"))
+        for key, name, colr in (("BAA10Y", "Baa − 10 ani (proxy)", "#3987e5"), ("BAMLH0A0HYM2", "High yield (ICE)", "#F85149")):
+            if d[key] is None:
+                continue
+            w = xa_calc.weekly(d[key])
+            w = w[w.index >= start]
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=1.6),
+                                     hovertemplate=name + " %{x|%d.%m.%Y}: %{y:.2f} pp<extra></extra>"), row=1, col=1)
+        if d["^GSPC"] is not None:
+            w = xa_calc.weekly(d["^GSPC"])
+            w = w[w.index >= start]
+            ticks = xa_calc.log_ticks(w.min(), w.max()) if len(w) else []
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name="S&P 500", line=dict(color="#A371F7", width=1.4),
+                                     showlegend=False, hovertemplate="S&P 500 %{x|%d.%m.%Y}: %{y:,.0f}<extra></extra>"),
+                          row=2, col=1)
+            fig.update_yaxes(type="log", tickvals=ticks or None, ticktext=[format_ro(t, 0) for t in ticks] or None,
+                             row=2, col=1)
+        _xa_recession_bands(fig, d["USREC"], start)
+        fig.update_layout(height=600, margin=dict(l=0, r=0, t=50, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', hovermode="x unified",
+                          legend=dict(orientation="h", yanchor="bottom", y=1.04, x=0))
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="xa_credit_chart")
+        st.caption("Sursa: FRED (BAA10Y, BAMLH0A0HYM2, USREC), Yahoo (^GSPC, auto_adjust=False). Valori săptămânale (ultima "
+                   "zi de vineri). Benzile gri: recesiunile NBER.")
+
+    if d["BAA10Y"] is not None and d["^GSPC"] is not None:
+        st.markdown("**Cât de mult au mers împreună** (spread-ul Baa − 10 ani față de S&P 500; schimbări pe 13 săptămâni, "
+                    "ferestre care nu se suprapun)")
+        _xa_corr_table({"S&P 500": xa_calc.correlations(d["BAA10Y"], d["^GSPC"], "pp", "log", xa_calc.CREDIT_PERIODS)},
+                       "schimbarea spread-ului Baa − 10 ani (pp)")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, liniile sau corelațiile lor apar N/A sau lipsesc).")
+    with st.expander("📖 Cum citești spread-ul de credit", expanded=False):
+        st.markdown(XA_CREDIT_GUIDE)
+
+
+XA_CREDIT_GUIDE = """
+- **Spread-ul de credit:** dobânda în plus pe care o cer investitorii ca să împrumute companiile, față de statul
+  american. Crește când se tem de falimente (recesiuni, crize) și scade când apetitul de risc e mare.
+- **Baa − 10 ani (albastru), proxy:** obligațiunile corporative Moody's Baa, cel mai jos rating „investment grade”.
+  Are istoric din 1986, deci poate fi comparat cu bursa pe mai multe cicluri. Se mișcă mai puțin decât high yield,
+  dar în aceleași momente.
+- **High yield (roșu):** obligațiunile companiilor cu rating sub investment grade, indicele ICE BofA. E măsura urmărită
+  de obicei, dar FRED o publică doar pe ultimii ~3 ani (licența ICE), deci apare doar ca context, fără corelații.
+- **Tabelul de corelații:** semnul așteptat e **negativ**: când spread-ul crește, bursa scade de obicei în același
+  trimestru. Perioadele sunt separate la 2008 și 2020 (crize cu intervenții mari ale Fed pe piața de credit).
+
+**Limite**
+- Baa − 10 ani e un **proxy**: obligațiunile Baa au în medie scadențe mai lungi decât 10 ani, deci în spread intră și
+  o parte din panta curbei, nu doar riscul de credit.
+- Legătura cu bursa e în mare parte simultană: cifra arată cât au mers împreună, nu că spread-ul anticipează bursa.
+- ^GSPC e indice de preț, fără dividende.
+- Corelația e calculată pe aceleași date pe care le vezi (în eșantion), nu dovedește cauzalitate și nu e un semnal.
+"""
+
+
 XA_CHARTS = {"Dobânda reală → aur, Nasdaq și S&P 500": _render_xa_real_rate,
              "Dolarul → piețe emergente și leu": _render_xa_dollar,
              "Condițiile financiare (NFCI)": _render_xa_nfci,
-             "Cupru/aur → randamentul pe 10 ani": _render_xa_copper_gold}
+             "Cupru/aur → randamentul pe 10 ani": _render_xa_copper_gold,
+             "Spread-ul de credit → S&P 500": _render_xa_credit}
 
 
 def render_crossasset_section():
