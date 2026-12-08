@@ -3761,8 +3761,9 @@ DIRECTION_HELP = {
     "Δ 3 luni": "Ultima valoare minus valoarea de acum 3 luni calendaristice (ultima observație din acea zi sau dinainte, "
                 "cel mult 40 de zile mai veche; altfel N/A). La procente, Δ e în puncte procentuale.",
     "Δ 6 luni": "La fel, față de acum 6 luni calendaristice.",
-    "Direcție": "↑ / ↓ după semnul lui Δ pe 3 luni. „≈” = schimbare mai mică decât 0,25 abateri standard ale schimbărilor "
-                "pe 3 luni din ultimii 10 ani ai aceleiași serii (prag netestat).",
+    "Direcție": "↑ / ↓ după semnul lui Δ pe 3 luni. „≈” = schimbare mai mică decât 0,25 × σ robust al schimbărilor pe 3 "
+                "luni din ultimii 10 ani ai aceleiași serii (σ robust = 1,4826 × abaterea absolută mediană, ca 2020 să nu "
+                "lărgească banda; prag netestat).",
     "Efect": "Doar pe rândurile în care sensul e același în orice regim: creștere, producție, consum ↑ = favorabil; "
              "lichiditatea Fed ↑ = favorabil; șomaj, cereri de șomaj, spread de credit, NFCI ↑ = nefavorabil. Inflația, dobânzile, panta și dolarul "
              "rămân fără culoare: efectul lor depinde de motivul mișcării.",
@@ -3817,6 +3818,7 @@ def render_direction_section():
                 else f"color: {DF_DOWN}; font-weight: bold" if v == "nefavorabil" else "")
 
     st.dataframe(view.style.map(_color, subset=["Efect"]), width='stretch', hide_index=True,
+                 height=(len(view) + 1) * 35 + 3,
                  column_config={c: st.column_config.Column(help=h) for c, h in DIRECTION_HELP.items()})
     better, worse, with_data = direction_calc.summary(t)
     n_colored = int(t["Colorat"].sum())

@@ -50,11 +50,12 @@ def test_yoy_si_claims_si_slope():
 
 
 def test_sigma_si_sageata():
-    # schimbări pe 3 luni alternante ±1 → σ ≈ 1; Δ3l = 0,2 < 0,25σ → „≈”
-    vals = [0.0 if (i // 3) % 2 == 0 else 1.0 for i in range(60)]
-    s = _monthly(vals)
+    # v_i = 0,01·i² (27 de luni) → schimbările pe 3 luni d_i = 0,01·(6i − 9), i = 3…26: 0,09; 0,15; …; 1,47 (24 de valori)
+    # mediana = (0,75 + 0,81) / 2 = 0,78; distanțele |d − 0,78| = 0,03 + 0,06k, fiecare de două ori (k = 0…11)
+    # → MAD = (0,33 + 0,39) / 2 = 0,36 → σ robust = 1,4826 × 0,36 = 0,533736
+    s = _monthly([0.01 * i * i for i in range(27)])
     sig, n = dr.sigma_3m(s)
-    assert n == 57 and sig == pytest.approx(pd.Series(np.array(vals[3:]) - np.array(vals[:-3])).std(ddof=1))
+    assert n == 24 and sig == pytest.approx(0.533736)
     assert dr.arrow(0.2, 1.0) == "≈"
     assert dr.arrow(0.3, 1.0) == "↑" and dr.arrow(-0.3, 1.0) == "↓"
     assert dr.arrow(0.01, None) == "↑"                             # fără σ: doar semnul
@@ -96,3 +97,19 @@ def test_rand_lichiditate():
     s = dr.build_series("liquidity:WALCL-WTREGEN-RRPONTSYD", data)
     assert s.iloc[-1] == pytest.approx((6.8e6 - 2000.0 * (len(wed) - 1)) / 1e6 - 0.9 - 0.001)
     assert dr.build_series("liquidity:WALCL-WTREGEN-RRPONTSYD", {"WALCL": walcl}).empty
+
+
+def test_sigma_robust_nu_se_umfla_de_la_2020():
+    # 10 ani de schimbări mici (±0,1 pp) plus un salt de +10 pp (aprilie 2020) și revenirea lui
+    idx = pd.date_range("2016-11-01", "2026-10-01", freq="MS")
+    vals = np.array([4.0 + (0.1 if i % 2 else 0.0) for i in range(len(idx))])
+    jump = (idx >= "2020-04-01") & (idx <= "2020-06-01")
+    vals[jump] += 10.0
+    s = pd.Series(vals, index=idx)
+    sig, n = dr.sigma_3m(s)
+    m = s.groupby(s.index.to_period("M")).last()
+    d = (m - m.shift(3)).dropna()
+    assert d.std(ddof=1) > 1.0                                       # σ clasic: umflat de salt
+    assert sig == pytest.approx(1.4826 * float((d - d.median()).abs().median()))
+    assert sig < 0.5 and sig < d.std(ddof=1) / 3                      # σ robust: rămâne la scara lunilor normale
+    assert dr.arrow(-0.1, sig) == "↓"                                 # −0,1 pp nu mai e „≈”

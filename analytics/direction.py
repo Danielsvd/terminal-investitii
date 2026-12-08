@@ -2,7 +2,8 @@
 
 Pentru fiecare indicator: valoarea curentă, schimbarea pe 3 și pe 6 luni calendaristice, o săgeată și, doar unde
 sensul e unic pentru economie, efectul (favorabil / nefavorabil). Propunerea: claude/propunere_directia_lichiditate_2026-12-08.md.
-Pragul „≈” (0,25 abateri standard ale schimbărilor pe 3 luni din ultimii 10 ani) e netestat.
+Pragul „≈” (0,25 × σ robust al schimbărilor pe 3 luni din ultimii 10 ani) e netestat.
+σ robust = 1,4826 × MAD (abaterea absolută mediană): nu se umflă din cauza câtorva luni extreme (2020).
 """
 import pandas as pd
 
@@ -10,6 +11,7 @@ from analytics.liquidity import net_liquidity
 from analytics.rates import daily_diff, to_daily, yoy_monthly
 
 FLAT_SIGMA = 0.25          # |Δ3l| < 0,25σ → „≈” (netestat)
+MAD_TO_SIGMA = 1.4826      # σ robust = 1,4826 × MAD (egal cu σ pentru o distribuție normală)
 SIGMA_YEARS = 10           # istoricul pe care se calculează σ
 SIGMA_MIN_OBS = 24         # sub 24 de schimbări lunare pe 3 luni: fără „≈”, doar semnul
 WINDOW_TOLERANCE_DAYS = 40  # observația de la capătul ferestrei poate fi cu cel mult 40 de zile mai veche
@@ -86,8 +88,9 @@ def change(s, months):
 
 
 def sigma_3m(s):
-    """(abaterea standard a schimbărilor pe 3 luni, numărul lor) din ultimii 10 ani, pe ultima valoare a fiecărei
-    luni; schimbarea cere exact luna de acum 3 luni. Sub 24 de schimbări → (None, n)."""
+    """(σ robust al schimbărilor pe 3 luni, numărul lor) din ultimii 10 ani, pe ultima valoare a fiecărei luni;
+    schimbarea cere exact luna de acum 3 luni. σ robust = 1,4826 × mediana |d − mediana(d)|, ca lunile extreme
+    (2020: șomaj +10 pp) să nu lărgească banda „≈”. Sub 24 de schimbări → (None, n)."""
     if s is None or len(s) == 0:
         return None, 0
     s = s[s.index >= s.index[-1] - pd.DateOffset(years=SIGMA_YEARS)]
@@ -96,7 +99,8 @@ def sigma_3m(s):
     d = (full - full.shift(3)).dropna()
     if len(d) < SIGMA_MIN_OBS:
         return None, len(d)
-    return float(d.std(ddof=1)), len(d)
+    mad = float((d - d.median()).abs().median())
+    return MAD_TO_SIGMA * mad, len(d)
 
 
 def arrow(delta, sigma):
