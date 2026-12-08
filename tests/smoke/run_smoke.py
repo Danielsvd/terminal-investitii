@@ -331,6 +331,22 @@ def fake_fred(code, source, start, end):
     return pd.DataFrame({code: [base * (1 + step) ** i for i in range(len(idx))]}, index=idx)
 
 
+def _xa_aligned(at, required_cols):
+    """Tabelul din blocul Legături care are coloanele `required_cols`: eticheta la stânga, toate celelalte coloane centrate."""
+    import json as _json
+    for d in at.dataframe:
+        df_ = getattr(d.value, "data", d.value)
+        cols = list(getattr(df_, "columns", []))
+        if set(required_cols) <= set(cols):
+            cfg = _json.loads(d.proto.columns or "{}")
+            label = cols[0]
+            assert cfg.get(label, {}).get("alignment") == "left", (label, cfg)
+            bad = [c for c in cols[1:] if cfg.get(c, {}).get("alignment") != "center"]
+            assert not bad, f"coloane nealiniate: {bad}"
+            return True
+    raise AssertionError(f"lipsește tabelul cu {required_cols}")
+
+
 def fake_feed(url):
     # Pe fluxul unui simbol, știrile pare îl menționează (rămân după filtrul pe emitent), cele impare nu.
     sym = url.split("s=", 1)[1].split("&", 1)[0].split(".")[0] if "s=" in url else ""
@@ -1186,6 +1202,7 @@ def main():
                 getattr(getattr(d.value, "data", d.value), "columns", []))), None)
             assert xa_t is not None and list(xa_t["Perioada"]) == ["2007–2021", "2022–azi", "Tot eșantionul"], xa_t
             print("Legături, corelații:", xa_t.values.tolist())
+            _xa_aligned(at, ["Aur: corelație", "Nasdaq: N"])
             assert not any("DFII10" in str(e.value) and "Fără date" in str(e.value) for e in at.warning), "DFII10 lipsă în smoke"
             # §2 dolarul: cardurile cu valori, USD/RON = EUR/RON ÷ EUR/USD (BCE), tabelul EEM și USD/RON pe 3 perioade
             at.radio(key="xa_choice").set_value("Dolarul → piețe emergente și leu").run()
@@ -1198,6 +1215,7 @@ def main():
                 getattr(getattr(d.value, "data", d.value), "columns", []))), None)
             assert xd_t is not None and list(xd_t["Perioada"]) == ["2006–2019", "2020–azi", "Tot eșantionul"], xd_t
             print("Legături dolar, corelații:", xd_t.values.tolist())
+            _xa_aligned(at, ["EEM: corelație", "USD/RON: N"])
             assert any("Pentru pozițiile tale din SUA" in str(e.value) for e in at.markdown), "lipsește rândul USD/RON 3/12 luni"
             assert not any("BCE EXR" in str(e.value) for e in at.warning), "cursurile BCE lipsă în smoke"
             # §3 NFCI: 4 carduri cu valori, tabelul cu 5 serii și percentila, fără erori FRED pe sub-indici
@@ -1210,6 +1228,7 @@ def main():
             xn_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Serie", "Percentila pe istoric"} <= set(
                 getattr(getattr(d.value, "data", d.value), "columns", []))), None)
             assert xn_t is not None and len(xn_t) == 5 and "N/A" not in list(xn_t["Ultima"]), xn_t
+            _xa_aligned(at, ["Serie", "Percentila pe istoric"])
             assert not any("FRED NFCI" in str(e.value) or "FRED ANFCI" in str(e.value) for e in at.warning), "NFCI lipsă în smoke"
             # §4 cupru/aur: 4 carduri cu valori, tabelul cu 3 perioade, fără erori Yahoo / FRED
             at.radio(key="xa_choice").set_value("Cupru/aur → randamentul pe 10 ani").run()
@@ -1222,6 +1241,7 @@ def main():
                 getattr(getattr(d.value, "data", d.value), "columns", []))), None)
             assert xc_t is not None and list(xc_t["Perioada"]) == ["2000–2021", "2022–azi", "Tot eșantionul"], xc_t
             print("Legături cupru/aur, corelații:", xc_t.values.tolist())
+            _xa_aligned(at, ["Cupru/aur: corelație", "Cupru/aur: N"])
             at.radio(key="xa_choice").set_value("Dobânda reală → aur și Nasdaq").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"
