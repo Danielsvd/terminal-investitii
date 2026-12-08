@@ -313,7 +313,8 @@ class FakeTickers:
 
 
 FRED_DAILY = {"DFEDTARL": 4.25, "DFEDTARU": 4.50, "DFF": 4.33, "DGS3MO": 4.20, "DGS2": 3.90, "DGS10": 4.40, "BAMLH0A0HYM2": 3.10, "BAMLC0A0CM": 0.85,
-             "DFII10": 1.90, "T5YIFR": 2.25, "DTWEXBGS": 121.0, "RRPONTSYD": 0.7}
+             "DFII10": 1.90, "T5YIFR": 2.25, "DTWEXBGS": 121.0, "RRPONTSYD": 0.7, "BAA10Y": 1.80,
+             "DCOILBRENTEU": 78.0, "T5YIE": 2.30}
 
 
 def fake_fred(code, source, start, end):
@@ -1195,10 +1196,10 @@ def main():
             # legături între piețe (08.12.2026, §1): 4 carduri cu valori, tabelul de corelații cu N, fără erori de date
             assert any("Legături între piețe" in str(h.value) for h in at.subheader), "lipsește blocul Legături între piețe"
             xa_m = {m.label: str(m.value) for m in at.metric if m.label in (
-                "Dobânda reală 10 ani", "Inflația așteptată 5y5y", "Aur (USD/uncie)", "Nasdaq Composite")}
+                "Dobânda reală 10 ani", "Inflația așteptată 5y5y", "Aur (USD/uncie)", "Nasdaq Composite", "S&P 500")}
             print("Legături, carduri:", xa_m)
-            assert len(xa_m) == 4 and all(v != "N/A" for v in xa_m.values()), xa_m
-            xa_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Aur: corelație", "Nasdaq: N"} <= set(
+            assert len(xa_m) == 5 and all(v != "N/A" for v in xa_m.values()), xa_m
+            xa_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Aur: corelație", "Nasdaq: N", "S&P 500: N"} <= set(
                 getattr(getattr(d.value, "data", d.value), "columns", []))), None)
             assert xa_t is not None and list(xa_t["Perioada"]) == ["2007–2021", "2022–azi", "Tot eșantionul"], xa_t
             print("Legături, corelații:", xa_t.values.tolist())
@@ -1229,6 +1230,11 @@ def main():
                 getattr(getattr(d.value, "data", d.value), "columns", []))), None)
             assert xn_t is not None and len(xn_t) == 5 and "N/A" not in list(xn_t["Ultima"]), xn_t
             _xa_aligned(at, ["Serie", "Percentila pe istoric"])
+            xn_c = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"S&P 500: corelație", "S&P 500: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xn_c is not None and list(xn_c["Perioada"]) == ["1971–1999", "2000–2019", "2020–azi", "Tot eșantionul"], xn_c
+            _xa_aligned(at, ["S&P 500: corelație", "S&P 500: N"])
+            print("Legături NFCI față de S&P 500:", xn_c.values.tolist())
             assert not any("FRED NFCI" in str(e.value) or "FRED ANFCI" in str(e.value) for e in at.warning), "NFCI lipsă în smoke"
             # §4 cupru/aur: 4 carduri cu valori, tabelul cu 3 perioade, fără erori Yahoo / FRED
             at.radio(key="xa_choice").set_value("Cupru/aur → randamentul pe 10 ani").run()
@@ -1242,7 +1248,33 @@ def main():
             assert xc_t is not None and list(xc_t["Perioada"]) == ["2000–2021", "2022–azi", "Tot eșantionul"], xc_t
             print("Legături cupru/aur, corelații:", xc_t.values.tolist())
             _xa_aligned(at, ["Cupru/aur: corelație", "Cupru/aur: N"])
-            at.radio(key="xa_choice").set_value("Dobânda reală → aur și Nasdaq").run()
+            # §5 spread-ul de credit: 4 carduri cu valori, tabelul cu 4 perioade, aliniat, fără erori FRED pe BAA10Y
+            at.radio(key="xa_choice").set_value("Spread-ul de credit → S&P 500").run()
+            check(at, "4. Piață Globală legături credit")
+            xr_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Spread Baa − 10 ani (proxy)", "Spread high yield (ICE)", "Baa − 10 ani: percentila pe istoric")}
+            xr_m["S&P 500"] = next((str(m.value) for m in at.metric if m.label == "S&P 500"), "lipsă")
+            print("Legături credit, carduri:", xr_m)
+            assert len(xr_m) == 4 and all(v not in ("N/A", "lipsă") for v in xr_m.values()), xr_m
+            xr_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"S&P 500: corelație", "S&P 500: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xr_t is not None and list(xr_t["Perioada"]) == ["1986–2007", "2008–2019", "2020–azi", "Tot eșantionul"], xr_t
+            _xa_aligned(at, ["S&P 500: corelație", "S&P 500: N"])
+            print("Legături credit, corelații:", xr_t.values.tolist())
+            assert not any("FRED BAA10Y" in str(e.value) for e in at.warning), "BAA10Y lipsă în smoke"
+            # §6 petrol: 4 carduri cu valori, tabelul cu 3 perechi și 4 perioade, aliniat
+            at.radio(key="xa_choice").set_value("Petrol Brent → inflație, S&P 500 și Petrom").run()
+            check(at, "4. Piață Globală legături petrol")
+            xo_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Brent spot (USD/baril)", "Inflația așteptată 5 ani", "OMV Petrom (lei, ajustat)")}
+            print("Legături petrol, carduri:", xo_m)
+            assert len(xo_m) == 3 and all(v != "N/A" for v in xo_m.values()), xo_m
+            xo_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Inflația așteptată: corelație", "OMV Petrom: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xo_t is not None and list(xo_t["Perioada"]) == ["1988–2007", "2008–2019", "2020–azi", "Tot eșantionul"], xo_t
+            _xa_aligned(at, ["Inflația așteptată: corelație", "S&P 500: N", "OMV Petrom: N"])
+            print("Legături petrol, corelații:", xo_t.values.tolist())
+            at.radio(key="xa_choice").set_value("Dobânda reală → aur, Nasdaq și S&P 500").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"
             at.radio(key="sec_heat_hz").set_value("Azi").run()

@@ -34,6 +34,9 @@ DOLLAR_PERIODS = (("2006–2019", "2006-01-01", "2019-12-31"), ("2020–azi", "2
 # §3: NFCI pe istoric (Chicago Fed, săptămânal, din 1971). Fără pereche, deci fără corelații: doar poziția pe istoric.
 NFCI_START = pd.Timestamp("1971-01-01")
 NFCI_WINDOW_WEEKS = 52
+# NFCI față de S&P 500: perioade pe decenii (regimuri de dobânzi diferite), plus după 2020.
+NFCI_SP_PERIODS = (("1971–1999", "1971-01-01", "1999-12-31"), ("2000–2019", "2000-01-01", "2019-12-31"),
+                   ("2020–azi", "2020-01-01", None), ("Tot eșantionul", "1971-01-01", None))
 
 # §4: raportul cupru/aur față de randamentul pe 10 ani. Împărțirea la 2022, ca la §1: aurul urcat de cumpărările
 # băncilor centrale a tras raportul în jos fără ca randamentele să scadă.
@@ -41,6 +44,18 @@ COPPER_GOLD_START = pd.Timestamp("2000-09-01")
 COPPER_GOLD_SCALE = 1000.0     # raportul USD/livră ÷ USD/uncie e un număr mic; ×1.000 doar pentru citire
 COPPER_GOLD_PERIODS = (("2000–2021", "2000-01-01", "2021-12-31"), ("2022–azi", "2022-01-01", None),
                        ("Tot eșantionul", "2000-01-01", None))
+
+# §5: spread-ul de credit față de S&P 500. FRED dă ICE BofA HY (BAMLH0A0HYM2) doar pe ultimii 3 ani, deci istoricul
+# folosește proxy-ul Moody's Baa − titlul SUA 10 ani (BAA10Y, din 1986). Decizia lui Daniel, 08.12.2026 (varianta A).
+CREDIT_START = pd.Timestamp("1986-01-01")
+CREDIT_PERIODS = (("1986–2007", "1986-01-01", "2007-12-31"), ("2008–2019", "2008-01-01", "2019-12-31"),
+                  ("2020–azi", "2020-01-01", None), ("Tot eșantionul", "1986-01-01", None))
+
+# §6: petrolul Brent (spot, FRED DCOILBRENTEU, din 1987) față de inflația așteptată, S&P 500 și OMV Petrom (SNP.RO).
+# Spot în loc de futures: fără salturi la schimbarea contractelor și fără prețul negativ al WTI din aprilie 2020.
+OIL_START = pd.Timestamp("1988-01-01")
+OIL_PERIODS = (("1988–2007", "1988-01-01", "2007-12-31"), ("2008–2019", "2008-01-01", "2019-12-31"),
+               ("2020–azi", "2020-01-01", None), ("Tot eșantionul", "1988-01-01", None))
 
 
 def weekly(series):
