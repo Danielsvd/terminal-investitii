@@ -312,7 +312,8 @@ class FakeTickers:
         self.tickers = {s: FakeTicker(s) for s in symbols}
 
 
-FRED_DAILY = {"DFEDTARL": 4.25, "DFEDTARU": 4.50, "DFF": 4.33, "DGS3MO": 4.20, "DGS2": 3.90, "DGS10": 4.40, "BAMLH0A0HYM2": 3.10, "BAMLC0A0CM": 0.85}
+FRED_DAILY = {"DFEDTARL": 4.25, "DFEDTARU": 4.50, "DFF": 4.33, "DGS3MO": 4.20, "DGS2": 3.90, "DGS10": 4.40, "BAMLH0A0HYM2": 3.10, "BAMLC0A0CM": 0.85,
+             "DFII10": 1.90, "T5YIFR": 2.25, "DTWEXBGS": 121.0, "RRPONTSYD": 0.7}
 
 
 def fake_fred(code, source, start, end):
@@ -323,9 +324,27 @@ def fake_fred(code, source, start, end):
     base = {"CPIAUCSL": 320.0, "CPILFESL": 325.0, "PCEPILFE": 125.0, "UNRATE": 4.2, "FEDFUNDS": 4.3,
             "PAYEMS": 159000.0, "ADPMNUSNERSA": 132971000.0, "JTSJOL": 7400.0, "RSAFS": 720000.0,
             "INDPRO": 103.0, "HOUST": 1350.0, "UMCSENT": 62.0, "IRLTLT01DEM156N": 3.1, "AAA": 5.4, "GS10": 4.5, "CFNAIMA3": 0.25,
-            "SAHMREALTIME": 0.20, "USREC": 0.0}[code]
-    step = 0.0025 if code not in ("UNRATE", "FEDFUNDS", "IRLTLT01DEM156N", "AAA", "GS10", "CFNAIMA3", "SAHMREALTIME", "USREC") else 0.0
+            "SAHMREALTIME": 0.20, "USREC": 0.0, "ICSA": 225000.0, "NFCI": -0.45,
+            "ANFCI": -0.30, "NFCIRISK": -0.35, "NFCICREDIT": -0.20, "NFCILEVERAGE": -0.10,
+            "WALCL": 6737773.0, "WTREGEN": 962700.0}[code]
+    step = 0.0025 if code not in ("UNRATE", "FEDFUNDS", "IRLTLT01DEM156N", "AAA", "GS10", "CFNAIMA3", "SAHMREALTIME", "USREC", "NFCI") else 0.0
     return pd.DataFrame({code: [base * (1 + step) ** i for i in range(len(idx))]}, index=idx)
+
+
+def _xa_aligned(at, required_cols):
+    """Tabelul din blocul Legături care are coloanele `required_cols`: eticheta la stânga, toate celelalte coloane centrate."""
+    import json as _json
+    for d in at.dataframe:
+        df_ = getattr(d.value, "data", d.value)
+        cols = list(getattr(df_, "columns", []))
+        if set(required_cols) <= set(cols):
+            cfg = _json.loads(d.proto.columns or "{}")
+            label = cols[0]
+            assert cfg.get(label, {}).get("alignment") == "left", (label, cfg)
+            bad = [c for c in cols[1:] if cfg.get(c, {}).get("alignment") != "center"]
+            assert not bad, f"coloane nealiniate: {bad}"
+            return True
+    raise AssertionError(f"lipsește tabelul cu {required_cols}")
 
 
 def fake_feed(url):
@@ -595,6 +614,11 @@ def install_fakes():
             raise requests.ConnectionError("fără rețea în testul de fum")
         ok = lambda: None
         months = pd.period_range(end=pd.Period(TODAY, "M") - 1, periods=15, freq="M")
+        if "/EXR/" in url:                      # cursurile de referință BCE (EUR/RON, EUR/USD), zilnic, cu variație
+            days = pd.bdate_range(end=TODAY, periods=700)
+            base, amp = (4.95, 0.05) if ".RON." in url else (1.08, 0.04)
+            return types.SimpleNamespace(status_code=200, raise_for_status=ok, text="KEY,TIME_PERIOD,OBS_VALUE\n" + "".join(
+                f"X,{d:%Y-%m-%d},{base + amp * np.sin(i / (17.0 if '.RON.' in url else 11.0)):.4f}\n" for i, d in enumerate(days)))
         if "/FM/" in url:                       # dobânda de depozit BCE, zilnic
             days = pd.bdate_range(end=TODAY, periods=300)
             return types.SimpleNamespace(status_code=200, raise_for_status=ok, text="KEY,TIME_PERIOD,OBS_VALUE\n" + "".join(
@@ -1168,6 +1192,57 @@ def main():
             # rotația Nasdaq/Dow pe o lună calendaristică; barometrul refolosește sentimentul de sus (nu rulează FinBERT a doua oară)
             assert any("Trend Rotație (1 lună)" in str(e.value) for e in at.markdown), "rotația nu e pe o lună"
             assert not any("Barometrul de sentiment se actualizează" in str(e.value) for e in at.info), "barometrul a căzut pe excepție"
+            # legături între piețe (08.12.2026, §1): 4 carduri cu valori, tabelul de corelații cu N, fără erori de date
+            assert any("Legături între piețe" in str(h.value) for h in at.subheader), "lipsește blocul Legături între piețe"
+            xa_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Dobânda reală 10 ani", "Inflația așteptată 5y5y", "Aur (USD/uncie)", "Nasdaq Composite")}
+            print("Legături, carduri:", xa_m)
+            assert len(xa_m) == 4 and all(v != "N/A" for v in xa_m.values()), xa_m
+            xa_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Aur: corelație", "Nasdaq: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xa_t is not None and list(xa_t["Perioada"]) == ["2007–2021", "2022–azi", "Tot eșantionul"], xa_t
+            print("Legături, corelații:", xa_t.values.tolist())
+            _xa_aligned(at, ["Aur: corelație", "Nasdaq: N"])
+            assert not any("DFII10" in str(e.value) and "Fără date" in str(e.value) for e in at.warning), "DFII10 lipsă în smoke"
+            # §2 dolarul: cardurile cu valori, USD/RON = EUR/RON ÷ EUR/USD (BCE), tabelul EEM și USD/RON pe 3 perioade
+            at.radio(key="xa_choice").set_value("Dolarul → piețe emergente și leu").run()
+            check(at, "4. Piață Globală legături dolar")
+            xd_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Dolarul larg (Fed)", "EEM (USD)", "USD/RON (BCE)", "USD/RON pe 12 luni")}
+            print("Legături dolar, carduri:", xd_m)
+            assert len(xd_m) == 4 and all(v != "N/A" for v in xd_m.values()), xd_m
+            xd_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"EEM: corelație", "USD/RON: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xd_t is not None and list(xd_t["Perioada"]) == ["2006–2019", "2020–azi", "Tot eșantionul"], xd_t
+            print("Legături dolar, corelații:", xd_t.values.tolist())
+            _xa_aligned(at, ["EEM: corelație", "USD/RON: N"])
+            assert any("Pentru pozițiile tale din SUA" in str(e.value) for e in at.markdown), "lipsește rândul USD/RON 3/12 luni"
+            assert not any("BCE EXR" in str(e.value) for e in at.warning), "cursurile BCE lipsă în smoke"
+            # §3 NFCI: 4 carduri cu valori, tabelul cu 5 serii și percentila, fără erori FRED pe sub-indici
+            at.radio(key="xa_choice").set_value("Condițiile financiare (NFCI)").run()
+            check(at, "4. Piață Globală legături NFCI")
+            xn_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "NFCI", "NFCI ajustat (ANFCI)", "NFCI: percentila pe istoric", "Săptămâni peste 0 în ultimul an")}
+            print("Legături NFCI, carduri:", xn_m)
+            assert len(xn_m) == 4 and all(v != "N/A" for v in xn_m.values()), xn_m
+            xn_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Serie", "Percentila pe istoric"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xn_t is not None and len(xn_t) == 5 and "N/A" not in list(xn_t["Ultima"]), xn_t
+            _xa_aligned(at, ["Serie", "Percentila pe istoric"])
+            assert not any("FRED NFCI" in str(e.value) or "FRED ANFCI" in str(e.value) for e in at.warning), "NFCI lipsă în smoke"
+            # §4 cupru/aur: 4 carduri cu valori, tabelul cu 3 perioade, fără erori Yahoo / FRED
+            at.radio(key="xa_choice").set_value("Cupru/aur → randamentul pe 10 ani").run()
+            check(at, "4. Piață Globală legături cupru/aur")
+            xc_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Cupru (USD/livră)", "Aur (USD/uncie)", "Cupru/aur × 1.000", "Randament 10 ani SUA")}
+            print("Legături cupru/aur, carduri:", xc_m)
+            assert len(xc_m) == 4 and all(v != "N/A" for v in xc_m.values()), xc_m
+            xc_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Cupru/aur: corelație", "Cupru/aur: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xc_t is not None and list(xc_t["Perioada"]) == ["2000–2021", "2022–azi", "Tot eșantionul"], xc_t
+            print("Legături cupru/aur, corelații:", xc_t.values.tolist())
+            _xa_aligned(at, ["Cupru/aur: corelație", "Cupru/aur: N"])
+            at.radio(key="xa_choice").set_value("Dobânda reală → aur și Nasdaq").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"
             at.radio(key="sec_heat_hz").set_value("Azi").run()

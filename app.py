@@ -49,6 +49,9 @@ from analytics import markets as markets_calc
 from analytics import rates as rates_calc
 from analytics import stress as stress_calc
 from analytics import cycle as cycle_calc
+from analytics import direction as direction_calc
+from analytics import liquidity as liquidity_calc
+from analytics import crossasset as xa_calc
 from analytics import briefing as briefing_calc
 from analytics import day_notes
 from analytics import portfolio_day as pday_calc
@@ -3748,6 +3751,110 @@ def get_fred_macro_data():
     return pd.DataFrame(results)
 
 # ==================================================================================================
+# DIRECȚIA ECONOMIEI ȘI A PIEȚELOR SUA (analytics/direction.py). Propunerea aprobată de Daniel, 08.12.2026:
+# claude/propunere_directia_lichiditate_2026-12-08.md (plus cererile de șomaj ICSA și inflația așteptată 5y5y).
+# ==================================================================================================
+DIRECTION_FRED_DAYS = 4400       # ~12 ani: 10 ani pentru σ plus 12 luni pentru ratele an/an
+DIRECTION_HELP = {
+    "Valoare": "Ultima observație publicată. Ratele „an/an” = nivelul lunii ÷ nivelul aceleiași luni de anul trecut − 1. "
+               "Cererile de șomaj: media pe 28 de zile (4 săptămâni), în mii.",
+    "Data": "Data ultimei observații a rândului; fiecare serie se publică în alt ritm (zilnic, săptămânal, lunar).",
+    "Δ 3 luni": "Ultima valoare minus valoarea de acum 3 luni calendaristice (ultima observație din acea zi sau dinainte, "
+                "cel mult 40 de zile mai veche; altfel N/A). La procente, Δ e în puncte procentuale.",
+    "Δ 6 luni": "La fel, față de acum 6 luni calendaristice.",
+    "Direcție": "↑ / ↓ după semnul lui Δ pe 3 luni. „≈” = schimbare mai mică decât 0,25 × σ robust al schimbărilor pe 3 "
+                "luni din ultimii 10 ani ai aceleiași serii (σ robust = 1,4826 × abaterea absolută mediană, ca 2020 să nu "
+                "lărgească banda; prag netestat).",
+    "Efect": "Doar pe rândurile în care sensul e același în orice regim: creștere, producție, consum ↑ = favorabil; "
+             "lichiditatea Fed ↑ = favorabil; șomaj, cereri de șomaj, spread de credit, NFCI ↑ = nefavorabil. Inflația, dobânzile, panta și dolarul "
+             "rămân fără culoare: efectul lor depinde de motivul mișcării.",
+}
+
+
+def get_direction_data():
+    """Seriile FRED ale tabloului „Direcția”: (dict cod → serie sau None, listă de erori)."""
+    out, errors = {}, []
+    for code in direction_calc.FRED_CODES:
+        try:
+            ser = _fred_rate_series(code, DIRECTION_FRED_DAYS).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_direction_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    return out, errors
+
+
+def render_direction_section():
+    """„🧭 Direcția economiei și a piețelor (SUA)”: un rând pe forță, cu schimbarea pe 3 și 6 luni."""
+    st.subheader("🧭 Direcția economiei și a piețelor (SUA)")
+    st.caption("Încotro merge fiecare forță, nu doar unde e. Culoarea apare doar unde sensul e unic pentru economie. "
+               "Descriptiv: fără scor și fără verdict.")
+    with st.spinner("Se citesc seriile de la FRED..."):
+        data, errors = get_direction_data()
+    t = direction_calc.direction_table(data)
+
+    def _val(r):
+        return "N/A" if pd.isna(r["Valoare"]) else format_ro(r["Valoare"], int(r["Zecimale"]), r["Unitate"])
+
+    def _delta(r, col):
+        v = r[col]
+        if v is None or pd.isna(v):
+            return "N/A"
+        unit = " pp" if r["Unitate"] in ("%", " pp") else r["Unitate"]
+        return ("+" if v > 0 else "") + format_ro(v, int(r["Zecimale"]), unit)
+
+    view = pd.DataFrame({
+        "Pilon": t["Pilon"], "Indicator": t["Indicator"],
+        "Valoare": [_val(r) for _, r in t.iterrows()],
+        "Data": [("N/A" if d is None or pd.isna(d) else f"{d:%d.%m.%Y}") for d in t["Data"]],
+        "Δ 3 luni": [_delta(r, "Δ 3 luni") for _, r in t.iterrows()],
+        "Δ 6 luni": [_delta(r, "Δ 6 luni") for _, r in t.iterrows()],
+        "Direcție": [("N/A" if a is None or pd.isna(a) else a) for a in t["Direcție"]],
+        "Efect": [("—" if e is None or pd.isna(e) else e) for e in t["Efect"]],
+    })
+
+    def _color(v):
+        return (f"color: {DF_UP}; font-weight: bold" if v == "favorabil"
+                else f"color: {DF_DOWN}; font-weight: bold" if v == "nefavorabil" else "")
+
+    st.dataframe(view.style.map(_color, subset=["Efect"]), width='stretch', hide_index=True,
+                 height=(len(view) + 1) * 35 + 3,
+                 column_config={c: st.column_config.Column(help=h) for c, h in DIRECTION_HELP.items()})
+    better, worse, with_data = direction_calc.summary(t)
+    n_colored = int(t["Colorat"].sum())
+    st.caption(f"Pe rândurile colorate: {better} se îmbunătățesc, {worse} se deteriorează, "
+               f"{with_data - better - worse} stabile (≈), din {with_data} cu date ({n_colored} colorate în total). "
+               "Pragul „≈” e netestat.")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (rândurile lor apar N/A).")
+    with st.expander("📖 Ce măsoară fiecare rând", expanded=False):
+        st.markdown(DIRECTION_GUIDE + "\n\n**Surse:** " + "; ".join(f"{lbl}: {src}" for _, _, lbl, _, _, _, _, src
+                                                                    in direction_calc.INDICATORS) + ".")
+
+
+DIRECTION_GUIDE = """
+- **Creștere și consum:** CFNAI-MA3 (activitatea totală față de trend), producția industrială și vânzările de retail
+  (nominale, includ inflația). În sus = economia accelerează.
+- **Muncă:** rata șomajului (lunar) și cererile inițiale de șomaj (săptămânal, cel mai rapid semnal al pieței muncii).
+  În sus = piața muncii slăbește.
+- **Inflație:** Core PCE (indicatorul urmărit de Fed) și inflația pe care o așteaptă piața pentru anii 5–10 (5y5y).
+- **Dobânzi:** titlurile pe 2 ani reflectă ce așteaptă piața de la Fed; dobânda reală pe 10 ani (TIPS) e „costul
+  banilor” pentru acțiunile de creștere și pentru aur.
+- **Curbă:** 10 ani − 3 luni; sub 0 = inversată (vezi și Ciclul economic).
+- **Credit:** spread-ul high yield; în sus = investitorii cer mai mult pentru riscul de neplată.
+- **Condiții financiare:** NFCI (Chicago Fed) adună credit, acțiuni, dobânzi și lichiditate; 0 = medie istorică,
+  peste 0 = mai greu de finanțat.
+- **Dolar:** indicele larg al Fed față de partenerii comerciali; un dolar puternic strânge condițiile globale și
+  apasă piețele emergente.
+- **Lichiditate:** bilanțul Fed minus banii parcați la Trezorerie (TGA) și în reverse repo; detalii în secțiunea
+  „Lichiditatea netă a Fed”.
+
+**Limite:** seriile vin cu întârzieri diferite (vezi coloana Data); Δ pe 3 luni poate fi zgomot pentru seriile
+volatile; numărătoarea de sub tabel nu e un scor testat.
+"""
+
+# ==================================================================================================
 # CICLUL ECONOMIC SUA (analytics/cycle.py). Cererea lui Daniel, 08.12.2026: graficul cu cele patru semnale
 # din glosar (CFNAI-MA3, regula Sahm, panta 10 ani − 3 luni, recesiunile NBER), descriptiv, fără verdict de fază.
 # ==================================================================================================
@@ -3879,6 +3986,742 @@ CYCLE_GUIDE = """
 - Sunt date doar pentru SUA. Pentru Europa și România nu există aici echivalent.
 - Graficul descrie trecutul și prezentul; nu e un model de prognoză și nu a fost testat ca semnal de investiții.
 """
+
+
+# ==================================================================================================
+# LICHIDITATEA NETĂ A FED (analytics/liquidity.py). Propunerea aprobată de Daniel, 08.12.2026.
+# ==================================================================================================
+LIQ_START = pd.Timestamp("2015-01-01")
+LIQ_CODES = ("WALCL", "WTREGEN", "RRPONTSYD")
+LIQ_HELP = {
+    "level": "Bilanțul Fed (FRED WALCL) minus contul general al Trezoreriei la Fed (WTREGEN) minus reverse repo "
+             "overnight (RRPONTSYD), în trilioane USD, la data bilanțului (miercuri). Ideea: banii creați de Fed, "
+             "fără cei parcați la Trezorerie sau înapoi la Fed. Identitate contabilă, proxy; nu o cauză dovedită.",
+    "d4": "Lichiditatea de acum minus cea de acum 4 săptămâni (trilioane USD). Pe termen scurt, TGA mișcă mult "
+          "seria (încasări de taxe, emisiuni de titluri).",
+    "d13": "Lichiditatea de acum minus cea de acum 13 săptămâni (~un trimestru), în trilioane USD.",
+}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_liquidity_spx():
+    """S&P 500 (^GSPC, indice de preț, Yahoo) din 10.2014. Fără date → excepție (nu se salvează în cache)."""
+    _yf_limiter.wait_if_needed()
+    closes = close_frame(yf.download("^GSPC", start="2014-10-01", progress=False, auto_adjust=False), ["^GSPC"])
+    if closes is None or closes.empty or "^GSPC" not in closes.columns:
+        raise ValueError("Yahoo: ^GSPC fără date")
+    return closes["^GSPC"].dropna()
+
+
+def get_liquidity_data():
+    """(lichiditatea netă din 2015, S&P 500 sau None, listă de erori)."""
+    raw, errors = {}, []
+    for code in LIQ_CODES:
+        try:
+            ser = _fred_rate_series(code, DIRECTION_FRED_DAYS).copy()
+            ser.index = pd.to_datetime(ser.index)
+            raw[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_liquidity_data %s: %s", code, exc)
+            raw[code], errors = None, errors + [f"FRED {code}"]
+    liq = (liquidity_calc.net_liquidity(raw["WALCL"], raw["WTREGEN"], raw["RRPONTSYD"])
+           if all(raw[c] is not None for c in LIQ_CODES) else pd.Series(dtype="float64"))
+    try:
+        spx = get_liquidity_spx()
+    except Exception as exc:  # Yahoo: rețea, limită, simbol fără date
+        logger.warning("get_liquidity_spx: %s", exc)
+        spx, errors = None, errors + ["Yahoo ^GSPC"]
+    return liq, spx, errors
+
+
+def render_liquidity_section():
+    """„💧 Lichiditatea netă a Fed”: trei carduri, graficul față de S&P 500 și corelația pe ferestre de 13 săptămâni."""
+    st.subheader("💧 Lichiditatea netă a Fed")
+    st.caption("Banii pe care Fed i-a pus în sistem, minus cei parcați la Trezorerie și în reverse repo. "
+               "Comparat cu S&P 500 pe aceeași axă de timp, din 2015. Descriptiv, fără semnal.")
+    with st.spinner("Se citesc bilanțul Fed, TGA și reverse repo..."):
+        liq, spx, errors = get_liquidity_data()
+    liq_view = liq[liq.index >= LIQ_START] if len(liq) else liq
+    last = float(liq.iloc[-1]) if len(liq) else None
+    when = f"{liq.index[-1]:%d.%m.%Y}" if len(liq) else "N/A"
+
+    def _d(v):
+        return "N/A" if v is None else ("+" if v > 0 else "") + format_ro(v, 2, " tril. USD")
+
+    l1, l2, l3 = st.columns(3)
+    l1.metric("Lichiditatea netă", format_ro(last, 2, " tril. USD"), help=LIQ_HELP["level"])
+    l1.caption(f"bilanțul din {when}")
+    l2.metric("Δ 4 săptămâni", _d(liquidity_calc.change_weeks(liq, 4)), help=LIQ_HELP["d4"])
+    l3.metric("Δ 13 săptămâni", _d(liquidity_calc.change_weeks(liq, 13)), help=LIQ_HELP["d13"])
+
+    if liq_view.empty:
+        st.info("Lichiditatea netă nu a putut fi calculată acum (lipsește cel puțin o serie FRED): N/A.")
+    else:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+                            subplot_titles=("Lichiditatea netă a Fed (trilioane USD)", "S&P 500 (indice de preț)"))
+        fig.add_trace(go.Scatter(x=liq_view.index, y=liq_view.values, mode="lines", name="Lichiditate",
+                                 line=dict(color="#3987e5", width=1.8),
+                                 hovertemplate="Lichiditate %{x|%d.%m.%Y}: %{y:.2f} tril.<extra></extra>"), row=1, col=1)
+        if spx is not None and len(spx):
+            spx_view = spx[spx.index >= LIQ_START]
+            fig.add_trace(go.Scatter(x=spx_view.index, y=spx_view.values, mode="lines", name="S&P 500",
+                                     line=dict(color="#d95926", width=1.5),
+                                     hovertemplate="S&P 500 %{x|%d.%m.%Y}: %{y:,.0f}<extra></extra>"), row=2, col=1)
+        fig.update_layout(height=480, margin=dict(l=0, r=0, t=30, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', showlegend=False,
+                          hovermode="x unified")
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="liquidity_chart")
+
+    if len(liq) and spx is not None and len(spx):
+        rows = liquidity_calc.correlations(liq, spx)
+        st.markdown("**Cât de mult au mers împreună** (schimbări pe 13 săptămâni, ferestre care nu se suprapun)")
+        st.dataframe(pd.DataFrame({
+            "Perioada": [r["Perioada"] for r in rows],
+            "Corelație": [("N/A" if r["corr"] is None else format_ro(r["corr"], 2)) for r in rows],
+            "Ferestre (N)": [r["n"] for r in rows],
+        }), width='stretch', hide_index=True, column_config={
+            "Corelație": st.column_config.Column(help="Corelația Pearson dintre schimbarea lichidității și randamentul "
+                                                      "S&P 500 în aceeași fereastră de 13 săptămâni. 1 = au mers perfect "
+                                                      "împreună, 0 = nicio legătură liniară, −1 = invers."),
+            "Ferestre (N)": st.column_config.Column(help="Numărul de ferestre de 13 săptămâni din perioadă. Ferestrele nu "
+                                                         "se suprapun, ca fiecare să fie o observație separată."),
+        })
+        small = [r["Perioada"] for r in rows if r["n"] < liquidity_calc.CORR_MIN_OBS]
+        st.caption("Statistică descriptivă, în eșantion, fără interpretare de semnal."
+                   + (f" Eșantion mic (sub {liquidity_calc.CORR_MIN_OBS} ferestre): {', '.join(small)}." if small else ""))
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, graficul sau corelația lor apar N/A).")
+    with st.expander("📖 Cum citești lichiditatea", expanded=False):
+        st.markdown(LIQ_GUIDE)
+
+
+LIQ_GUIDE = """
+- **Ce e:** Fed cumpără titluri (QE) → bilanțul crește → băncile au mai multe rezerve. Banii care stau în contul
+  Trezoreriei la Fed (TGA) sau care se întorc la Fed prin reverse repo (RRP) nu circulă, deci se scad.
+- **De ce contează:** în 2020–2022 lichiditatea și acțiunile americane au urcat și au coborât mult împreună. Tabelul de
+  corelații arată dacă legătura a existat și înainte de 2020 și cât de puternică e pe tot eșantionul.
+- **Ce mișcă seria pe termen scurt:** încasările de taxe și emisiunile de titluri ale Trezoreriei (TGA), golirea RRP,
+  ritmul în care Fed își reduce bilanțul (QT).
+
+**Limite**
+- Identitate contabilă, nu un model: corelația nu dovedește că lichiditatea mișcă bursa.
+- Doar Fed-ul. BCE, Banca Japoniei și China nu intră, deși contează pentru lichiditatea globală.
+- Corelația e calculată pe aceleași date pe care le vezi (în eșantion) și pe puține ferestre (vezi N).
+"""
+
+
+# ==================================================================================================
+# LEGĂTURI ÎNTRE PIEȚE (analytics/crossasset.py). Propunerea aprobată de Daniel pe 08.12.2026 (D1–D7):
+# claude/propunere_grafice_macro_2026-12-08.md. Aici: §1 dobânda reală și 5y5y față de aur și Nasdaq.
+# §2 (dolarul), §3 (NFCI) și §4 (cupru/aur) vin în PR-uri separate, ca opțiuni noi în selectorul de mai jos.
+# ==================================================================================================
+XA_FRED_DAYS = 7600              # ~20,8 ani: din 2006 (constantă, ca cheia de cache să nu se schimbe zilnic)
+XA_YAHOO_START = "2006-06-01"
+XA_REAL_CODES = ("DFII10", "T5YIFR")
+XA_REAL_YAHOO = ("GC=F", "^IXIC")
+XA_HELP = {
+    "real": "Randamentul titlurilor de stat SUA pe 10 ani protejate la inflație (TIPS), FRED DFII10, zilnic: dobânda "
+            "peste inflație pe care o primește un investitor. Δ = schimbarea pe 13 săptămâni, în puncte procentuale.",
+    "be": "Inflația medie pe care o așteaptă piața pentru 5 ani, începând peste 5 ani (FRED T5YIFR), dedusă din "
+          "diferența dintre titlurile nominale și TIPS. Δ = schimbarea pe 13 săptămâni, în puncte procentuale.",
+    "gold": "Aur, contractul futures cel mai apropiat de scadență (Yahoo GC=F), USD/uncie, ultima închidere. "
+            "Δ = randamentul simplu pe 13 săptămâni, în % (prețul de azi ÷ prețul de acum 13 săptămâni − 1). Corelațiile "
+            "din tabel folosesc randamentul logaritmic, care se adună corect între ferestre.",
+    "nasdaq": "Nasdaq Composite (Yahoo ^IXIC), indice de preț, fără dividende. Δ = randamentul simplu pe 13 săptămâni, "
+              "în % (valoarea de azi ÷ valoarea de acum 13 săptămâni − 1). Corelațiile din tabel folosesc randamentul logaritmic.",
+}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_crossasset_yahoo(symbols, start=XA_YAHOO_START):
+    """Închiderile zilnice (auto_adjust=False) de la `start` (implicit 06.2006) pentru `symbols` (tuplu). Fără date → excepție (nu intră în cache).
+    Un simbol fără date apare ca o coloană goală; apelantul îl raportează."""
+    _yf_limiter.wait_if_needed()
+    syms = list(symbols)
+    closes = close_frame(yf.download(syms, start=start, progress=False, auto_adjust=False), syms)
+    if closes is None or closes.empty:
+        raise ValueError("Yahoo: nicio închidere pentru " + ", ".join(syms))
+    return closes
+
+
+def get_real_rate_data():
+    """Seriile pentru §1: dict cod → serie sau None (DFII10, T5YIFR, USREC, GC=F, ^IXIC) și lista de erori.
+    O serie care nu poate fi citită rămâne None (N/A în interfață), fără să oprească restul."""
+    out, errors = {}, []
+    for code, days in [(c, XA_FRED_DAYS) for c in XA_REAL_CODES] + [("USREC", CYCLE_FRED_DAYS)]:
+        try:
+            ser = _fred_rate_series(code, days).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_real_rate_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    try:
+        closes = get_crossasset_yahoo(XA_REAL_YAHOO)
+    except Exception as exc:  # Yahoo: rețea, limită, simboluri fără date
+        logger.warning("get_crossasset_yahoo %s: %s", XA_REAL_YAHOO, exc)
+        closes = None
+    for sym in XA_REAL_YAHOO:
+        ser = closes[sym].dropna() if closes is not None and sym in closes.columns else pd.Series(dtype="float64")
+        out[sym] = ser if len(ser) else None
+        if out[sym] is None:
+            errors.append(f"Yahoo {sym}")
+    return out, errors
+
+
+def _xa_delta(v, kind):
+    """Δ ca text: "pp" → puncte procentuale, "idx" → diferență fără unitate (indici în abateri standard), altfel %."""
+    if v is None:
+        return None
+    unit = {"pp": " pp", "idx": ""}.get(kind, "%")
+    return ("+" if v > 0 else "") + format_ro(v, 2, unit)
+
+
+def _xa_recession_bands(fig, usrec, start):
+    """Benzile gri ale recesiunilor NBER (de la `start` încoace) pe toate panelurile."""
+    if usrec is None:
+        return
+    for s0, s1 in cycle_calc.recession_spans(usrec):
+        if s1 >= start:
+            fig.add_vrect(x0=max(s0, start), x1=s1, fillcolor="rgba(139,148,158,0.30)", line_width=0, layer="below",
+                          row="all", col=1)
+
+
+# Alinierea din tabelele blocului: eticheta rândului la stânga, toate valorile (text și numere) centrate, ca să stea
+# una sub alta indiferent de tip (implicit, Streamlit pune textul la stânga și numerele la dreapta).
+XA_TABLE_LABEL_ALIGN = "left"
+XA_TABLE_VALUE_ALIGN = "center"
+
+
+def _xa_corr_table(rows_by_name, x_desc):
+    """Tabelul de corelații: o coloană de corelație și una de N pentru fiecare pereche."""
+    first = next(iter(rows_by_name.values()))
+    data = {"Perioada": [r["Perioada"] for r in first]}
+    config = {"Perioada": st.column_config.Column(alignment=XA_TABLE_LABEL_ALIGN)}
+    for name, rows in rows_by_name.items():
+        data[f"{name}: corelație"] = [("N/A" if r["corr"] is None else format_ro(r["corr"], 2)) for r in rows]
+        data[f"{name}: N"] = [r["n"] for r in rows]
+        config[f"{name}: corelație"] = st.column_config.Column(
+            alignment=XA_TABLE_VALUE_ALIGN,
+            help=f"Corelația Pearson dintre {x_desc} și randamentul logaritmic al activului în aceeași "
+                 "fereastră de 13 săptămâni. Negativ = au mers în sens opus. 1 / 0 / −1 = "
+                 "legătură perfectă în același sens / nicio legătură liniară / perfectă invers.")
+        config[f"{name}: N"] = st.column_config.Column(
+            alignment=XA_TABLE_VALUE_ALIGN,
+            help="Numărul de ferestre de 13 săptămâni din perioadă. Ferestrele nu se suprapun, ca fiecare să fie o "
+                 "observație separată. O fereastră aparține perioadei în care se termină.")
+    st.dataframe(pd.DataFrame(data), width='stretch', hide_index=True, column_config=config)
+    small = sorted({r["Perioada"] for rows in rows_by_name.values() for r in rows if r["n"] < xa_calc.CORR_MIN_OBS})
+    st.caption("Statistică descriptivă, în eșantion, fără interpretare de semnal."
+               + (f" Eșantion mic (sub {xa_calc.CORR_MIN_OBS} ferestre): {', '.join(small)}." if small else ""))
+
+
+def _render_xa_real_rate():
+    """§1: dobânda reală (DFII10) și inflația așteptată 5y5y (T5YIFR) față de aur (GC=F) și Nasdaq (^IXIC), din 2007."""
+    st.caption("Aurul nu plătește dobândă, iar Nasdaq e dominat de companii ale căror profituri sunt mult în viitor: "
+               "ambele sunt, în teorie, sensibile la dobânda reală. Graficul arată cât s-a confirmat asta în date.")
+    with st.spinner("Se citesc dobânda reală, 5y5y, aurul și Nasdaq..."):
+        d, errors = get_real_rate_data()
+    start = xa_calc.REAL_RATE_START
+
+    def _last(ser):
+        return (None, "N/A") if ser is None or ser.empty else (float(ser.iloc[-1]), f"{ser.index[-1]:%d.%m.%Y}")
+
+    cards = [("Dobânda reală 10 ani", "DFII10", "pp", " %", 2, "real"),
+             ("Inflația așteptată 5y5y", "T5YIFR", "pp", " %", 2, "be"),
+             ("Aur (USD/uncie)", "GC=F", "pct", "", 0, "gold"),
+             ("Nasdaq Composite", "^IXIC", "pct", "", 0, "nasdaq")]
+    for col, (label, key, kind, unit, dec, hk) in zip(st.columns(4), cards):
+        val, when = _last(d[key])
+        col.metric(label, format_ro(val, dec, unit), _xa_delta(xa_calc.change_weeks(d[key], kind), kind),
+                   delta_color="off", delta_arrow="off", help=XA_HELP[hk])
+        col.caption(f"{when} · Δ pe 13 săptămâni")
+
+    panels = [(2, "GC=F", "Aur", "#E3B341", "%{y:,.0f} USD"), (3, "^IXIC", "Nasdaq", "#3FB950", "%{y:,.0f}")]
+    if all(d[k] is None for k in ("DFII10", "T5YIFR", "GC=F", "^IXIC")):
+        st.info("Seriile nu au putut fi citite acum (FRED și Yahoo): N/A.")
+    else:
+        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
+                            subplot_titles=("Dobânda reală 10 ani și inflația așteptată 5y5y (%)",
+                                            "Aur, GC=F (USD/uncie, scară logaritmică)",
+                                            "Nasdaq Composite (indice de preț, scară logaritmică)"))
+        for key, name, colr in (("DFII10", "Dobânda reală 10 ani", "#3987e5"), ("T5YIFR", "Inflația așteptată 5y5y", "#d95926")):
+            if d[key] is not None:
+                w = xa_calc.weekly(d[key])
+                w = w[w.index >= start]
+                fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=1.8),
+                                         hovertemplate=name + " %{x|%d.%m.%Y}: %{y:.2f}%<extra></extra>"), row=1, col=1)
+        for row, key, name, colr, fmt in panels:
+            if d[key] is not None:
+                w = xa_calc.weekly(d[key])
+                w = w[w.index >= start]
+                ticks = xa_calc.log_ticks(w.min(), w.max()) if len(w) else []
+                fig.update_yaxes(type="log", tickvals=ticks or None, ticktext=[format_ro(t, 0) for t in ticks] or None,
+                                 row=row, col=1)
+                fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=1.5),
+                                         showlegend=False,
+                                         hovertemplate=name + " %{x|%d.%m.%Y}: " + fmt + "<extra></extra>"), row=row, col=1)
+        fig.add_hline(y=0, line=dict(color="#8B949E", dash="dot", width=1), row=1, col=1)
+        _xa_recession_bands(fig, d["USREC"], start)
+        fig.update_layout(height=660, margin=dict(l=0, r=0, t=50, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', hovermode="x unified",
+                          legend=dict(orientation="h", yanchor="bottom", y=1.04, x=0))
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="xa_real_chart")
+        st.caption("Sursa: FRED (DFII10, T5YIFR, USREC), Yahoo (GC=F, ^IXIC, auto_adjust=False). Valori săptămânale "
+                   "(ultima zi de vineri). Benzile gri: recesiunile NBER. Linia punctată: 0 %.")
+
+    if d["DFII10"] is not None and (d["GC=F"] is not None or d["^IXIC"] is not None):
+        st.markdown("**Cât de mult au mers împreună** (dobânda reală față de fiecare activ; schimbări pe 13 săptămâni, "
+                    "ferestre care nu se suprapun)")
+        rows = {name: xa_calc.correlations(d["DFII10"], d[key], "pp", "log", xa_calc.REAL_RATE_PERIODS)
+                for name, key in (("Aur", "GC=F"), ("Nasdaq", "^IXIC")) if d[key] is not None}
+        _xa_corr_table(rows, "schimbarea dobânzii reale (pp)")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, panelurile sau corelațiile lor apar N/A sau lipsesc).")
+    with st.expander("📖 Cum citești dobânda reală față de aur și Nasdaq", expanded=False):
+        st.markdown(XA_REAL_GUIDE)
+
+
+XA_REAL_GUIDE = """
+- **Dobânda reală (albastru):** cât câștigi peste inflație ținând un titlu de stat SUA pe 10 ani. Când urcă, banii
+  „fără risc” devin mai atractivi, iar activele care nu plătesc nimic acum (aurul) sau ale căror profituri sunt
+  departe în viitor (multe companii din Nasdaq) au, în teorie, de suferit.
+- **Inflația așteptată 5y5y (portocaliu):** ce inflație vede piața pe termen lung. Apare ca **context**, nu intră
+  în corelații: arată dacă o mișcare a dobânzii nominale vine din dobânda reală sau din așteptările de inflație.
+- **Tabelul de corelații:** semnul așteptat istoric e negativ pentru ambele active. Perioadele sunt separate la 2022
+  pentru că de atunci aurul a urcat odată cu dobânda reală (pus de analiști pe seama cumpărărilor băncilor centrale).
+  Cifrele arată dacă ruptura se vede în date; aplicația nu o presupune.
+
+**Limite**
+- GC=F e contractul futures cel mai apropiat de scadență, legat în serie de Yahoo: la fiecare schimbare de contract
+  apar mici salturi. Pe ferestre de 13 săptămâni efectul e mic, dar nu e zero.
+- ^IXIC e indice de preț, fără dividende.
+- În toamna lui 2008 TIPS au fost greu de tranzacționat, iar dobânda reală a sărit din motive tehnice, nu economice.
+- Corelația e calculată pe aceleași date pe care le vezi (în eșantion), nu dovedește cauzalitate și nu e un semnal.
+"""
+
+
+# --- §2: dolarul larg față de piețele emergente și leu (D4 = A: USD/RON din cursurile de referință BCE) ---
+XA_ECB_FX_START = "2006-01-01"   # startPeriod pentru cursurile BCE (constantă, pentru cheia de cache)
+XA_ECB_FX_TIMEOUT = 40           # secunde: ~5.400 de observații zilnice; 15 s (ca la seriile scurte) nu ajungeau
+XA_ECB_FX_KEYS = {"EURRON": "EXR/D.RON.EUR.SP00.A", "EURUSD": "EXR/D.USD.EUR.SP00.A"}
+XA_DOLLAR_YAHOO = ("EEM",)
+XA_DOLLAR_HELP = {
+    "dxy": "Indicele nominal larg al dolarului calculat de Fed (FRED DTWEXBGS): dolarul față de un coș de valute ale "
+           "partenerilor comerciali ai SUA, ponderat după comerț; ian. 2006 = 100. Crește = dolar mai puternic. "
+           "Δ = variația simplă pe 13 săptămâni, în %.",
+    "eem": "iShares MSCI Emerging Markets (Yahoo EEM), ETF în USD pe acțiunile din piețele emergente; preț fără "
+           "dividende (auto_adjust=False). Δ = randamentul simplu pe 13 săptămâni, în %.",
+    "usdron": "Lei pentru 1 dolar = (lei pentru 1 euro) ÷ (dolari pentru 1 euro), din cursurile de referință BCE "
+              "(EXR, ora 14:15 CET, zile lucrătoare BCE). Nu e cursul BNR, dar diferența e de regulă mică. "
+              "Δ = variația simplă pe 13 săptămâni, în %.",
+    "usdron12": "Variația simplă a cursului USD/RON (BCE) pe 12 luni calendaristice. La preț în dolari neschimbat, "
+                "o poziție din SUA valorează în lei cu exact acest procent mai mult (dacă e pozitiv) sau mai puțin.",
+}
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _ecb_fx_daily(key, start_period):
+    """Un curs de referință BCE zilnic de la `start_period`: doar datele (detail=dataonly), fără atributele care
+    umflă răspunsul. Eroare HTTP, timeout sau serie goală → excepție (nu intră în cache)."""
+    resp = requests.get(ECB_DATA_URL.format(key=key), timeout=XA_ECB_FX_TIMEOUT,
+                        params={"startPeriod": start_period, "detail": "dataonly", "format": "csvdata"})
+    resp.raise_for_status()
+    ser = parse_ecb_series(resp.text)
+    if ser.empty:
+        raise ValueError(f"BCE {key}: fără observații")
+    return ser
+
+
+def get_dollar_data():
+    """Seriile pentru §2: dict cheie → serie sau None (DTWEXBGS, USREC, EEM, USDRON) și lista de erori."""
+    out, errors = {}, []
+    for code, days in (("DTWEXBGS", XA_FRED_DAYS), ("USREC", CYCLE_FRED_DAYS)):
+        try:
+            ser = _fred_rate_series(code, days).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_dollar_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    try:
+        closes = get_crossasset_yahoo(XA_DOLLAR_YAHOO)
+    except Exception as exc:  # Yahoo: rețea, limită, simbol fără date
+        logger.warning("get_crossasset_yahoo %s: %s", XA_DOLLAR_YAHOO, exc)
+        closes = None
+    eem = closes["EEM"].dropna() if closes is not None and "EEM" in closes.columns else pd.Series(dtype="float64")
+    out["EEM"] = eem if len(eem) else None
+    if out["EEM"] is None:
+        errors.append("Yahoo EEM")
+    fx = {}
+    for name, key in XA_ECB_FX_KEYS.items():
+        try:
+            fx[name] = _ecb_fx_daily(key, XA_ECB_FX_START)
+        except Exception as exc:  # BCE: rețea, timeout, cheie greșită, serie goală
+            logger.warning("get_dollar_data BCE %s: %r", key, exc)
+            fx[name], errors = None, errors + [f"BCE {key} ({type(exc).__name__}: {str(exc)[:80]})"]
+    usdron = (xa_calc.cross_rate(fx["EURRON"], fx["EURUSD"])
+              if fx["EURRON"] is not None and fx["EURUSD"] is not None else pd.Series(dtype="float64"))
+    out["USDRON"] = usdron if len(usdron) else None
+    return out, errors
+
+
+def _render_xa_dollar():
+    """§2: dolarul larg (DTWEXBGS) față de piețele emergente (EEM) și leu (USD/RON, BCE), din 2006."""
+    st.caption("Un dolar puternic scumpește datoriile în dolari ale țărilor emergente și scoate capital de acolo; "
+               "pentru tine, în lei, el ridică valoarea pozițiilor din SUA. Graficul arată cât s-a confirmat asta în date.")
+    with st.spinner("Se citesc dolarul larg, EEM și cursurile BCE..."):
+        d, errors = get_dollar_data()
+    start = xa_calc.DOLLAR_START
+
+    def _last(ser):
+        return (None, "N/A") if ser is None or ser.empty else (float(ser.iloc[-1]), f"{ser.index[-1]:%d.%m.%Y}")
+
+    cards = [("Dolarul larg (Fed)", "DTWEXBGS", 2, "dxy"), ("EEM (USD)", "EEM", 2, "eem"),
+             ("USD/RON (BCE)", "USDRON", 4, "usdron")]
+    cols = st.columns(4)
+    for col, (label, key, dec, hk) in zip(cols, cards):
+        val, when = _last(d[key])
+        col.metric(label, format_ro(val, dec), _xa_delta(xa_calc.change_weeks(d[key], "pct"), "pct"),
+                   delta_color="off", delta_arrow="off", help=XA_DOLLAR_HELP[hk])
+        col.caption(f"{when} · Δ pe 13 săptămâni")
+    ch12 = xa_calc.change_offset(d["USDRON"], "pct", pd.DateOffset(months=12)) if d["USDRON"] is not None else None
+    cols[3].metric("USD/RON pe 12 luni", _xa_delta(ch12, "pct") or "N/A", help=XA_DOLLAR_HELP["usdron12"])
+    cols[3].caption("variație simplă, BCE")
+
+    if all(d[k] is None for k in ("DTWEXBGS", "EEM", "USDRON")):
+        st.info("Seriile nu au putut fi citite acum (FRED, Yahoo și BCE): N/A.")
+    else:
+        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
+                            subplot_titles=("Dolarul larg, indicele Fed (ian. 2006 = 100)",
+                                            "EEM, piețe emergente (USD, scară logaritmică)",
+                                            "USD/RON, lei pentru 1 dolar (BCE)"))
+        panels = [(1, "DTWEXBGS", "Dolarul larg", "#3987e5", "%{y:.2f}", False),
+                  (2, "EEM", "EEM", "#3FB950", "%{y:.2f} USD", True),
+                  (3, "USDRON", "USD/RON", "#d95926", "%{y:.4f} lei", False)]
+        for row, key, name, colr, fmt, log in panels:
+            if d[key] is None:
+                continue
+            w = xa_calc.weekly(d[key])
+            w = w[w.index >= start]
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=1.6),
+                                     hovertemplate=name + " %{x|%d.%m.%Y}: " + fmt + "<extra></extra>"), row=row, col=1)
+            if log:
+                ticks = xa_calc.log_ticks(w.min(), w.max()) if len(w) else []
+                fig.update_yaxes(type="log", tickvals=ticks or None, ticktext=[format_ro(t, 0) for t in ticks] or None,
+                                 row=row, col=1)
+        _xa_recession_bands(fig, d["USREC"], start)
+        fig.update_layout(height=660, margin=dict(l=0, r=0, t=30, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', showlegend=False,
+                          hovermode="x unified")
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="xa_dollar_chart")
+        st.caption("Sursa: FRED (DTWEXBGS, USREC), Yahoo (EEM, auto_adjust=False), BCE (EXR: EUR/RON și EUR/USD, "
+                   "cursuri de referință). Valori săptămânale (ultima zi de vineri). Benzile gri: recesiunile NBER.")
+
+    ch3 = xa_calc.change_offset(d["USDRON"], "pct", pd.DateOffset(months=3)) if d["USDRON"] is not None else None
+    if ch3 is not None or ch12 is not None:
+        st.markdown(f"**Pentru pozițiile tale din SUA:** USD/RON s-a schimbat cu {_xa_delta(ch3, 'pct') or 'N/A'} în 3 luni "
+                    f"și cu {_xa_delta(ch12, 'pct') or 'N/A'} în 12 luni. La preț în dolari neschimbat, valoarea lor în lei "
+                    "s-a schimbat cu același procent. Impactul pe portofoliul real e în tabul Portofoliu.")
+
+    if d["DTWEXBGS"] is not None and (d["EEM"] is not None or d["USDRON"] is not None):
+        st.markdown("**Cât de mult au mers împreună** (dolarul larg față de fiecare activ; schimbări pe 13 săptămâni, "
+                    "ferestre care nu se suprapun)")
+        rows = {name: xa_calc.correlations(d["DTWEXBGS"], d[key], "log", "log", xa_calc.DOLLAR_PERIODS)
+                for name, key in (("EEM", "EEM"), ("USD/RON", "USDRON")) if d[key] is not None}
+        _xa_corr_table(rows, "randamentul logaritmic al dolarului larg")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, panelurile sau corelațiile lor apar N/A sau lipsesc).")
+    with st.expander("📖 Cum citești dolarul față de piețele emergente și leu", expanded=False):
+        st.markdown(XA_DOLLAR_GUIDE)
+
+
+XA_DOLLAR_GUIDE = """
+- **Dolarul larg (panelul 1):** media ponderată a dolarului față de valutele partenerilor comerciali ai SUA. E o
+  măsură mai bună decât DXY, care are aproape 58% euro și lasă pe dinafară China și Mexicul.
+- **EEM (panelul 2):** acțiunile din piețele emergente, în dolari. Semnul așteptat istoric față de dolar e
+  **negativ**: dolarul puternic scumpește datoriile în dolari ale acestor țări, ieftinește mărfurile pe care le
+  exportă și scoate capital din ele.
+- **USD/RON (panelul 3):** leul e ținut de BNR aproape de euro, deci USD/RON urmează în mare EUR/USD, în oglindă.
+  Corelația cu dolarul larg va ieși **mare și pozitivă, în bună parte mecanic**: euro e una dintre cele mai mari
+  ponderi din indicele Fed. Cifra nu e o descoperire; arată cât de mult din mișcarea leului față de dolar vine din
+  dolar, nu din leu.
+- **Rândul „Pentru pozițiile tale din SUA”:** valoarea în lei = valoarea în dolari × USD/RON. La preț neschimbat,
+  variația în lei e exact variația cursului.
+
+**Limite**
+- EEM e un ETF de preț: dividendele (~2–3% pe an) lipsesc. Pe ferestre de 13 săptămâni efectul e mic.
+- În EEM, China are o pondere mare și o dinamică proprie (reglementări, tensiuni comerciale).
+- Cursul BCE e de referință, la 14:15 CET, nu cursul BNR și nici cel la care schimbă brokerul.
+- Corelația e calculată pe aceleași date pe care le vezi (în eșantion), nu dovedește cauzalitate și nu e un semnal.
+"""
+
+
+# --- §3: NFCI pe istoric (D6: NFCI + ANFCI sus, sub-indicii risc / credit / levier jos) ---
+XA_NFCI_DAYS = 20600             # ~56 de ani: din 1970 (constantă, pentru cheia de cache)
+XA_NFCI_CODES = ("NFCI", "ANFCI", "NFCIRISK", "NFCICREDIT", "NFCILEVERAGE")
+XA_NFCI_NAMES = {"NFCI": "NFCI", "ANFCI": "NFCI ajustat (ANFCI)", "NFCIRISK": "Sub-indicele de risc",
+                 "NFCICREDIT": "Sub-indicele de credit", "NFCILEVERAGE": "Sub-indicele de levier"}
+XA_NFCI_HELP = {
+    "nfci": "Indicele național al condițiilor financiare (Chicago Fed, FRED NFCI), săptămânal: o medie ponderată a "
+            "~105 indicatori de piețe monetare, de datorie, de acțiuni și ai sistemului bancar. 0 = media istorică "
+            "din 1971; peste 0 = condiții mai strânse decât media, sub 0 = mai relaxate. Δ = schimbarea pe 13 "
+            "săptămâni (unități de abatere standard).",
+    "anfci": "NFCI ajustat (FRED ANFCI): Chicago Fed scoate din NFCI partea explicată de activitatea economică și de "
+             "inflație. Peste 0 = condiții mai strânse decât ar justifica economia de acum. Δ = schimbarea pe 13 săptămâni.",
+    "pct": "Procentul din toate săptămânile din 1971 încoace în care NFCI a fost mai mic sau egal cu valoarea de acum. "
+           "Mic = condiții mai relaxate decât în majoritatea istoriei; mare = mai strânse.",
+    "above0": "Câte dintre săptămânile din ultimul an (52 de săptămâni, ultima inclusă) au avut NFCI peste 0, "
+              "adică condiții mai strânse decât media istorică.",
+}
+
+
+def get_nfci_data():
+    """Seriile pentru §3: dict cod → serie sau None (NFCI, ANFCI, sub-indicii, USREC din 1970) și lista de erori."""
+    out, errors = {}, []
+    for code in XA_NFCI_CODES + ("USREC",):
+        try:
+            ser = _fred_rate_series(code, XA_NFCI_DAYS).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_nfci_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    return out, errors
+
+
+def _render_xa_nfci():
+    """§3: NFCI și ANFCI pe istoric, cu sub-indicii de risc, credit și levier, din 1971."""
+    st.caption("Cât de ușor se finanțează economia SUA: dobânzi, spread-uri, volatilitate, credit bancar și levier, "
+               "adunate de Chicago Fed într-un singur număr. Unde suntem acum față de toată istoria, inclusiv crizele.")
+    with st.spinner("Se citesc NFCI și sub-indicii de la FRED..."):
+        d, errors = get_nfci_data()
+    start = xa_calc.NFCI_START
+    pos = xa_calc.history_position(d["NFCI"]) if d["NFCI"] is not None else xa_calc.history_position(None)
+
+    def _when(ser):
+        return "N/A" if ser is None or ser.empty else f"{ser.index[-1]:%d.%m.%Y}"
+
+    k1, k2, k3, k4 = st.columns(4)
+    for col, code, hk in ((k1, "NFCI", "nfci"), (k2, "ANFCI", "anfci")):
+        ser = d[code]
+        val = None if ser is None or ser.empty else float(ser.iloc[-1])
+        col.metric(XA_NFCI_NAMES[code], format_ro(val, 2), _xa_delta(xa_calc.change_weeks(ser, "pp"), "idx") if ser is not None else None,
+                   delta_color="off", delta_arrow="off", help=XA_NFCI_HELP[hk])
+        col.caption(f"săptămâna din {_when(ser)} · Δ pe 13 săptămâni")
+    k3.metric("NFCI: percentila pe istoric", "N/A" if pos["percentile"] is None else format_ro(pos["percentile"], 0, "%"),
+              help=XA_NFCI_HELP["pct"])
+    k3.caption(f"din {format_ro(pos['n'], 0)} săptămâni")
+    k4.metric("Săptămâni peste 0 în ultimul an", "N/A" if pos["above0"] is None else f"{pos['above0']} din {pos['n_window']}",
+              help=XA_NFCI_HELP["above0"])
+    k4.caption("peste 0 = mai strânse decât media")
+
+    if all(d[c] is None for c in XA_NFCI_CODES):
+        st.info("Seriile NFCI nu au putut fi citite acum de la FRED: N/A.")
+    else:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.55, 0.45],
+                            subplot_titles=("NFCI și NFCI ajustat (0 = media istorică; peste 0 = mai strânse)",
+                                            "Sub-indicii: risc, credit, levier"))
+        lines = [(1, "NFCI", "#3987e5", 1.8), (1, "ANFCI", "#d95926", 1.4),
+                 (2, "NFCIRISK", "#F85149", 1.3), (2, "NFCICREDIT", "#E3B341", 1.3), (2, "NFCILEVERAGE", "#3FB950", 1.3)]
+        for row, code, colr, wd in lines:
+            if d[code] is None:
+                continue
+            w = xa_calc.weekly(d[code])
+            w = w[w.index >= start]
+            name = XA_NFCI_NAMES[code]
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=wd),
+                                     hovertemplate=name + " %{x|%d.%m.%Y}: %{y:.2f}<extra></extra>"), row=row, col=1)
+        for row in (1, 2):
+            fig.add_hline(y=0, line=dict(color="#8B949E", dash="dot", width=1), row=row, col=1)
+        _xa_recession_bands(fig, d["USREC"], start)
+        fig.update_layout(height=620, margin=dict(l=0, r=0, t=50, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', hovermode="x unified",
+                          legend=dict(orientation="h", yanchor="bottom", y=1.04, x=0))
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="xa_nfci_chart")
+        st.caption("Sursa: FRED (NFCI, ANFCI, NFCIRISK, NFCICREDIT, NFCILEVERAGE, USREC), Chicago Fed. Valori săptămânale "
+                   "(săptămâna se încheie vineri). Benzile gri: recesiunile NBER. Linia punctată: 0 = media istorică.")
+
+    rows = []
+    for code in XA_NFCI_CODES:
+        p = xa_calc.history_position(d[code])
+        ch = xa_calc.change_weeks(d[code], "pp") if d[code] is not None else None
+        rows.append({"Serie": XA_NFCI_NAMES[code], "Ultima": format_ro(p["last"], 2),
+                     "Săptămâna": "N/A" if p["date"] is None else f"{p['date']:%d.%m.%Y}",
+                     "Δ 13 săpt.": _xa_delta(ch, "idx") or "N/A",
+                     "Percentila pe istoric": "N/A" if p["percentile"] is None else format_ro(p["percentile"], 0, "%"),
+                     "Maxim istoric": "N/A" if p["max"] is None else f"{format_ro(p['max'], 2)} ({p['max_date']:%m.%Y})",
+                     "N": p["n"]})
+    st.dataframe(pd.DataFrame(rows), width='stretch', hide_index=True, column_config={
+        "Serie": st.column_config.Column(alignment=XA_TABLE_LABEL_ALIGN),
+        "Ultima": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN),
+        "Săptămâna": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN),
+        "Δ 13 săpt.": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN),
+        "Percentila pe istoric": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN,
+                                                         help="Procentul din săptămânile seriei în care valoarea a fost "
+                                                              "mai mică sau egală cu cea de acum."),
+        "Maxim istoric": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN,
+                                                 help="Cea mai mare valoare a seriei (condițiile cele mai strânse) și luna ei."),
+        "N": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN, help="Numărul de săptămâni din serie."),
+    })
+    st.caption("Statistică descriptivă pe istoricul publicat azi, fără interpretare de semnal.")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, liniile sau rândurile lor apar N/A sau lipsesc).")
+    with st.expander("📖 Cum citești NFCI", expanded=False):
+        st.markdown(XA_NFCI_GUIDE)
+
+
+XA_NFCI_GUIDE = """
+- **NFCI (albastru):** 0 = condiții financiare medii din 1971 încoace. Peste 0 = finanțarea e mai grea decât de obicei
+  (spread-uri mari, volatilitate, bănci care strâng creditul). Unitatea e abaterea standard: +1 înseamnă cu o abatere
+  standard mai strânse decât media. Valorile cele mai mari au venit în crize; tabelul arată maximul și luna lui.
+- **NFCI ajustat (portocaliu):** același indice, după ce Chicago Fed scoate partea explicată de ciclul economic și de
+  inflație. Peste 0 = condiții mai strânse decât ar justifica economia de acum; e mai util pentru a vedea dacă piața
+  financiară „frânează” economia.
+- **Sub-indicii (panelul 2):** arată de unde vine strângerea.
+  - **Risc:** volatilitatea și costul finanțării pe piețele monetare și de datorie.
+  - **Credit:** condițiile de credit pentru companii și populație.
+  - **Levier:** datoria și capitalul propriu în sistem. Se mișcă lent și poate sta ani întregi sub sau peste 0; o
+    valoare negativă lungă nu înseamnă automat că riscul e mic.
+
+**Limite**
+- NFCI se **re-estimează în fiecare săptămână pe tot istoricul**: valorile vechi de pe grafic nu sunt cele care se
+  vedeau atunci. Graficul arată istoria de azi, deci nu se poate folosi direct pentru un test istoric al unui semnal.
+- 0 e media istorică, nu un prag de criză.
+- E un indice doar pentru SUA.
+"""
+
+
+# --- §4: raportul cupru/aur față de randamentul titlurilor SUA pe 10 ani ---
+XA_COPPER_YAHOO = ("HG=F", "GC=F")
+XA_COPPER_YAHOO_START = "2000-06-01"
+XA_COPPER_FRED_DAYS = 9900       # ~27 de ani: din 1999 (constantă, pentru cheia de cache)
+XA_COPPER_HELP = {
+    "copper": "Cupru, contractul futures cel mai apropiat de scadență (Yahoo HG=F), USD/livră, ultima închidere. "
+              "Δ = randamentul simplu pe 13 săptămâni, în %.",
+    "gold": "Aur, contractul futures cel mai apropiat de scadență (Yahoo GC=F), USD/uncie. Δ = randamentul simplu pe "
+            "13 săptămâni, în %.",
+    "ratio": "Prețul cuprului (USD/livră) ÷ prețul aurului (USD/uncie) × 1.000, în zilele în care există ambele cotații. "
+             "Crește când metalul industrial (cerere economică) bate metalul-refugiu. Unitatea nu are sens economic; "
+             "contează direcția. Δ = variația simplă pe 13 săptămâni, în %.",
+    "dgs10": "Randamentul titlurilor de stat SUA pe 10 ani (FRED DGS10), zilnic. Δ = schimbarea pe 13 săptămâni, în "
+             "puncte procentuale.",
+}
+
+
+def get_copper_gold_data():
+    """Seriile pentru §4: dict cheie → serie sau None (HG=F, GC=F, RATIO, DGS10, USREC) și lista de erori."""
+    out, errors = {}, []
+    for code, days in (("DGS10", XA_COPPER_FRED_DAYS), ("USREC", XA_NFCI_DAYS)):
+        try:
+            ser = _fred_rate_series(code, days).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_copper_gold_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    try:
+        closes = get_crossasset_yahoo(XA_COPPER_YAHOO, start=XA_COPPER_YAHOO_START)
+    except Exception as exc:  # Yahoo: rețea, limită, simboluri fără date
+        logger.warning("get_crossasset_yahoo %s: %s", XA_COPPER_YAHOO, exc)
+        closes = None
+    for sym in XA_COPPER_YAHOO:
+        ser = closes[sym].dropna() if closes is not None and sym in closes.columns else pd.Series(dtype="float64")
+        out[sym] = ser if len(ser) else None
+        if out[sym] is None:
+            errors.append(f"Yahoo {sym}")
+    r = (xa_calc.ratio(out["HG=F"], out["GC=F"], xa_calc.COPPER_GOLD_SCALE)
+         if out["HG=F"] is not None and out["GC=F"] is not None else pd.Series(dtype="float64"))
+    out["RATIO"] = r if len(r) else None
+    return out, errors
+
+
+def _render_xa_copper_gold():
+    """§4: raportul cupru/aur (HG=F ÷ GC=F × 1.000) față de randamentul pe 10 ani (DGS10), din 2000."""
+    st.caption("Cuprul urmează cererea industrială, aurul urmează frica și băncile centrale. Raportul lor e o regulă "
+               "empirică a pieței pentru direcția randamentelor pe termen lung. Graficul arată cât s-a confirmat asta în date.")
+    with st.spinner("Se citesc cuprul, aurul și randamentul pe 10 ani..."):
+        d, errors = get_copper_gold_data()
+    start = xa_calc.COPPER_GOLD_START
+
+    def _last(ser):
+        return (None, "N/A") if ser is None or ser.empty else (float(ser.iloc[-1]), f"{ser.index[-1]:%d.%m.%Y}")
+
+    cards = [("Cupru (USD/livră)", "HG=F", "pct", "", 2, "copper"), ("Aur (USD/uncie)", "GC=F", "pct", "", 0, "gold"),
+             ("Cupru/aur × 1.000", "RATIO", "pct", "", 3, "ratio"), ("Randament 10 ani SUA", "DGS10", "pp", " %", 2, "dgs10")]
+    for col, (label, key, kind, unit, dec, hk) in zip(st.columns(4), cards):
+        val, when = _last(d[key])
+        col.metric(label, format_ro(val, dec, unit), _xa_delta(xa_calc.change_weeks(d[key], kind), kind) if d[key] is not None else None,
+                   delta_color="off", delta_arrow="off", help=XA_COPPER_HELP[hk])
+        col.caption(f"{when} · Δ pe 13 săptămâni")
+
+    if d["RATIO"] is None and d["DGS10"] is None:
+        st.info("Seriile nu au putut fi citite acum (Yahoo și FRED): N/A.")
+    else:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+                            subplot_titles=("Raportul cupru/aur (× 1.000)", "Randamentul titlurilor SUA pe 10 ani (%)"))
+        for row, key, name, colr, fmt in ((1, "RATIO", "Cupru/aur", "#E3B341", "%{y:.3f}"),
+                                          (2, "DGS10", "Randament 10 ani", "#3987e5", "%{y:.2f}%")):
+            if d[key] is None:
+                continue
+            w = xa_calc.weekly(d[key])
+            w = w[w.index >= start]
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=1.7),
+                                     hovertemplate=name + " %{x|%d.%m.%Y}: " + fmt + "<extra></extra>"), row=row, col=1)
+        _xa_recession_bands(fig, d["USREC"], start)
+        fig.update_layout(height=520, margin=dict(l=0, r=0, t=30, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', showlegend=False,
+                          hovermode="x unified")
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="xa_copper_chart")
+        st.caption("Sursa: Yahoo (HG=F, GC=F, auto_adjust=False), FRED (DGS10, USREC). Valori săptămânale (ultima zi de "
+                   "vineri). Benzile gri: recesiunile NBER.")
+
+    if d["DGS10"] is not None and d["RATIO"] is not None:
+        st.markdown("**Cât de mult au mers împreună** (randamentul pe 10 ani față de raportul cupru/aur; schimbări pe "
+                    "13 săptămâni, ferestre care nu se suprapun)")
+        rows = {"Cupru/aur": xa_calc.correlations(d["DGS10"], d["RATIO"], "pp", "log", xa_calc.COPPER_GOLD_PERIODS)}
+        _xa_corr_table(rows, "schimbarea randamentului pe 10 ani (pp)")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, panelurile sau corelațiile lor apar N/A sau lipsesc).")
+    with st.expander("📖 Cum citești raportul cupru/aur", expanded=False):
+        st.markdown(XA_COPPER_GUIDE)
+
+
+XA_COPPER_GUIDE = """
+- **Raportul cupru/aur (panelul 1):** cuprul se folosește în construcții, rețele electrice și industrie, deci urcă
+  odată cu cererea economică; aurul urcă în perioade de frică și când băncile centrale cumpără. Raportul crește când
+  piața se uită spre creștere și scade când se uită spre refugiu.
+- **Randamentul pe 10 ani (panelul 2):** urcă și el, de obicei, când piața așteaptă creștere și inflație.
+- **Tabelul de corelații:** semnul așteptat istoric e **pozitiv** (raportul și randamentul urcă și coboară împreună).
+  Perioadele sunt separate la 2022 pentru că de atunci aurul a urcat mult, pus de analiști pe seama cumpărărilor
+  băncilor centrale, în timp ce randamentele au crescut; cifrele arată dacă legătura a slăbit, aplicația nu o presupune.
+
+**Limite**
+- Ambele prețuri sunt futures cu scadența cea mai apropiată, legate în serie de Yahoo: salturile de la schimbarea
+  contractului se adună în raport.
+- Cuprul depinde puternic de China (aproximativ jumătate din cererea mondială) și de șocuri de ofertă (mine, tarife).
+- E o regulă empirică a pieței, nu un model; corelația e în eșantion, nu dovedește cauzalitate și nu e un semnal.
+"""
+
+
+XA_CHARTS = {"Dobânda reală → aur și Nasdaq": _render_xa_real_rate,
+             "Dolarul → piețe emergente și leu": _render_xa_dollar,
+             "Condițiile financiare (NFCI)": _render_xa_nfci,
+             "Cupru/aur → randamentul pe 10 ani": _render_xa_copper_gold}
+
+
+def render_crossasset_section():
+    """„🔗 Legături între piețe”: un selector și un singur grafic desenat (doar cel ales își citește datele)."""
+    st.subheader("🔗 Legături între piețe")
+    st.caption("Cum s-au mișcat împreună forțele din tabelul „Direcția” și piețele pe care le afectează. "
+               "Grafice descriptive, fără semnal, scor sau verdict.")
+    choice = st.radio("Graficul", list(XA_CHARTS), horizontal=True, key="xa_choice", label_visibility="collapsed")
+    XA_CHARTS[choice]()
 
 
 def interpret_macro_data_ai(df_macro):
@@ -9478,7 +10321,13 @@ def main():
 
         # --- CICLUL ECONOMIC SUA (08.12.2026) ---
         st.markdown("---")
+        render_direction_section()
+        st.markdown("---")
         render_cycle_section()
+        st.markdown("---")
+        render_liquidity_section()
+        st.markdown("---")
+        render_crossasset_section()
 
         # =================================================================
         # MODUL NOU: TABEL MACROECONOMIE & SĂNĂTATEA ECONOMIEI REALE
