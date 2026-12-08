@@ -124,3 +124,16 @@ def test_change_offset_luni():
     base3 = s.loc["2026-09-08"]
     assert xa.change_offset(s, "pct", pd.DateOffset(months=3)) == pytest.approx(100 * (4.4 / base3 - 1))
     assert xa.change_offset(s, "pct", pd.DateOffset(months=24)) is None   # înainte de începutul seriei
+
+
+def test_history_position():
+    idx = pd.date_range("2025-11-07", periods=60, freq="7D")                    # 60 de vineri
+    vals = [-0.5] * 40 + [0.2] * 10 + [-0.1] * 9 + [0.1]                        # maxim 0,2 (primul la indicele 40)
+    pos = xa.history_position(pd.Series(vals, index=idx))
+    assert pos["last"] == pytest.approx(0.1) and pos["date"] == idx[-1] and pos["n"] == 60
+    assert pos["percentile"] == pytest.approx(100 * 50 / 60)                    # ≤ 0,1: 40 × (−0,5) + 9 × (−0,1) + ultima
+    assert pos["max"] == pytest.approx(0.2) and pos["max_date"] == idx[40]
+    # ultimele 52 de săptămâni: indicii 8…59 (data > ultima − 52 săpt.) → 52 de observații, peste 0: 10 + 1
+    assert pos["n_window"] == 52 and pos["above0"] == 11
+    empty = xa.history_position(None)
+    assert empty["n"] == 0 and empty["percentile"] is None and empty["above0"] is None

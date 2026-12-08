@@ -325,6 +325,7 @@ def fake_fred(code, source, start, end):
             "PAYEMS": 159000.0, "ADPMNUSNERSA": 132971000.0, "JTSJOL": 7400.0, "RSAFS": 720000.0,
             "INDPRO": 103.0, "HOUST": 1350.0, "UMCSENT": 62.0, "IRLTLT01DEM156N": 3.1, "AAA": 5.4, "GS10": 4.5, "CFNAIMA3": 0.25,
             "SAHMREALTIME": 0.20, "USREC": 0.0, "ICSA": 225000.0, "NFCI": -0.45,
+            "ANFCI": -0.30, "NFCIRISK": -0.35, "NFCICREDIT": -0.20, "NFCILEVERAGE": -0.10,
             "WALCL": 6737773.0, "WTREGEN": 962700.0}[code]
     step = 0.0025 if code not in ("UNRATE", "FEDFUNDS", "IRLTLT01DEM156N", "AAA", "GS10", "CFNAIMA3", "SAHMREALTIME", "USREC", "NFCI") else 0.0
     return pd.DataFrame({code: [base * (1 + step) ** i for i in range(len(idx))]}, index=idx)
@@ -1199,6 +1200,17 @@ def main():
             print("Legături dolar, corelații:", xd_t.values.tolist())
             assert any("Pentru pozițiile tale din SUA" in str(e.value) for e in at.markdown), "lipsește rândul USD/RON 3/12 luni"
             assert not any("BCE EXR" in str(e.value) for e in at.warning), "cursurile BCE lipsă în smoke"
+            # §3 NFCI: 4 carduri cu valori, tabelul cu 5 serii și percentila, fără erori FRED pe sub-indici
+            at.radio(key="xa_choice").set_value("Condițiile financiare (NFCI)").run()
+            check(at, "4. Piață Globală legături NFCI")
+            xn_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "NFCI", "NFCI ajustat (ANFCI)", "NFCI: percentila pe istoric", "Săptămâni peste 0 în ultimul an")}
+            print("Legături NFCI, carduri:", xn_m)
+            assert len(xn_m) == 4 and all(v != "N/A" for v in xn_m.values()), xn_m
+            xn_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Serie", "Percentila pe istoric"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xn_t is not None and len(xn_t) == 5 and "N/A" not in list(xn_t["Ultima"]), xn_t
+            assert not any("FRED NFCI" in str(e.value) or "FRED ANFCI" in str(e.value) for e in at.warning), "NFCI lipsă în smoke"
             at.radio(key="xa_choice").set_value("Dobânda reală → aur și Nasdaq").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"

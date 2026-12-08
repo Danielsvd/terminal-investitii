@@ -31,6 +31,10 @@ DOLLAR_START = pd.Timestamp("2006-01-01")
 DOLLAR_PERIODS = (("2006–2019", "2006-01-01", "2019-12-31"), ("2020–azi", "2020-01-01", None),
                   ("Tot eșantionul", "2006-01-01", None))
 
+# §3: NFCI pe istoric (Chicago Fed, săptămânal, din 1971). Fără pereche, deci fără corelații: doar poziția pe istoric.
+NFCI_START = pd.Timestamp("1971-01-01")
+NFCI_WINDOW_WEEKS = 52
+
 
 def weekly(series):
     """Ultima valoare din fiecare săptămână încheiată vineri (W-FRI). Săptămânile fără observații lipsesc:
@@ -165,3 +169,20 @@ def log_ticks(vmin, vmax, steps=LOG_TICK_STEPS):
     if len(ticks) < 3:
         ticks = _pick(sorted(set(steps) | {3}))
     return ticks
+
+
+def history_position(series, window_weeks=NFCI_WINDOW_WEEKS):
+    """Poziția ultimei valori pe tot istoricul seriei: dict cu
+    last, date, n (observații), percentile (% din observații ≤ ultima, inclusiv ea), max, max_date,
+    above0 (observații > 0 în ultimele `window_weeks` săptămâni, ultima inclusă) și n_window (observațiile din fereastră).
+    Seria goală → toate valorile None și n = 0."""
+    s = to_daily(series)
+    out = {"last": None, "date": None, "n": len(s), "percentile": None, "max": None, "max_date": None,
+           "above0": None, "n_window": 0}
+    if s.empty:
+        return out
+    last = float(s.iloc[-1])
+    win = s[s.index > s.index[-1] - pd.DateOffset(weeks=window_weeks)]
+    out.update(last=last, date=s.index[-1], percentile=100.0 * float((s <= last).sum()) / len(s),
+               max=float(s.max()), max_date=s.idxmax(), above0=int((win > 0).sum()), n_window=len(win))
+    return out
