@@ -4171,9 +4171,11 @@ def get_real_rate_data():
 
 
 def _xa_delta(v, kind):
+    """Δ ca text: "pp" → puncte procentuale, "idx" → diferență fără unitate (indici în abateri standard), altfel %."""
     if v is None:
         return None
-    return ("+" if v > 0 else "") + format_ro(v, 2, " pp" if kind == "pp" else "%")
+    unit = {"pp": " pp", "idx": ""}.get(kind, "%")
+    return ("+" if v > 0 else "") + format_ro(v, 2, unit)
 
 
 def _xa_recession_bands(fig, usrec, start):
@@ -4436,8 +4438,139 @@ XA_DOLLAR_GUIDE = """
 """
 
 
+# --- §3: NFCI pe istoric (D6: NFCI + ANFCI sus, sub-indicii risc / credit / levier jos) ---
+XA_NFCI_DAYS = 20600             # ~56 de ani: din 1970 (constantă, pentru cheia de cache)
+XA_NFCI_CODES = ("NFCI", "ANFCI", "NFCIRISK", "NFCICREDIT", "NFCILEVERAGE")
+XA_NFCI_NAMES = {"NFCI": "NFCI", "ANFCI": "NFCI ajustat (ANFCI)", "NFCIRISK": "Sub-indicele de risc",
+                 "NFCICREDIT": "Sub-indicele de credit", "NFCILEVERAGE": "Sub-indicele de levier"}
+XA_NFCI_HELP = {
+    "nfci": "Indicele național al condițiilor financiare (Chicago Fed, FRED NFCI), săptămânal: o medie ponderată a "
+            "~105 indicatori de piețe monetare, de datorie, de acțiuni și ai sistemului bancar. 0 = media istorică "
+            "din 1971; peste 0 = condiții mai strânse decât media, sub 0 = mai relaxate. Δ = schimbarea pe 13 "
+            "săptămâni (unități de abatere standard).",
+    "anfci": "NFCI ajustat (FRED ANFCI): Chicago Fed scoate din NFCI partea explicată de activitatea economică și de "
+             "inflație. Peste 0 = condiții mai strânse decât ar justifica economia de acum. Δ = schimbarea pe 13 săptămâni.",
+    "pct": "Procentul din toate săptămânile din 1971 încoace în care NFCI a fost mai mic sau egal cu valoarea de acum. "
+           "Mic = condiții mai relaxate decât în majoritatea istoriei; mare = mai strânse.",
+    "above0": "Câte dintre săptămânile din ultimul an (52 de săptămâni, ultima inclusă) au avut NFCI peste 0, "
+              "adică condiții mai strânse decât media istorică.",
+}
+
+
+def get_nfci_data():
+    """Seriile pentru §3: dict cod → serie sau None (NFCI, ANFCI, sub-indicii, USREC din 1970) și lista de erori."""
+    out, errors = {}, []
+    for code in XA_NFCI_CODES + ("USREC",):
+        try:
+            ser = _fred_rate_series(code, XA_NFCI_DAYS).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_nfci_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    return out, errors
+
+
+def _render_xa_nfci():
+    """§3: NFCI și ANFCI pe istoric, cu sub-indicii de risc, credit și levier, din 1971."""
+    st.caption("Cât de ușor se finanțează economia SUA: dobânzi, spread-uri, volatilitate, credit bancar și levier, "
+               "adunate de Chicago Fed într-un singur număr. Unde suntem acum față de toată istoria, inclusiv crizele.")
+    with st.spinner("Se citesc NFCI și sub-indicii de la FRED..."):
+        d, errors = get_nfci_data()
+    start = xa_calc.NFCI_START
+    pos = xa_calc.history_position(d["NFCI"]) if d["NFCI"] is not None else xa_calc.history_position(None)
+
+    def _when(ser):
+        return "N/A" if ser is None or ser.empty else f"{ser.index[-1]:%d.%m.%Y}"
+
+    k1, k2, k3, k4 = st.columns(4)
+    for col, code, hk in ((k1, "NFCI", "nfci"), (k2, "ANFCI", "anfci")):
+        ser = d[code]
+        val = None if ser is None or ser.empty else float(ser.iloc[-1])
+        col.metric(XA_NFCI_NAMES[code], format_ro(val, 2), _xa_delta(xa_calc.change_weeks(ser, "pp"), "idx") if ser is not None else None,
+                   delta_color="off", delta_arrow="off", help=XA_NFCI_HELP[hk])
+        col.caption(f"săptămâna din {_when(ser)} · Δ pe 13 săptămâni")
+    k3.metric("NFCI: percentila pe istoric", "N/A" if pos["percentile"] is None else format_ro(pos["percentile"], 0, "%"),
+              help=XA_NFCI_HELP["pct"])
+    k3.caption(f"din {format_ro(pos['n'], 0)} săptămâni")
+    k4.metric("Săptămâni peste 0 în ultimul an", "N/A" if pos["above0"] is None else f"{pos['above0']} din {pos['n_window']}",
+              help=XA_NFCI_HELP["above0"])
+    k4.caption("peste 0 = mai strânse decât media")
+
+    if all(d[c] is None for c in XA_NFCI_CODES):
+        st.info("Seriile NFCI nu au putut fi citite acum de la FRED: N/A.")
+    else:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.55, 0.45],
+                            subplot_titles=("NFCI și NFCI ajustat (0 = media istorică; peste 0 = mai strânse)",
+                                            "Sub-indicii: risc, credit, levier"))
+        lines = [(1, "NFCI", "#3987e5", 1.8), (1, "ANFCI", "#d95926", 1.4),
+                 (2, "NFCIRISK", "#F85149", 1.3), (2, "NFCICREDIT", "#E3B341", 1.3), (2, "NFCILEVERAGE", "#3FB950", 1.3)]
+        for row, code, colr, wd in lines:
+            if d[code] is None:
+                continue
+            w = xa_calc.weekly(d[code])
+            w = w[w.index >= start]
+            name = XA_NFCI_NAMES[code]
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=wd),
+                                     hovertemplate=name + " %{x|%d.%m.%Y}: %{y:.2f}<extra></extra>"), row=row, col=1)
+        for row in (1, 2):
+            fig.add_hline(y=0, line=dict(color="#8B949E", dash="dot", width=1), row=row, col=1)
+        _xa_recession_bands(fig, d["USREC"], start)
+        fig.update_layout(height=620, margin=dict(l=0, r=0, t=50, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', hovermode="x unified",
+                          legend=dict(orientation="h", yanchor="bottom", y=1.04, x=0))
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="xa_nfci_chart")
+        st.caption("Sursa: FRED (NFCI, ANFCI, NFCIRISK, NFCICREDIT, NFCILEVERAGE, USREC), Chicago Fed. Valori săptămânale "
+                   "(săptămâna se încheie vineri). Benzile gri: recesiunile NBER. Linia punctată: 0 = media istorică.")
+
+    rows = []
+    for code in XA_NFCI_CODES:
+        p = xa_calc.history_position(d[code])
+        ch = xa_calc.change_weeks(d[code], "pp") if d[code] is not None else None
+        rows.append({"Serie": XA_NFCI_NAMES[code], "Ultima": format_ro(p["last"], 2),
+                     "Săptămâna": "N/A" if p["date"] is None else f"{p['date']:%d.%m.%Y}",
+                     "Δ 13 săpt.": _xa_delta(ch, "idx") or "N/A",
+                     "Percentila pe istoric": "N/A" if p["percentile"] is None else format_ro(p["percentile"], 0, "%"),
+                     "Maxim istoric": "N/A" if p["max"] is None else f"{format_ro(p['max'], 2)} ({p['max_date']:%m.%Y})",
+                     "N": p["n"]})
+    st.dataframe(pd.DataFrame(rows), width='stretch', hide_index=True, column_config={
+        "Percentila pe istoric": st.column_config.Column(help="Procentul din săptămânile seriei în care valoarea a fost mai mică "
+                                                              "sau egală cu cea de acum."),
+        "Maxim istoric": st.column_config.Column(help="Cea mai mare valoare a seriei (condițiile cele mai strânse) și luna ei."),
+        "N": st.column_config.Column(help="Numărul de săptămâni din serie."),
+    })
+    st.caption("Statistică descriptivă pe istoricul publicat azi, fără interpretare de semnal.")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, liniile sau rândurile lor apar N/A sau lipsesc).")
+    with st.expander("📖 Cum citești NFCI", expanded=False):
+        st.markdown(XA_NFCI_GUIDE)
+
+
+XA_NFCI_GUIDE = """
+- **NFCI (albastru):** 0 = condiții financiare medii din 1971 încoace. Peste 0 = finanțarea e mai grea decât de obicei
+  (spread-uri mari, volatilitate, bănci care strâng creditul). Unitatea e abaterea standard: +1 înseamnă cu o abatere
+  standard mai strânse decât media. Valorile cele mai mari au venit în crize; tabelul arată maximul și luna lui.
+- **NFCI ajustat (portocaliu):** același indice, după ce Chicago Fed scoate partea explicată de ciclul economic și de
+  inflație. Peste 0 = condiții mai strânse decât ar justifica economia de acum; e mai util pentru a vedea dacă piața
+  financiară „frânează” economia.
+- **Sub-indicii (panelul 2):** arată de unde vine strângerea.
+  - **Risc:** volatilitatea și costul finanțării pe piețele monetare și de datorie.
+  - **Credit:** condițiile de credit pentru companii și populație.
+  - **Levier:** datoria și capitalul propriu în sistem. Se mișcă lent și poate sta ani întregi sub sau peste 0; o
+    valoare negativă lungă nu înseamnă automat că riscul e mic.
+
+**Limite**
+- NFCI se **re-estimează în fiecare săptămână pe tot istoricul**: valorile vechi de pe grafic nu sunt cele care se
+  vedeau atunci. Graficul arată istoria de azi, deci nu se poate folosi direct pentru un test istoric al unui semnal.
+- 0 e media istorică, nu un prag de criză.
+- E un indice doar pentru SUA.
+"""
+
+
 XA_CHARTS = {"Dobânda reală → aur și Nasdaq": _render_xa_real_rate,
-             "Dolarul → piețe emergente și leu": _render_xa_dollar}
+             "Dolarul → piețe emergente și leu": _render_xa_dollar,
+             "Condițiile financiare (NFCI)": _render_xa_nfci}
 
 
 def render_crossasset_section():
