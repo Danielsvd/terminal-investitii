@@ -4296,7 +4296,8 @@ XA_REAL_GUIDE = """
 
 
 # --- §2: dolarul larg față de piețele emergente și leu (D4 = A: USD/RON din cursurile de referință BCE) ---
-XA_ECB_FX_OBS = 5600             # ~21,8 ani de zile lucrătoare BCE (constantă, pentru cheia de cache)
+XA_ECB_FX_START = "2006-01-01"   # startPeriod pentru cursurile BCE (constantă, pentru cheia de cache)
+XA_ECB_FX_TIMEOUT = 40           # secunde: ~5.400 de observații zilnice; 15 s (ca la seriile scurte) nu ajungeau
 XA_ECB_FX_KEYS = {"EURRON": "EXR/D.RON.EUR.SP00.A", "EURUSD": "EXR/D.USD.EUR.SP00.A"}
 XA_DOLLAR_YAHOO = ("EEM",)
 XA_DOLLAR_HELP = {
@@ -4311,6 +4312,19 @@ XA_DOLLAR_HELP = {
     "usdron12": "Variația simplă a cursului USD/RON (BCE) pe 12 luni calendaristice. La preț în dolari neschimbat, "
                 "o poziție din SUA valorează în lei cu exact acest procent mai mult (dacă e pozitiv) sau mai puțin.",
 }
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _ecb_fx_daily(key, start_period):
+    """Un curs de referință BCE zilnic de la `start_period`: doar datele (detail=dataonly), fără atributele care
+    umflă răspunsul. Eroare HTTP, timeout sau serie goală → excepție (nu intră în cache)."""
+    resp = requests.get(ECB_DATA_URL.format(key=key), timeout=XA_ECB_FX_TIMEOUT,
+                        params={"startPeriod": start_period, "detail": "dataonly", "format": "csvdata"})
+    resp.raise_for_status()
+    ser = parse_ecb_series(resp.text)
+    if ser.empty:
+        raise ValueError(f"BCE {key}: fără observații")
+    return ser
 
 
 def get_dollar_data():
@@ -4336,10 +4350,10 @@ def get_dollar_data():
     fx = {}
     for name, key in XA_ECB_FX_KEYS.items():
         try:
-            fx[name] = _ecb_rate_series(key, XA_ECB_FX_OBS)
-        except Exception as exc:  # BCE: rețea, cheie greșită, serie goală
-            logger.warning("get_dollar_data BCE %s: %s", key, exc)
-            fx[name], errors = None, errors + [f"BCE {key}"]
+            fx[name] = _ecb_fx_daily(key, XA_ECB_FX_START)
+        except Exception as exc:  # BCE: rețea, timeout, cheie greșită, serie goală
+            logger.warning("get_dollar_data BCE %s: %r", key, exc)
+            fx[name], errors = None, errors + [f"BCE {key} ({type(exc).__name__}: {str(exc)[:80]})"]
     usdron = (xa_calc.cross_rate(fx["EURRON"], fx["EURUSD"])
               if fx["EURRON"] is not None and fx["EURUSD"] is not None else pd.Series(dtype="float64"))
     out["USDRON"] = usdron if len(usdron) else None
