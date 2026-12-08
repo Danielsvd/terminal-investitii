@@ -597,6 +597,11 @@ def install_fakes():
             raise requests.ConnectionError("fără rețea în testul de fum")
         ok = lambda: None
         months = pd.period_range(end=pd.Period(TODAY, "M") - 1, periods=15, freq="M")
+        if "/EXR/" in url:                      # cursurile de referință BCE (EUR/RON, EUR/USD), zilnic, cu variație
+            days = pd.bdate_range(end=TODAY, periods=700)
+            base, amp = (4.95, 0.05) if ".RON." in url else (1.08, 0.04)
+            return types.SimpleNamespace(status_code=200, raise_for_status=ok, text="KEY,TIME_PERIOD,OBS_VALUE\n" + "".join(
+                f"X,{d:%Y-%m-%d},{base + amp * np.sin(i / (17.0 if '.RON.' in url else 11.0)):.4f}\n" for i, d in enumerate(days)))
         if "/FM/" in url:                       # dobânda de depozit BCE, zilnic
             days = pd.bdate_range(end=TODAY, periods=300)
             return types.SimpleNamespace(status_code=200, raise_for_status=ok, text="KEY,TIME_PERIOD,OBS_VALUE\n" + "".join(
@@ -1181,6 +1186,20 @@ def main():
             assert xa_t is not None and list(xa_t["Perioada"]) == ["2007–2021", "2022–azi", "Tot eșantionul"], xa_t
             print("Legături, corelații:", xa_t.values.tolist())
             assert not any("DFII10" in str(e.value) and "Fără date" in str(e.value) for e in at.warning), "DFII10 lipsă în smoke"
+            # §2 dolarul: cardurile cu valori, USD/RON = EUR/RON ÷ EUR/USD (BCE), tabelul EEM și USD/RON pe 3 perioade
+            at.radio(key="xa_choice").set_value("Dolarul → piețe emergente și leu").run()
+            check(at, "4. Piață Globală legături dolar")
+            xd_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Dolarul larg (Fed)", "EEM (USD)", "USD/RON (BCE)", "USD/RON pe 12 luni")}
+            print("Legături dolar, carduri:", xd_m)
+            assert len(xd_m) == 4 and all(v != "N/A" for v in xd_m.values()), xd_m
+            xd_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"EEM: corelație", "USD/RON: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xd_t is not None and list(xd_t["Perioada"]) == ["2006–2019", "2020–azi", "Tot eșantionul"], xd_t
+            print("Legături dolar, corelații:", xd_t.values.tolist())
+            assert any("Pentru pozițiile tale din SUA" in str(e.value) for e in at.markdown), "lipsește rândul USD/RON 3/12 luni"
+            assert not any("BCE EXR" in str(e.value) for e in at.warning), "cursurile BCE lipsă în smoke"
+            at.radio(key="xa_choice").set_value("Dobânda reală → aur și Nasdaq").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"
             at.radio(key="sec_heat_hz").set_value("Azi").run()

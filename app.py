@@ -4293,7 +4293,151 @@ XA_REAL_GUIDE = """
 """
 
 
-XA_CHARTS = {"Dobânda reală → aur și Nasdaq": _render_xa_real_rate}
+# --- §2: dolarul larg față de piețele emergente și leu (D4 = A: USD/RON din cursurile de referință BCE) ---
+XA_ECB_FX_OBS = 5600             # ~21,8 ani de zile lucrătoare BCE (constantă, pentru cheia de cache)
+XA_ECB_FX_KEYS = {"EURRON": "EXR/D.RON.EUR.SP00.A", "EURUSD": "EXR/D.USD.EUR.SP00.A"}
+XA_DOLLAR_YAHOO = ("EEM",)
+XA_DOLLAR_HELP = {
+    "dxy": "Indicele nominal larg al dolarului calculat de Fed (FRED DTWEXBGS): dolarul față de un coș de valute ale "
+           "partenerilor comerciali ai SUA, ponderat după comerț; ian. 2006 = 100. Crește = dolar mai puternic. "
+           "Δ = variația simplă pe 13 săptămâni, în %.",
+    "eem": "iShares MSCI Emerging Markets (Yahoo EEM), ETF în USD pe acțiunile din piețele emergente; preț fără "
+           "dividende (auto_adjust=False). Δ = randamentul simplu pe 13 săptămâni, în %.",
+    "usdron": "Lei pentru 1 dolar = (lei pentru 1 euro) ÷ (dolari pentru 1 euro), din cursurile de referință BCE "
+              "(EXR, ora 14:15 CET, zile lucrătoare BCE). Nu e cursul BNR, dar diferența e de regulă mică. "
+              "Δ = variația simplă pe 13 săptămâni, în %.",
+    "usdron12": "Variația simplă a cursului USD/RON (BCE) pe 12 luni calendaristice. La preț în dolari neschimbat, "
+                "o poziție din SUA valorează în lei cu exact acest procent mai mult (dacă e pozitiv) sau mai puțin.",
+}
+
+
+def get_dollar_data():
+    """Seriile pentru §2: dict cheie → serie sau None (DTWEXBGS, USREC, EEM, USDRON) și lista de erori."""
+    out, errors = {}, []
+    for code, days in (("DTWEXBGS", XA_FRED_DAYS), ("USREC", CYCLE_FRED_DAYS)):
+        try:
+            ser = _fred_rate_series(code, days).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_dollar_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    try:
+        closes = get_crossasset_yahoo(XA_DOLLAR_YAHOO)
+    except Exception as exc:  # Yahoo: rețea, limită, simbol fără date
+        logger.warning("get_crossasset_yahoo %s: %s", XA_DOLLAR_YAHOO, exc)
+        closes = None
+    eem = closes["EEM"].dropna() if closes is not None and "EEM" in closes.columns else pd.Series(dtype="float64")
+    out["EEM"] = eem if len(eem) else None
+    if out["EEM"] is None:
+        errors.append("Yahoo EEM")
+    fx = {}
+    for name, key in XA_ECB_FX_KEYS.items():
+        try:
+            fx[name] = _ecb_rate_series(key, XA_ECB_FX_OBS)
+        except Exception as exc:  # BCE: rețea, cheie greșită, serie goală
+            logger.warning("get_dollar_data BCE %s: %s", key, exc)
+            fx[name], errors = None, errors + [f"BCE {key}"]
+    usdron = (xa_calc.cross_rate(fx["EURRON"], fx["EURUSD"])
+              if fx["EURRON"] is not None and fx["EURUSD"] is not None else pd.Series(dtype="float64"))
+    out["USDRON"] = usdron if len(usdron) else None
+    return out, errors
+
+
+def _render_xa_dollar():
+    """§2: dolarul larg (DTWEXBGS) față de piețele emergente (EEM) și leu (USD/RON, BCE), din 2006."""
+    st.caption("Un dolar puternic scumpește datoriile în dolari ale țărilor emergente și scoate capital de acolo; "
+               "pentru tine, în lei, el ridică valoarea pozițiilor din SUA. Graficul arată cât s-a confirmat asta în date.")
+    with st.spinner("Se citesc dolarul larg, EEM și cursurile BCE..."):
+        d, errors = get_dollar_data()
+    start = xa_calc.DOLLAR_START
+
+    def _last(ser):
+        return (None, "N/A") if ser is None or ser.empty else (float(ser.iloc[-1]), f"{ser.index[-1]:%d.%m.%Y}")
+
+    cards = [("Dolarul larg (Fed)", "DTWEXBGS", 2, "dxy"), ("EEM (USD)", "EEM", 2, "eem"),
+             ("USD/RON (BCE)", "USDRON", 4, "usdron")]
+    cols = st.columns(4)
+    for col, (label, key, dec, hk) in zip(cols, cards):
+        val, when = _last(d[key])
+        col.metric(label, format_ro(val, dec), _xa_delta(xa_calc.change_weeks(d[key], "pct"), "pct"),
+                   delta_color="off", delta_arrow="off", help=XA_DOLLAR_HELP[hk])
+        col.caption(f"{when} · Δ pe 13 săptămâni")
+    ch12 = xa_calc.change_offset(d["USDRON"], "pct", pd.DateOffset(months=12)) if d["USDRON"] is not None else None
+    cols[3].metric("USD/RON pe 12 luni", _xa_delta(ch12, "pct") or "N/A", help=XA_DOLLAR_HELP["usdron12"])
+    cols[3].caption("variație simplă, BCE")
+
+    if all(d[k] is None for k in ("DTWEXBGS", "EEM", "USDRON")):
+        st.info("Seriile nu au putut fi citite acum (FRED, Yahoo și BCE): N/A.")
+    else:
+        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
+                            subplot_titles=("Dolarul larg, indicele Fed (ian. 2006 = 100)",
+                                            "EEM, piețe emergente (USD, scară logaritmică)",
+                                            "USD/RON, lei pentru 1 dolar (BCE)"))
+        panels = [(1, "DTWEXBGS", "Dolarul larg", "#3987e5", "%{y:.2f}", False),
+                  (2, "EEM", "EEM", "#3FB950", "%{y:.2f} USD", True),
+                  (3, "USDRON", "USD/RON", "#d95926", "%{y:.4f} lei", False)]
+        for row, key, name, colr, fmt, log in panels:
+            if d[key] is None:
+                continue
+            w = xa_calc.weekly(d[key])
+            w = w[w.index >= start]
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=1.6),
+                                     hovertemplate=name + " %{x|%d.%m.%Y}: " + fmt + "<extra></extra>"), row=row, col=1)
+            if log:
+                ticks = xa_calc.log_ticks(w.min(), w.max()) if len(w) else []
+                fig.update_yaxes(type="log", tickvals=ticks or None, ticktext=[format_ro(t, 0) for t in ticks] or None,
+                                 row=row, col=1)
+        _xa_recession_bands(fig, d["USREC"], start)
+        fig.update_layout(height=660, margin=dict(l=0, r=0, t=30, b=0), template="plotly_dark",
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', showlegend=False,
+                          hovermode="x unified")
+        fig.update_yaxes(gridcolor='#30363D')
+        plot_ro(fig, width='stretch', key="xa_dollar_chart")
+        st.caption("Sursa: FRED (DTWEXBGS, USREC), Yahoo (EEM, auto_adjust=False), BCE (EXR: EUR/RON și EUR/USD, "
+                   "cursuri de referință). Valori săptămânale (ultima zi de vineri). Benzile gri: recesiunile NBER.")
+
+    ch3 = xa_calc.change_offset(d["USDRON"], "pct", pd.DateOffset(months=3)) if d["USDRON"] is not None else None
+    if ch3 is not None or ch12 is not None:
+        st.markdown(f"**Pentru pozițiile tale din SUA:** USD/RON s-a schimbat cu {_xa_delta(ch3, 'pct') or 'N/A'} în 3 luni "
+                    f"și cu {_xa_delta(ch12, 'pct') or 'N/A'} în 12 luni. La preț în dolari neschimbat, valoarea lor în lei "
+                    "s-a schimbat cu același procent. Impactul pe portofoliul real e în tabul Portofoliu.")
+
+    if d["DTWEXBGS"] is not None and (d["EEM"] is not None or d["USDRON"] is not None):
+        st.markdown("**Cât de mult au mers împreună** (dolarul larg față de fiecare activ; schimbări pe 13 săptămâni, "
+                    "ferestre care nu se suprapun)")
+        rows = {name: xa_calc.correlations(d["DTWEXBGS"], d[key], "log", "log", xa_calc.DOLLAR_PERIODS)
+                for name, key in (("EEM", "EEM"), ("USD/RON", "USDRON")) if d[key] is not None}
+        _xa_corr_table(rows, "randamentul logaritmic al dolarului larg")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, panelurile sau corelațiile lor apar N/A sau lipsesc).")
+    with st.expander("📖 Cum citești dolarul față de piețele emergente și leu", expanded=False):
+        st.markdown(XA_DOLLAR_GUIDE)
+
+
+XA_DOLLAR_GUIDE = """
+- **Dolarul larg (panelul 1):** media ponderată a dolarului față de valutele partenerilor comerciali ai SUA. E o
+  măsură mai bună decât DXY, care are aproape 58% euro și lasă pe dinafară China și Mexicul.
+- **EEM (panelul 2):** acțiunile din piețele emergente, în dolari. Semnul așteptat istoric față de dolar e
+  **negativ**: dolarul puternic scumpește datoriile în dolari ale acestor țări, ieftinește mărfurile pe care le
+  exportă și scoate capital din ele.
+- **USD/RON (panelul 3):** leul e ținut de BNR aproape de euro, deci USD/RON urmează în mare EUR/USD, în oglindă.
+  Corelația cu dolarul larg va ieși **mare și pozitivă, în bună parte mecanic**: euro e una dintre cele mai mari
+  ponderi din indicele Fed. Cifra nu e o descoperire; arată cât de mult din mișcarea leului față de dolar vine din
+  dolar, nu din leu.
+- **Rândul „Pentru pozițiile tale din SUA”:** valoarea în lei = valoarea în dolari × USD/RON. La preț neschimbat,
+  variația în lei e exact variația cursului.
+
+**Limite**
+- EEM e un ETF de preț: dividendele (~2–3% pe an) lipsesc. Pe ferestre de 13 săptămâni efectul e mic.
+- În EEM, China are o pondere mare și o dinamică proprie (reglementări, tensiuni comerciale).
+- Cursul BCE e de referință, la 14:15 CET, nu cursul BNR și nici cel la care schimbă brokerul.
+- Corelația e calculată pe aceleași date pe care le vezi (în eșantion), nu dovedește cauzalitate și nu e un semnal.
+"""
+
+
+XA_CHARTS = {"Dobânda reală → aur și Nasdaq": _render_xa_real_rate,
+             "Dolarul → piețe emergente și leu": _render_xa_dollar}
 
 
 def render_crossasset_section():
