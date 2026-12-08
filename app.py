@@ -4188,19 +4188,27 @@ def _xa_recession_bands(fig, usrec, start):
                           row="all", col=1)
 
 
+# Alinierea din tabelele blocului: eticheta rândului la stânga, toate valorile (text și numere) centrate, ca să stea
+# una sub alta indiferent de tip (implicit, Streamlit pune textul la stânga și numerele la dreapta).
+XA_TABLE_LABEL_ALIGN = "left"
+XA_TABLE_VALUE_ALIGN = "center"
+
+
 def _xa_corr_table(rows_by_name, x_desc):
     """Tabelul de corelații: o coloană de corelație și una de N pentru fiecare pereche."""
     first = next(iter(rows_by_name.values()))
     data = {"Perioada": [r["Perioada"] for r in first]}
-    config = {}
+    config = {"Perioada": st.column_config.Column(alignment=XA_TABLE_LABEL_ALIGN)}
     for name, rows in rows_by_name.items():
         data[f"{name}: corelație"] = [("N/A" if r["corr"] is None else format_ro(r["corr"], 2)) for r in rows]
         data[f"{name}: N"] = [r["n"] for r in rows]
         config[f"{name}: corelație"] = st.column_config.Column(
+            alignment=XA_TABLE_VALUE_ALIGN,
             help=f"Corelația Pearson dintre {x_desc} și randamentul logaritmic al activului în aceeași "
                  "fereastră de 13 săptămâni. Negativ = au mers în sens opus. 1 / 0 / −1 = "
                  "legătură perfectă în același sens / nicio legătură liniară / perfectă invers.")
         config[f"{name}: N"] = st.column_config.Column(
+            alignment=XA_TABLE_VALUE_ALIGN,
             help="Numărul de ferestre de 13 săptămâni din perioadă. Ferestrele nu se suprapun, ca fiecare să fie o "
                  "observație separată. O fereastră aparține perioadei în care se termină.")
     st.dataframe(pd.DataFrame(data), width='stretch', hide_index=True, column_config=config)
@@ -4549,10 +4557,16 @@ def _render_xa_nfci():
                      "Maxim istoric": "N/A" if p["max"] is None else f"{format_ro(p['max'], 2)} ({p['max_date']:%m.%Y})",
                      "N": p["n"]})
     st.dataframe(pd.DataFrame(rows), width='stretch', hide_index=True, column_config={
-        "Percentila pe istoric": st.column_config.Column(help="Procentul din săptămânile seriei în care valoarea a fost mai mică "
-                                                              "sau egală cu cea de acum."),
-        "Maxim istoric": st.column_config.Column(help="Cea mai mare valoare a seriei (condițiile cele mai strânse) și luna ei."),
-        "N": st.column_config.Column(help="Numărul de săptămâni din serie."),
+        "Serie": st.column_config.Column(alignment=XA_TABLE_LABEL_ALIGN),
+        "Ultima": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN),
+        "Săptămâna": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN),
+        "Δ 13 săpt.": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN),
+        "Percentila pe istoric": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN,
+                                                         help="Procentul din săptămânile seriei în care valoarea a fost "
+                                                              "mai mică sau egală cu cea de acum."),
+        "Maxim istoric": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN,
+                                                 help="Cea mai mare valoare a seriei (condițiile cele mai strânse) și luna ei."),
+        "N": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN, help="Numărul de săptămâni din serie."),
     })
     st.caption("Statistică descriptivă pe istoricul publicat azi, fără interpretare de semnal.")
     if errors:
