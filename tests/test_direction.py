@@ -1,0 +1,88 @@
+"""Tabloul „Direcția” (analytics/direction.py): valori sintetice, rezultate calculate de mână."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from analytics import direction as dr
+
+
+def _monthly(values, start="2020-01-01"):
+    return pd.Series(values, index=pd.date_range(start, periods=len(values), freq="MS"), dtype="float64")
+
+
+def test_coduri_fred():
+    assert dr.FRED_CODES == ("CFNAIMA3", "INDPRO", "RSAFS", "UNRATE", "ICSA", "PCEPILFE", "T5YIFR", "DGS2", "DFII10",
+                             "DGS10", "DGS3MO", "BAMLH0A0HYM2", "NFCI", "DTWEXBGS")
+    colored = [i[0] for i in dr.INDICATORS if i[6] is not None]
+    assert colored == ["cfnai", "indpro", "retail", "unrate", "claims", "hy", "nfci"]
+
+
+def test_change_pe_luni_calendaristice():
+    s = _monthly([4.0, 4.1, 4.2, 4.3, 4.5, 4.4, 4.8])               # 01–07.2020
+    assert dr.change(s, 3) == pytest.approx(4.8 - 4.3)              # iulie − aprilie = 0,5
+    assert dr.change(s, 6) == pytest.approx(4.8 - 4.0)              # iulie − ianuarie = 0,8
+    assert dr.change(s, 12) is None                                  # fără observație acum un an
+    assert dr.change(pd.Series(dtype="float64"), 3) is None
+
+
+def test_change_zilnic_ia_ziua_dinainte_si_respinge_gol_mare():
+    days = pd.to_datetime(["2026-09-03", "2026-12-04"])             # 04.09 lipsește → se ia 03.09
+    s = pd.Series([1.0, 1.6], index=days)
+    assert dr.change(s, 3) == pytest.approx(0.6)
+    gap = pd.Series([1.0, 1.6], index=pd.to_datetime(["2026-07-01", "2026-12-04"]))   # 65 de zile > 40
+    assert dr.change(gap, 3) is None
+
+
+def test_yoy_si_claims_si_slope():
+    lvl = _monthly([100.0] * 12 + [103.0, 104.0])                   # 01.2021: 103/100 − 1 = 3%
+    yoy = dr.build_series("yoy:INDPRO", {"INDPRO": lvl})
+    assert yoy.iloc[0] == pytest.approx(3.0) and yoy.iloc[-1] == pytest.approx(4.0)
+    assert yoy.index[-1] == pd.Timestamp("2021-02-01")
+    weeks = pd.date_range("2026-10-03", periods=5, freq="7D")
+    claims = dr.build_series("claims:ICSA", {"ICSA": pd.Series([200e3, 220e3, 240e3, 260e3, 280e3], index=weeks)})
+    assert claims.iloc[-1] == pytest.approx(250.0)                  # media ultimelor 4 săptămâni (28 de zile), în mii
+    d = pd.to_datetime(["2026-12-03", "2026-12-04"])
+    slope = dr.build_series("slope:DGS10-DGS3MO", {"DGS10": pd.Series([4.4, 4.5], index=d),
+                                                   "DGS3MO": pd.Series([3.9, 3.8], index=d)})
+    assert slope.iloc[-1] == pytest.approx(0.7)
+    assert dr.build_series("slope:DGS10-DGS3MO", {"DGS10": pd.Series([4.4], index=d[:1])}).empty   # lipsă → gol
+
+
+def test_sigma_si_sageata():
+    # schimbări pe 3 luni alternante ±1 → σ ≈ 1; Δ3l = 0,2 < 0,25σ → „≈”
+    vals = [0.0 if (i // 3) % 2 == 0 else 1.0 for i in range(60)]
+    s = _monthly(vals)
+    sig, n = dr.sigma_3m(s)
+    assert n == 57 and sig == pytest.approx(pd.Series(np.array(vals[3:]) - np.array(vals[:-3])).std(ddof=1))
+    assert dr.arrow(0.2, 1.0) == "≈"
+    assert dr.arrow(0.3, 1.0) == "↑" and dr.arrow(-0.3, 1.0) == "↓"
+    assert dr.arrow(0.01, None) == "↑"                             # fără σ: doar semnul
+    assert dr.arrow(None, 1.0) is None
+    assert dr.sigma_3m(_monthly([1.0] * 20)) == (None, 17)          # sub 24 de schimbări
+
+
+@pytest.mark.parametrize("arr, good, expected", [
+    ("↑", "up", "favorabil"), ("↓", "up", "nefavorabil"),
+    ("↓", "down", "favorabil"), ("↑", "down", "nefavorabil"),
+    ("≈", "up", None), ("↑", None, None), (None, "down", None),
+])
+def test_efect(arr, good, expected):
+    assert dr.effect(arr, good) == expected
+
+
+def test_tabel_si_sinteza():
+    idx = pd.date_range("2016-01-01", "2026-10-01", freq="MS")
+    rising = pd.Series(np.linspace(-1.0, 1.0, len(idx)) + np.where(np.arange(len(idx)) % 2, 0.3, -0.3), index=idx)
+    data = {"CFNAIMA3": rising, "UNRATE": rising + 5.0}            # aceeași mișcare: creștere ↑ bine, șomaj ↑ rău
+    t = dr.direction_table(data).set_index("key")
+    assert len(t) == len(dr.INDICATORS)
+    assert t.loc["cfnai", "Data"] == pd.Timestamp("2026-10-01")
+    d3 = float(rising.iloc[-1] - rising.iloc[-4])
+    assert t.loc["cfnai", "Δ 3 luni"] == pytest.approx(d3)
+    assert t.loc["unrate", "Δ 3 luni"] == pytest.approx(d3)
+    # Δ3l = 3 × 2/129 + 0,6 ≈ 0,65; σ al schimbărilor alternante ≈ 0,6 → 0,65 > 0,25σ → „↑”
+    assert t.loc["cfnai", "Direcție"] == "↑" and t.loc["unrate", "Direcție"] == "↑"
+    assert t.loc["cfnai", "Efect"] == "favorabil" and t.loc["unrate", "Efect"] == "nefavorabil"
+    # fără date: rândul rămâne, cu None (N/A), nu 0
+    assert pd.isna(t.loc["hy", "Valoare"]) and pd.isna(t.loc["hy", "Direcție"]) and pd.isna(t.loc["hy", "Efect"])
+    assert dr.summary(dr.direction_table(data)) == (1, 1, 2)

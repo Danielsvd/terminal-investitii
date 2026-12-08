@@ -49,6 +49,7 @@ from analytics import markets as markets_calc
 from analytics import rates as rates_calc
 from analytics import stress as stress_calc
 from analytics import cycle as cycle_calc
+from analytics import direction as direction_calc
 from analytics import briefing as briefing_calc
 from analytics import day_notes
 from analytics import portfolio_day as pday_calc
@@ -3746,6 +3747,106 @@ def get_fred_macro_data():
             continue
             
     return pd.DataFrame(results)
+
+# ==================================================================================================
+# DIRECȚIA ECONOMIEI ȘI A PIEȚELOR SUA (analytics/direction.py). Propunerea aprobată de Daniel, 08.12.2026:
+# claude/propunere_directia_lichiditate_2026-12-08.md (plus cererile de șomaj ICSA și inflația așteptată 5y5y).
+# ==================================================================================================
+DIRECTION_FRED_DAYS = 4400       # ~12 ani: 10 ani pentru σ plus 12 luni pentru ratele an/an
+DIRECTION_HELP = {
+    "Valoare": "Ultima observație publicată. Ratele „an/an” = nivelul lunii ÷ nivelul aceleiași luni de anul trecut − 1. "
+               "Cererile de șomaj: media pe 28 de zile (4 săptămâni), în mii.",
+    "Data": "Data ultimei observații a rândului; fiecare serie se publică în alt ritm (zilnic, săptămânal, lunar).",
+    "Δ 3 luni": "Ultima valoare minus valoarea de acum 3 luni calendaristice (ultima observație din acea zi sau dinainte, "
+                "cel mult 40 de zile mai veche; altfel N/A). La procente, Δ e în puncte procentuale.",
+    "Δ 6 luni": "La fel, față de acum 6 luni calendaristice.",
+    "Direcție": "↑ / ↓ după semnul lui Δ pe 3 luni. „≈” = schimbare mai mică decât 0,25 abateri standard ale schimbărilor "
+                "pe 3 luni din ultimii 10 ani ai aceleiași serii (prag netestat).",
+    "Efect": "Doar pe rândurile în care sensul e același în orice regim: creștere, producție, consum ↑ = favorabil; "
+             "șomaj, cereri de șomaj, spread de credit, NFCI ↑ = nefavorabil. Inflația, dobânzile, panta și dolarul "
+             "rămân fără culoare: efectul lor depinde de motivul mișcării.",
+}
+
+
+def get_direction_data():
+    """Seriile FRED ale tabloului „Direcția”: (dict cod → serie sau None, listă de erori)."""
+    out, errors = {}, []
+    for code in direction_calc.FRED_CODES:
+        try:
+            ser = _fred_rate_series(code, DIRECTION_FRED_DAYS).copy()
+            ser.index = pd.to_datetime(ser.index)
+            out[code] = ser
+        except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
+            logger.warning("get_direction_data %s: %s", code, exc)
+            out[code], errors = None, errors + [f"FRED {code}"]
+    return out, errors
+
+
+def render_direction_section():
+    """„🧭 Direcția economiei și a piețelor (SUA)”: un rând pe forță, cu schimbarea pe 3 și 6 luni."""
+    st.subheader("🧭 Direcția economiei și a piețelor (SUA)")
+    st.caption("Încotro merge fiecare forță, nu doar unde e. Culoarea apare doar unde sensul e unic pentru economie. "
+               "Descriptiv: fără scor și fără verdict.")
+    with st.spinner("Se citesc seriile de la FRED..."):
+        data, errors = get_direction_data()
+    t = direction_calc.direction_table(data)
+
+    def _val(r):
+        return "N/A" if pd.isna(r["Valoare"]) else format_ro(r["Valoare"], int(r["Zecimale"]), r["Unitate"])
+
+    def _delta(r, col):
+        v = r[col]
+        if v is None or pd.isna(v):
+            return "N/A"
+        unit = " pp" if r["Unitate"] in ("%", " pp") else ""
+        return ("+" if v > 0 else "") + format_ro(v, int(r["Zecimale"]), unit)
+
+    view = pd.DataFrame({
+        "Pilon": t["Pilon"], "Indicator": t["Indicator"],
+        "Valoare": [_val(r) for _, r in t.iterrows()],
+        "Data": [("N/A" if d is None or pd.isna(d) else f"{d:%d.%m.%Y}") for d in t["Data"]],
+        "Δ 3 luni": [_delta(r, "Δ 3 luni") for _, r in t.iterrows()],
+        "Δ 6 luni": [_delta(r, "Δ 6 luni") for _, r in t.iterrows()],
+        "Direcție": [("N/A" if a is None or pd.isna(a) else a) for a in t["Direcție"]],
+        "Efect": [("—" if e is None or pd.isna(e) else e) for e in t["Efect"]],
+    })
+
+    def _color(v):
+        return (f"color: {DF_UP}; font-weight: bold" if v == "favorabil"
+                else f"color: {DF_DOWN}; font-weight: bold" if v == "nefavorabil" else "")
+
+    st.dataframe(view.style.map(_color, subset=["Efect"]), width='stretch', hide_index=True,
+                 column_config={c: st.column_config.Column(help=h) for c, h in DIRECTION_HELP.items()})
+    better, worse, with_data = direction_calc.summary(t)
+    n_colored = int(t["Colorat"].sum())
+    st.caption(f"Pe rândurile colorate: {better} se îmbunătățesc, {worse} se deteriorează, "
+               f"{with_data - better - worse} stabile (≈), din {with_data} cu date ({n_colored} colorate în total). "
+               "Pragul „≈” e netestat.")
+    if errors:
+        st.warning("Fără date acum: " + ", ".join(errors) + " (rândurile lor apar N/A).")
+    with st.expander("📖 Ce măsoară fiecare rând", expanded=False):
+        st.markdown(DIRECTION_GUIDE + "\n\n**Surse:** " + "; ".join(f"{lbl}: {src}" for _, _, lbl, _, _, _, _, src
+                                                                    in direction_calc.INDICATORS) + ".")
+
+
+DIRECTION_GUIDE = """
+- **Creștere și consum:** CFNAI-MA3 (activitatea totală față de trend), producția industrială și vânzările de retail
+  (nominale, includ inflația). În sus = economia accelerează.
+- **Muncă:** rata șomajului (lunar) și cererile inițiale de șomaj (săptămânal, cel mai rapid semnal al pieței muncii).
+  În sus = piața muncii slăbește.
+- **Inflație:** Core PCE (indicatorul urmărit de Fed) și inflația pe care o așteaptă piața pentru anii 5–10 (5y5y).
+- **Dobânzi:** titlurile pe 2 ani reflectă ce așteaptă piața de la Fed; dobânda reală pe 10 ani (TIPS) e „costul
+  banilor” pentru acțiunile de creștere și pentru aur.
+- **Curbă:** 10 ani − 3 luni; sub 0 = inversată (vezi și Ciclul economic).
+- **Credit:** spread-ul high yield; în sus = investitorii cer mai mult pentru riscul de neplată.
+- **Condiții financiare:** NFCI (Chicago Fed) adună credit, acțiuni, dobânzi și lichiditate; 0 = medie istorică,
+  peste 0 = mai greu de finanțat.
+- **Dolar:** indicele larg al Fed față de partenerii comerciali; un dolar puternic strânge condițiile globale și
+  apasă piețele emergente.
+
+**Limite:** seriile vin cu întârzieri diferite (vezi coloana Data); Δ pe 3 luni poate fi zgomot pentru seriile
+volatile; numărătoarea de sub tabel nu e un scor testat.
+"""
 
 # ==================================================================================================
 # CICLUL ECONOMIC SUA (analytics/cycle.py). Cererea lui Daniel, 08.12.2026: graficul cu cele patru semnale
@@ -9477,6 +9578,8 @@ def main():
                 st.write(", ".join(fred_cal.all_release_names(cal_data)) or "N/A")
 
         # --- CICLUL ECONOMIC SUA (08.12.2026) ---
+        st.markdown("---")
+        render_direction_section()
         st.markdown("---")
         render_cycle_section()
 
