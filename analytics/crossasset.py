@@ -25,6 +25,12 @@ REAL_RATE_START = pd.Timestamp("2007-01-01")
 REAL_RATE_PERIODS = (("2007–2021", "2007-01-01", "2021-12-31"), ("2022–azi", "2022-01-01", None),
                      ("Tot eșantionul", "2007-01-01", None))
 
+# §2: dolarul larg față de piețele emergente și leu. Împărțirea la 2020: înainte / după pandemie (regim de dobânzi
+# zero, apoi înăsprirea Fed); aceeași logică de perioade ca la lichiditate.
+DOLLAR_START = pd.Timestamp("2006-01-01")
+DOLLAR_PERIODS = (("2006–2019", "2006-01-01", "2019-12-31"), ("2020–azi", "2020-01-01", None),
+                  ("Tot eșantionul", "2006-01-01", None))
+
 
 def weekly(series):
     """Ultima valoare din fiecare săptămână încheiată vineri (W-FRI). Săptămânile fără observații lipsesc:
@@ -112,15 +118,31 @@ def correlations(x, y, kind_x, kind_y, periods, weeks=CORR_WEEKS):
     return rows
 
 
-def change_weeks(series, kind, weeks=CORR_WEEKS):
-    """Schimbarea pe ultimele `weeks` săptămâni (în `kind`): ultima valoare față de observația din ziua
-    `ultima dată − weeks` sau din cele 7 zile dinainte. None dacă lipsește un capăt."""
+def change_offset(series, kind, offset):
+    """Schimbarea (în `kind`) dintre ultima valoare și observația din ziua `ultima dată − offset` (un pd.DateOffset)
+    sau din cele 7 zile dinainte. None dacă lipsește un capăt."""
     s = to_daily(series)
     if s.empty:
         return None
-    base = _asof(s, [s.index[-1] - pd.DateOffset(weeks=weeks)])[0]
+    base = _asof(s, [s.index[-1] - offset])[0]
     v = float(change(kind, s.iloc[-1], base))
     return None if np.isnan(v) else v
+
+
+def change_weeks(series, kind, weeks=CORR_WEEKS):
+    """Schimbarea pe ultimele `weeks` săptămâni (în `kind`); vezi change_offset."""
+    return change_offset(series, kind, pd.DateOffset(weeks=weeks))
+
+
+def cross_rate(eur_ron, eur_usd):
+    """USD/RON = (RON pentru 1 EUR) ÷ (USD pentru 1 EUR), din cursurile de referință BCE, doar în zilele în care
+    există ambele cotații (fără umplere). Valorile ≤ 0 sunt erori de date și se scot."""
+    r, u = to_daily(eur_ron), to_daily(eur_usd)
+    if r.empty or u.empty:
+        return pd.Series(dtype="float64")
+    df = pd.concat([r.rename("ron"), u.rename("usd")], axis=1, join="inner")
+    df = df[(df["ron"] > 0) & (df["usd"] > 0)]
+    return (df["ron"] / df["usd"]).astype("float64")
 
 
 def log_ticks(vmin, vmax, steps=LOG_TICK_STEPS):

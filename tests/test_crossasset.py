@@ -104,3 +104,23 @@ def test_log_ticks():
     assert xa.log_ticks(1300, 26000) == [2000.0, 5000.0, 10000.0, 20000.0]                  # Nasdaq 2009–2026
     assert xa.log_ticks(1100, 4000) == [2000.0, 3000.0]                                     # sub 3 etichete: se adaugă 3
     assert xa.log_ticks(0, 100) == [] and xa.log_ticks(None, 5) == [] and xa.log_ticks(10, 5) == []
+
+
+def test_cross_rate_bce():
+    d = pd.to_datetime(["2026-12-03", "2026-12-04", "2026-12-07"])
+    eur_ron = pd.Series([5.0850, 5.0870, 5.0900], index=d)
+    eur_usd = pd.Series([1.1000, 1.1050], index=d[[0, 2]])              # 04.12 lipsește la USD
+    x = xa.cross_rate(eur_ron, eur_usd)
+    assert list(x.index) == list(d[[0, 2]])                                # fără umplere: 04.12 nu apare
+    assert x.tolist() == pytest.approx([5.0850 / 1.1000, 5.0900 / 1.1050])  # 4,622727 și 4,606335
+    bad = xa.cross_rate(pd.Series([5.0, 0.0], index=d[:2]), pd.Series([1.1, 1.1], index=d[:2]))
+    assert bad.tolist() == pytest.approx([5.0 / 1.1])
+    assert xa.cross_rate(None, eur_usd).empty
+
+
+def test_change_offset_luni():
+    idx = pd.date_range("2025-12-01", "2026-12-08", freq="D")
+    s = pd.Series(np.linspace(4.0, 4.4, len(idx)), index=idx)
+    base3 = s.loc["2026-09-08"]
+    assert xa.change_offset(s, "pct", pd.DateOffset(months=3)) == pytest.approx(100 * (4.4 / base3 - 1))
+    assert xa.change_offset(s, "pct", pd.DateOffset(months=24)) is None   # înainte de începutul seriei
