@@ -4126,9 +4126,10 @@ XA_HELP = {
     "be": "Inflația medie pe care o așteaptă piața pentru 5 ani, începând peste 5 ani (FRED T5YIFR), dedusă din "
           "diferența dintre titlurile nominale și TIPS. Δ = schimbarea pe 13 săptămâni, în puncte procentuale.",
     "gold": "Aur, contractul futures cel mai apropiat de scadență (Yahoo GC=F), USD/uncie, ultima închidere. "
-            "Δ = randamentul logaritmic pe 13 săptămâni, în %.",
-    "nasdaq": "Nasdaq Composite (Yahoo ^IXIC), indice de preț, fără dividende. Δ = randamentul logaritmic pe "
-              "13 săptămâni, în %.",
+            "Δ = randamentul simplu pe 13 săptămâni, în % (prețul de azi ÷ prețul de acum 13 săptămâni − 1). Corelațiile "
+            "din tabel folosesc randamentul logaritmic, care se adună corect între ferestre.",
+    "nasdaq": "Nasdaq Composite (Yahoo ^IXIC), indice de preț, fără dividende. Δ = randamentul simplu pe 13 săptămâni, "
+              "în % (valoarea de azi ÷ valoarea de acum 13 săptămâni − 1). Corelațiile din tabel folosesc randamentul logaritmic.",
 }
 
 
@@ -4219,8 +4220,8 @@ def _render_xa_real_rate():
 
     cards = [("Dobânda reală 10 ani", "DFII10", "pp", " %", 2, "real"),
              ("Inflația așteptată 5y5y", "T5YIFR", "pp", " %", 2, "be"),
-             ("Aur (USD/uncie)", "GC=F", "log", "", 0, "gold"),
-             ("Nasdaq Composite", "^IXIC", "log", "", 0, "nasdaq")]
+             ("Aur (USD/uncie)", "GC=F", "pct", "", 0, "gold"),
+             ("Nasdaq Composite", "^IXIC", "pct", "", 0, "nasdaq")]
     for col, (label, key, kind, unit, dec, hk) in zip(st.columns(4), cards):
         val, when = _last(d[key])
         col.metric(label, format_ro(val, dec, unit), _xa_delta(xa_calc.change_weeks(d[key], kind), kind),
@@ -4245,13 +4246,14 @@ def _render_xa_real_rate():
             if d[key] is not None:
                 w = xa_calc.weekly(d[key])
                 w = w[w.index >= start]
+                ticks = xa_calc.log_ticks(w.min(), w.max()) if len(w) else []
+                fig.update_yaxes(type="log", tickvals=ticks or None, ticktext=[format_ro(t, 0) for t in ticks] or None,
+                                 row=row, col=1)
                 fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=1.5),
                                          showlegend=False,
                                          hovertemplate=name + " %{x|%d.%m.%Y}: " + fmt + "<extra></extra>"), row=row, col=1)
         fig.add_hline(y=0, line=dict(color="#8B949E", dash="dot", width=1), row=1, col=1)
         _xa_recession_bands(fig, d["USREC"], start)
-        fig.update_yaxes(type="log", row=2, col=1)
-        fig.update_yaxes(type="log", row=3, col=1)
         fig.update_layout(height=660, margin=dict(l=0, r=0, t=50, b=0), template="plotly_dark",
                           paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', hovermode="x unified",
                           legend=dict(orientation="h", yanchor="bottom", y=1.04, x=0))

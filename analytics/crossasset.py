@@ -5,7 +5,8 @@ Grafice descriptive: nicio funcție de aici nu dă semnal, scor sau verdict.
 
 Statistica e aceeași ca la lichiditate (analytics/liquidity.py): corelația Pearson pe ferestre de 13 săptămâni care
 nu se suprapun, numărate înapoi de la ultima dată comună a celor două serii. Schimbările se măsoară în puncte
-procentuale (`"pp"`) pentru rate și ca randament logaritmic în % (`"log"`) pentru prețuri și indici. Nu se calculează
+procentuale (`"pp"`) pentru rate și ca randament logaritmic în % (`"log"`) pentru prețuri și indici. Cardurile arată
+randamentul simplu în % (`"pct"`), comparabil cu ce afișează brokerul. Nu se calculează
 corelații pe niveluri: două serii cu trend dau corelații mari fără legătură reală.
 """
 import numpy as np
@@ -16,7 +17,8 @@ from analytics.rates import to_daily
 CORR_WEEKS = 13            # lungimea unei ferestre
 CORR_MIN_OBS = 20          # sub 20 de ferestre: „eșantion mic”, fără interpretare
 ASOF_DAYS = 7              # la capătul unei ferestre: ultima observație din ziua aceea sau din cele 7 zile dinainte
-KINDS = ("pp", "log")
+KINDS = ("pp", "log", "pct")
+LOG_TICK_STEPS = (1, 2, 5)  # etichetele scării logaritmice: 1, 2, 5 × 10^k
 
 # §1: dobânda reală față de aur și Nasdaq. Împărțirea la 2022: după 2022 aurul a urcat odată cu dobânda reală.
 REAL_RATE_START = pd.Timestamp("2007-01-01")
@@ -44,8 +46,9 @@ def _asof(s, dates):
 
 
 def change(kind, end_value, start_value):
-    """Schimbarea dintre două valori (scalari sau vectori numpy): `"pp"` = diferența; `"log"` = 100 × ln(final ÷ inițial).
-    La `"log"`, o valoare ≤ 0 dă NaN (un preț ≤ 0 e o eroare de date, nu un randament)."""
+    """Schimbarea dintre două valori (scalari sau vectori numpy): `"pp"` = diferența; `"log"` = 100 × ln(final ÷ inițial);
+    `"pct"` = 100 × (final ÷ inițial − 1). La `"log"` și `"pct"`, o valoare ≤ 0 dă NaN (un preț ≤ 0 e o eroare de date,
+    nu un randament)."""
     if kind not in KINDS:
         raise ValueError(f"tip de schimbare necunoscut: {kind}")
     a1 = np.asarray(end_value, dtype="float64")
@@ -53,7 +56,7 @@ def change(kind, end_value, start_value):
     if kind == "pp":
         return a1 - a0
     with np.errstate(divide="ignore", invalid="ignore"):
-        out = 100.0 * np.log(a1 / a0)
+        out = 100.0 * np.log(a1 / a0) if kind == "log" else 100.0 * (a1 / a0 - 1.0)
     return np.where((a1 > 0) & (a0 > 0), out, np.nan)
 
 
@@ -118,3 +121,25 @@ def change_weeks(series, kind, weeks=CORR_WEEKS):
     base = _asof(s, [s.index[-1] - pd.DateOffset(weeks=weeks)])[0]
     v = float(change(kind, s.iloc[-1], base))
     return None if np.isnan(v) else v
+
+
+def log_ticks(vmin, vmax, steps=LOG_TICK_STEPS):
+    """Etichetele unei axe pe scară logaritmică între vmin și vmax: valorile 1, 2, 5 × 10^k din interval.
+    Sub 3 etichete se adaugă și 3 × 10^k, ca axa să aibă repere. Listă goală dacă intervalul nu e valid (≤ 0, NaN)."""
+    try:
+        lo, hi = float(vmin), float(vmax)
+    except (TypeError, ValueError):
+        return []
+    if not (np.isfinite(lo) and np.isfinite(hi)) or lo <= 0 or hi < lo:
+        return []
+
+    def _pick(st):
+        out = []
+        for k in range(int(np.floor(np.log10(lo))), int(np.floor(np.log10(hi))) + 1):
+            out += [m * 10.0 ** k for m in st if lo <= m * 10.0 ** k <= hi]
+        return out
+
+    ticks = _pick(steps)
+    if len(ticks) < 3:
+        ticks = _pick(sorted(set(steps) | {3}))
+    return ticks

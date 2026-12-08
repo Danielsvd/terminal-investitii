@@ -30,8 +30,11 @@ def test_change_pp_si_log():
     assert xa.change("log", 110.0, 100.0) == pytest.approx(100 * math.log(1.1))      # 9,531 %
     assert np.isnan(xa.change("log", 110.0, 0.0))                                      # preț 0 = eroare, nu randament
     assert np.isnan(xa.change("log", -1.0, 100.0))
+    assert xa.change("pct", 110.0, 100.0) == pytest.approx(10.0)                         # randament simplu
+    assert xa.change("pct", 3796.0, 4439.0) == pytest.approx(-14.4852, abs=1e-4)
+    assert np.isnan(xa.change("pct", 110.0, 0.0))
     with pytest.raises(ValueError):
-        xa.change("pct", 1.0, 1.0)
+        xa.change("ret", 1.0, 1.0)
 
 
 def test_window_changes_ferestre_fara_suprapunere():
@@ -89,3 +92,15 @@ def test_change_weeks():
     assert xa.change_weeks(y, "log") == pytest.approx(100 * math.log(121 / 99))
     assert xa.change_weeks(y.iloc[:5], "log") is None                                   # istoric prea scurt
     assert xa.change_weeks(None, "pp") is None
+
+
+def test_change_weeks_pct():
+    x, y = _three_windows()
+    assert xa.change_weeks(y, "pct") == pytest.approx(100 * (121 / 99 - 1))                # 22,22 %
+
+
+def test_log_ticks():
+    assert xa.log_ticks(620, 5600) == [1000.0, 2000.0, 5000.0]                              # aur 2007–2026
+    assert xa.log_ticks(1300, 26000) == [2000.0, 5000.0, 10000.0, 20000.0]                  # Nasdaq 2009–2026
+    assert xa.log_ticks(1100, 4000) == [2000.0, 3000.0]                                     # sub 3 etichete: se adaugă 3
+    assert xa.log_ticks(0, 100) == [] and xa.log_ticks(None, 5) == [] and xa.log_ticks(10, 5) == []
