@@ -34,6 +34,9 @@ DOLLAR_PERIODS = (("2006–2019", "2006-01-01", "2019-12-31"), ("2020–azi", "2
 # §3: NFCI pe istoric (Chicago Fed, săptămânal, din 1971). Fără pereche, deci fără corelații: doar poziția pe istoric.
 NFCI_START = pd.Timestamp("1971-01-01")
 NFCI_WINDOW_WEEKS = 52
+# NFCI față de S&P 500: perioade pe decenii (regimuri de dobânzi diferite), plus după 2020.
+NFCI_SP_PERIODS = (("1971–1999", "1971-01-01", "1999-12-31"), ("2000–2019", "2000-01-01", "2019-12-31"),
+                   ("2020–azi", "2020-01-01", None), ("Tot eșantionul", "1971-01-01", None))
 
 # §4: raportul cupru/aur față de randamentul pe 10 ani. Împărțirea la 2022, ca la §1: aurul urcat de cumpărările
 # băncilor centrale a tras raportul în jos fără ca randamentele să scadă.

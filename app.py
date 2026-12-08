@@ -4119,7 +4119,7 @@ LIQ_GUIDE = """
 XA_FRED_DAYS = 7600              # ~20,8 ani: din 2006 (constantă, ca cheia de cache să nu se schimbe zilnic)
 XA_YAHOO_START = "2006-06-01"
 XA_REAL_CODES = ("DFII10", "T5YIFR")
-XA_REAL_YAHOO = ("GC=F", "^IXIC")
+XA_REAL_YAHOO = ("GC=F", "^IXIC", "^GSPC")
 XA_HELP = {
     "real": "Randamentul titlurilor de stat SUA pe 10 ani protejate la inflație (TIPS), FRED DFII10, zilnic: dobânda "
             "peste inflație pe care o primește un investitor. Δ = schimbarea pe 13 săptămâni, în puncte procentuale.",
@@ -4128,6 +4128,8 @@ XA_HELP = {
     "gold": "Aur, contractul futures cel mai apropiat de scadență (Yahoo GC=F), USD/uncie, ultima închidere. "
             "Δ = randamentul simplu pe 13 săptămâni, în % (prețul de azi ÷ prețul de acum 13 săptămâni − 1). Corelațiile "
             "din tabel folosesc randamentul logaritmic, care se adună corect între ferestre.",
+    "sp500": "S&P 500 (Yahoo ^GSPC), indice de preț al pieței americane întregi, fără dividende. Δ = randamentul "
+             "simplu pe 13 săptămâni, în %. Comparat cu Nasdaq arată dacă dobânda reală lovește mai tare tehnologia.",
     "nasdaq": "Nasdaq Composite (Yahoo ^IXIC), indice de preț, fără dividende. Δ = randamentul simplu pe 13 săptămâni, "
               "în % (valoarea de azi ÷ valoarea de acum 13 săptămâni − 1). Corelațiile din tabel folosesc randamentul logaritmic.",
 }
@@ -4231,21 +4233,24 @@ def _render_xa_real_rate():
     cards = [("Dobânda reală 10 ani", "DFII10", "pp", " %", 2, "real"),
              ("Inflația așteptată 5y5y", "T5YIFR", "pp", " %", 2, "be"),
              ("Aur (USD/uncie)", "GC=F", "pct", "", 0, "gold"),
-             ("Nasdaq Composite", "^IXIC", "pct", "", 0, "nasdaq")]
-    for col, (label, key, kind, unit, dec, hk) in zip(st.columns(4), cards):
+             ("Nasdaq Composite", "^IXIC", "pct", "", 0, "nasdaq"),
+             ("S&P 500", "^GSPC", "pct", "", 0, "sp500")]
+    for col, (label, key, kind, unit, dec, hk) in zip(st.columns(5), cards):
         val, when = _last(d[key])
         col.metric(label, format_ro(val, dec, unit), _xa_delta(xa_calc.change_weeks(d[key], kind), kind),
                    delta_color="off", delta_arrow="off", help=XA_HELP[hk])
         col.caption(f"{when} · Δ pe 13 săptămâni")
 
-    panels = [(2, "GC=F", "Aur", "#E3B341", "%{y:,.0f} USD"), (3, "^IXIC", "Nasdaq", "#3FB950", "%{y:,.0f}")]
-    if all(d[k] is None for k in ("DFII10", "T5YIFR", "GC=F", "^IXIC")):
+    panels = [(2, "GC=F", "Aur", "#E3B341", "%{y:,.0f} USD"), (3, "^IXIC", "Nasdaq", "#3FB950", "%{y:,.0f}"),
+              (4, "^GSPC", "S&P 500", "#A371F7", "%{y:,.0f}")]
+    if all(d[k] is None for k in ("DFII10", "T5YIFR", "GC=F", "^IXIC", "^GSPC")):
         st.info("Seriile nu au putut fi citite acum (FRED și Yahoo): N/A.")
     else:
-        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
+        fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.06,
                             subplot_titles=("Dobânda reală 10 ani și inflația așteptată 5y5y (%)",
                                             "Aur, GC=F (USD/uncie, scară logaritmică)",
-                                            "Nasdaq Composite (indice de preț, scară logaritmică)"))
+                                            "Nasdaq Composite (indice de preț, scară logaritmică)",
+                                            "S&P 500 (indice de preț, scară logaritmică)"))
         for key, name, colr in (("DFII10", "Dobânda reală 10 ani", "#3987e5"), ("T5YIFR", "Inflația așteptată 5y5y", "#d95926")):
             if d[key] is not None:
                 w = xa_calc.weekly(d[key])
@@ -4264,23 +4269,23 @@ def _render_xa_real_rate():
                                          hovertemplate=name + " %{x|%d.%m.%Y}: " + fmt + "<extra></extra>"), row=row, col=1)
         fig.add_hline(y=0, line=dict(color="#8B949E", dash="dot", width=1), row=1, col=1)
         _xa_recession_bands(fig, d["USREC"], start)
-        fig.update_layout(height=660, margin=dict(l=0, r=0, t=50, b=0), template="plotly_dark",
+        fig.update_layout(height=860, margin=dict(l=0, r=0, t=50, b=0), template="plotly_dark",
                           paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', hovermode="x unified",
-                          legend=dict(orientation="h", yanchor="bottom", y=1.04, x=0))
+                          legend=dict(orientation="h", yanchor="bottom", y=1.03, x=0))
         fig.update_yaxes(gridcolor='#30363D')
         plot_ro(fig, width='stretch', key="xa_real_chart")
-        st.caption("Sursa: FRED (DFII10, T5YIFR, USREC), Yahoo (GC=F, ^IXIC, auto_adjust=False). Valori săptămânale "
+        st.caption("Sursa: FRED (DFII10, T5YIFR, USREC), Yahoo (GC=F, ^IXIC, ^GSPC, auto_adjust=False). Valori săptămânale "
                    "(ultima zi de vineri). Benzile gri: recesiunile NBER. Linia punctată: 0 %.")
 
-    if d["DFII10"] is not None and (d["GC=F"] is not None or d["^IXIC"] is not None):
+    if d["DFII10"] is not None and any(d[k] is not None for k in ("GC=F", "^IXIC", "^GSPC")):
         st.markdown("**Cât de mult au mers împreună** (dobânda reală față de fiecare activ; schimbări pe 13 săptămâni, "
                     "ferestre care nu se suprapun)")
         rows = {name: xa_calc.correlations(d["DFII10"], d[key], "pp", "log", xa_calc.REAL_RATE_PERIODS)
-                for name, key in (("Aur", "GC=F"), ("Nasdaq", "^IXIC")) if d[key] is not None}
+                for name, key in (("Aur", "GC=F"), ("Nasdaq", "^IXIC"), ("S&P 500", "^GSPC")) if d[key] is not None}
         _xa_corr_table(rows, "schimbarea dobânzii reale (pp)")
     if errors:
         st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, panelurile sau corelațiile lor apar N/A sau lipsesc).")
-    with st.expander("📖 Cum citești dobânda reală față de aur și Nasdaq", expanded=False):
+    with st.expander("📖 Cum citești dobânda reală față de aur, Nasdaq și S&P 500", expanded=False):
         st.markdown(XA_REAL_GUIDE)
 
 
@@ -4290,14 +4295,17 @@ XA_REAL_GUIDE = """
   departe în viitor (multe companii din Nasdaq) au, în teorie, de suferit.
 - **Inflația așteptată 5y5y (portocaliu):** ce inflație vede piața pe termen lung. Apare ca **context**, nu intră
   în corelații: arată dacă o mișcare a dobânzii nominale vine din dobânda reală sau din așteptările de inflație.
-- **Tabelul de corelații:** semnul așteptat istoric e negativ pentru ambele active. Perioadele sunt separate la 2022
+- **S&P 500 (panelul 4):** piața americană întreagă. Pe lângă tehnologie are bănci, energie și consum, care reacționează
+  mai puțin la dobânda reală (băncilor le pot prinde bine dobânzile mai mari). Dacă Nasdaq e mai sensibil decât S&P 500
+  (corelație mai negativă), dobânda reală lovește mai tare companiile de creștere decât piața întreagă.
+- **Tabelul de corelații:** semnul așteptat istoric e negativ pentru toate trei. Perioadele sunt separate la 2022
   pentru că de atunci aurul a urcat odată cu dobânda reală (pus de analiști pe seama cumpărărilor băncilor centrale).
   Cifrele arată dacă ruptura se vede în date; aplicația nu o presupune.
 
 **Limite**
 - GC=F e contractul futures cel mai apropiat de scadență, legat în serie de Yahoo: la fiecare schimbare de contract
   apar mici salturi. Pe ferestre de 13 săptămâni efectul e mic, dar nu e zero.
-- ^IXIC e indice de preț, fără dividende.
+- ^IXIC și ^GSPC sunt indici de preț, fără dividende.
 - În toamna lui 2008 TIPS au fost greu de tranzacționat, iar dobânda reală a sărit din motive tehnice, nu economice.
 - Corelația e calculată pe aceleași date pe care le vezi (în eșantion), nu dovedește cauzalitate și nu e un semnal.
 """
@@ -4479,8 +4487,12 @@ XA_NFCI_HELP = {
 }
 
 
+XA_NFCI_SP_START = "1970-06-01"  # S&P 500 de la Yahoo, ca să acopere NFCI din 1971
+
+
 def get_nfci_data():
-    """Seriile pentru §3: dict cod → serie sau None (NFCI, ANFCI, sub-indicii, USREC din 1970) și lista de erori."""
+    """Seriile pentru §3: dict cod → serie sau None (NFCI, ANFCI, sub-indicii, USREC din 1970, S&P 500 din 1970)
+    și lista de erori."""
     out, errors = {}, []
     for code in XA_NFCI_CODES + ("USREC",):
         try:
@@ -4490,6 +4502,15 @@ def get_nfci_data():
         except Exception as exc:  # FRED: rețea, cod inexistent, serie goală
             logger.warning("get_nfci_data %s: %s", code, exc)
             out[code], errors = None, errors + [f"FRED {code}"]
+    try:
+        closes = get_crossasset_yahoo(("^GSPC",), start=XA_NFCI_SP_START)
+    except Exception as exc:  # Yahoo: rețea, limită, simbol fără date
+        logger.warning("get_crossasset_yahoo ^GSPC (NFCI): %s", exc)
+        closes = None
+    spx = closes["^GSPC"].dropna() if closes is not None and "^GSPC" in closes.columns else pd.Series(dtype="float64")
+    out["^GSPC"] = spx if len(spx) else None
+    if out["^GSPC"] is None:
+        errors.append("Yahoo ^GSPC")
     return out, errors
 
 
@@ -4522,9 +4543,10 @@ def _render_xa_nfci():
     if all(d[c] is None for c in XA_NFCI_CODES):
         st.info("Seriile NFCI nu au putut fi citite acum de la FRED: N/A.")
     else:
-        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.55, 0.45],
+        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07, row_heights=[0.4, 0.3, 0.3],
                             subplot_titles=("NFCI și NFCI ajustat (0 = media istorică; peste 0 = mai strânse)",
-                                            "Sub-indicii: risc, credit, levier"))
+                                            "Sub-indicii: risc, credit, levier",
+                                            "S&P 500 (indice de preț, scară logaritmică)"))
         lines = [(1, "NFCI", "#3987e5", 1.8), (1, "ANFCI", "#d95926", 1.4),
                  (2, "NFCIRISK", "#F85149", 1.3), (2, "NFCICREDIT", "#E3B341", 1.3), (2, "NFCILEVERAGE", "#3FB950", 1.3)]
         for row, code, colr, wd in lines:
@@ -4535,15 +4557,24 @@ def _render_xa_nfci():
             name = XA_NFCI_NAMES[code]
             fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name=name, line=dict(color=colr, width=wd),
                                      hovertemplate=name + " %{x|%d.%m.%Y}: %{y:.2f}<extra></extra>"), row=row, col=1)
+        if d["^GSPC"] is not None:
+            w = xa_calc.weekly(d["^GSPC"])
+            w = w[w.index >= start]
+            ticks = xa_calc.log_ticks(w.min(), w.max()) if len(w) else []
+            fig.add_trace(go.Scatter(x=w.index, y=w.values, mode="lines", name="S&P 500", line=dict(color="#A371F7", width=1.4),
+                                     hovertemplate="S&P 500 %{x|%d.%m.%Y}: %{y:,.0f}<extra></extra>"), row=3, col=1)
+            fig.update_yaxes(type="log", tickvals=ticks or None, ticktext=[format_ro(t, 0) for t in ticks] or None,
+                             row=3, col=1)
         for row in (1, 2):
             fig.add_hline(y=0, line=dict(color="#8B949E", dash="dot", width=1), row=row, col=1)
         _xa_recession_bands(fig, d["USREC"], start)
-        fig.update_layout(height=620, margin=dict(l=0, r=0, t=50, b=0), template="plotly_dark",
+        fig.update_layout(height=820, margin=dict(l=0, r=0, t=50, b=0), template="plotly_dark",
                           paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', hovermode="x unified",
                           legend=dict(orientation="h", yanchor="bottom", y=1.04, x=0))
         fig.update_yaxes(gridcolor='#30363D')
         plot_ro(fig, width='stretch', key="xa_nfci_chart")
-        st.caption("Sursa: FRED (NFCI, ANFCI, NFCIRISK, NFCICREDIT, NFCILEVERAGE, USREC), Chicago Fed. Valori săptămânale "
+        st.caption("Sursa: FRED (NFCI, ANFCI, NFCIRISK, NFCICREDIT, NFCILEVERAGE, USREC), Chicago Fed; Yahoo (^GSPC, "
+                   "auto_adjust=False). Valori săptămânale "
                    "(săptămâna se încheie vineri). Benzile gri: recesiunile NBER. Linia punctată: 0 = media istorică.")
 
     rows = []
@@ -4569,6 +4600,11 @@ def _render_xa_nfci():
         "N": st.column_config.Column(alignment=XA_TABLE_VALUE_ALIGN, help="Numărul de săptămâni din serie."),
     })
     st.caption("Statistică descriptivă pe istoricul publicat azi, fără interpretare de semnal.")
+    if d["NFCI"] is not None and d["^GSPC"] is not None:
+        st.markdown("**Cât de mult au mers împreună** (NFCI față de S&P 500; schimbări pe 13 săptămâni, ferestre care "
+                    "nu se suprapun)")
+        _xa_corr_table({"S&P 500": xa_calc.correlations(d["NFCI"], d["^GSPC"], "pp", "log", xa_calc.NFCI_SP_PERIODS)},
+                       "schimbarea NFCI (abateri standard)")
     if errors:
         st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, liniile sau rândurile lor apar N/A sau lipsesc).")
     with st.expander("📖 Cum citești NFCI", expanded=False):
@@ -4587,6 +4623,10 @@ XA_NFCI_GUIDE = """
   - **Credit:** condițiile de credit pentru companii și populație.
   - **Levier:** datoria și capitalul propriu în sistem. Se mișcă lent și poate sta ani întregi sub sau peste 0; o
     valoare negativă lungă nu înseamnă automat că riscul e mic.
+- **S&P 500 (panelul 3) și tabelul de corelații:** semnul așteptat e **negativ**: când condițiile se strâng (NFCI urcă),
+  bursa scade de obicei în același trimestru. O parte din legătură e **mecanică**: NFCI conține și indicatori ai pieței
+  de acțiuni (volatilitate), deci o scădere a bursei urcă singură NFCI. Cifra arată cât de strâns au mers împreună,
+  nu că NFCI anticipează bursa.
 
 **Limite**
 - NFCI se **re-estimează în fiecare săptămână pe tot istoricul**: valorile vechi de pe grafic nu sunt cele care se
@@ -4709,7 +4749,7 @@ XA_COPPER_GUIDE = """
 """
 
 
-XA_CHARTS = {"Dobânda reală → aur și Nasdaq": _render_xa_real_rate,
+XA_CHARTS = {"Dobânda reală → aur, Nasdaq și S&P 500": _render_xa_real_rate,
              "Dolarul → piețe emergente și leu": _render_xa_dollar,
              "Condițiile financiare (NFCI)": _render_xa_nfci,
              "Cupru/aur → randamentul pe 10 ani": _render_xa_copper_gold}
