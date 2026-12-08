@@ -137,3 +137,13 @@ def test_history_position():
     assert pos["n_window"] == 52 and pos["above0"] == 11
     empty = xa.history_position(None)
     assert empty["n"] == 0 and empty["percentile"] is None and empty["above0"] is None
+
+
+def test_ratio_cupru_aur():
+    d = pd.to_datetime(["2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08"])
+    copper = pd.Series([5.40, 5.50, 5.60, -1.0], index=d)                # USD/livră; −1 = eroare de date
+    gold = pd.Series([3700.0, 3750.0, 3800.0], index=d[[0, 2, 3]])        # USD/uncie; 04.12 lipsește
+    r = xa.ratio(copper, gold, xa.COPPER_GOLD_SCALE)
+    assert list(r.index) == list(d[[0, 2]])                                # 04.12 fără aur, 08.12 cupru invalid
+    assert r.tolist() == pytest.approx([5.40 / 3700 * 1000, 5.60 / 3750 * 1000])   # 1,459459 și 1,493333
+    assert xa.ratio(None, gold).empty
