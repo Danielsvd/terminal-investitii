@@ -3846,7 +3846,8 @@ def render_cycle_section():
         fig.update_yaxes(gridcolor='#30363D')
         plot_ro(fig, width='stretch', key="cycle_chart")
         st.caption("Sursa: FRED (CFNAIMA3, SAHMREALTIME, DGS10, DGS3MO, USREC). Linii roșii întrerupte: CFNAI −0,70 și "
-                   "Sahm 0,50 pp. Banda gri de pe primul panel: ±0,10 (la trend). Linia punctată: panta 0.")
+                   "Sahm 0,50 pp. Pe primul panel, banda ±0,10 (la trend) apare ca o linie gri subțire pe 0: "
+                   "scala e întinsă de 2020 (−7…+4). Linia punctată: panta 0.")
     if cyc_err:
         st.warning("Fără date acum: " + ", ".join(cyc_err) + " (cardurile și panelurile lor apar N/A sau lipsesc).")
 
