@@ -313,7 +313,8 @@ class FakeTickers:
 
 
 FRED_DAILY = {"DFEDTARL": 4.25, "DFEDTARU": 4.50, "DFF": 4.33, "DGS3MO": 4.20, "DGS2": 3.90, "DGS10": 4.40, "BAMLH0A0HYM2": 3.10, "BAMLC0A0CM": 0.85,
-             "DFII10": 1.90, "T5YIFR": 2.25, "DTWEXBGS": 121.0, "RRPONTSYD": 0.7, "BAA10Y": 1.80}
+             "DFII10": 1.90, "T5YIFR": 2.25, "DTWEXBGS": 121.0, "RRPONTSYD": 0.7, "BAA10Y": 1.80,
+             "DCOILBRENTEU": 78.0, "T5YIE": 2.30}
 
 
 def fake_fred(code, source, start, end):
@@ -1261,6 +1262,18 @@ def main():
             _xa_aligned(at, ["S&P 500: corelație", "S&P 500: N"])
             print("Legături credit, corelații:", xr_t.values.tolist())
             assert not any("FRED BAA10Y" in str(e.value) for e in at.warning), "BAA10Y lipsă în smoke"
+            # §6 petrol: 4 carduri cu valori, tabelul cu 3 perechi și 4 perioade, aliniat
+            at.radio(key="xa_choice").set_value("Petrol Brent → inflație, S&P 500 și Petrom").run()
+            check(at, "4. Piață Globală legături petrol")
+            xo_m = {m.label: str(m.value) for m in at.metric if m.label in (
+                "Brent spot (USD/baril)", "Inflația așteptată 5 ani", "OMV Petrom (lei, ajustat)")}
+            print("Legături petrol, carduri:", xo_m)
+            assert len(xo_m) == 3 and all(v != "N/A" for v in xo_m.values()), xo_m
+            xo_t = next((getattr(d.value, "data", d.value) for d in at.dataframe if {"Inflația așteptată: corelație", "OMV Petrom: N"} <= set(
+                getattr(getattr(d.value, "data", d.value), "columns", []))), None)
+            assert xo_t is not None and list(xo_t["Perioada"]) == ["1988–2007", "2008–2019", "2020–azi", "Tot eșantionul"], xo_t
+            _xa_aligned(at, ["Inflația așteptată: corelație", "S&P 500: N", "OMV Petrom: N"])
+            print("Legături petrol, corelații:", xo_t.values.tolist())
             at.radio(key="xa_choice").set_value("Dobânda reală → aur, Nasdaq și S&P 500").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"
