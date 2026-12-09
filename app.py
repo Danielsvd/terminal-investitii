@@ -75,6 +75,7 @@ from data import pilon2 as pilon2_data
 from analytics import sec_13f, sec_view, insiders, schedule13
 from data import sec_edgar, sec_funds, cusip_map, sec_insiders, sec_ownership
 from data import sec_xbrl
+from data import series_store
 from analytics import xbrl_facts
 from data.ucits import ucits_for, ucits_symbols, ucits_currency
 from analytics import events as events_calc
@@ -3756,6 +3757,30 @@ def get_fred_macro_data():
 # claude/propunere_directia_lichiditate_2026-12-08.md (plus cererile de șomaj ICSA și inflația așteptată 5y5y).
 # ==================================================================================================
 DIRECTION_FRED_DAYS = 4400       # ~12 ani: 10 ani pentru σ plus 12 luni pentru ratele an/an
+# Alinierea tabelelor din „4. Piață Globală” (cererea lui Daniel, 08–09.12.2026): prima coloană (eticheta rândului) și
+# coloanele cu text lung la stânga, toate celelalte (cifre, procente, date, N) centrate, ca valorile să stea una sub alta.
+# Implicit, Streamlit pune textul la stânga și numerele la dreapta.
+DF_LEFT_TEXT_COLUMNS = {"Bază", "Notă", "Indicator", "Sursă", "Publicare", "Actualizează în tabelul de mai jos", "Sector"}
+
+
+def aligned_column_config(data, column_config=None):
+    """column_config cu `alignment` pe fiecare coloană; păstrează ce era deja setat (de ex. `help`).
+    `data`: DataFrame sau Styler."""
+    frame = data if isinstance(data, pd.DataFrame) else data.data      # Styler → DataFrame-ul de sub el
+    cols = [str(c) for c in frame.columns]
+    out = dict(column_config or {})
+    for i, c in enumerate(cols):
+        cfg = dict(out.get(c) or {})
+        cfg["alignment"] = "left" if (i == 0 or c in DF_LEFT_TEXT_COLUMNS) else "center"
+        out[c] = cfg
+    return out
+
+
+def st_dataframe_aligned(data, column_config=None, **kwargs):
+    """st.dataframe cu alinierea de mai sus."""
+    return st.dataframe(data, column_config=aligned_column_config(data, column_config), **kwargs)
+
+
 DIRECTION_HELP = {
     "Valoare": "Ultima observație publicată. Ratele „an/an” = nivelul lunii ÷ nivelul aceleiași luni de anul trecut − 1. "
                "Cererile de șomaj: media pe 28 de zile (4 săptămâni), în mii.",
@@ -3819,7 +3844,7 @@ def render_direction_section():
         return (f"color: {DF_UP}; font-weight: bold" if v == "favorabil"
                 else f"color: {DF_DOWN}; font-weight: bold" if v == "nefavorabil" else "")
 
-    st.dataframe(view.style.map(_color, subset=["Efect"]), width='stretch', hide_index=True,
+    st_dataframe_aligned(view.style.map(_color, subset=["Efect"]), width='stretch', hide_index=True,
                  height=(len(view) + 1) * 35 + 3,
                  column_config={c: st.column_config.Column(help=h) for c, h in DIRECTION_HELP.items()})
     better, worse, with_data = direction_calc.summary(t)
@@ -4077,7 +4102,7 @@ def render_liquidity_section():
     if len(liq) and spx is not None and len(spx):
         rows = liquidity_calc.correlations(liq, spx)
         st.markdown("**Cât de mult au mers împreună** (schimbări pe 13 săptămâni, ferestre care nu se suprapun)")
-        st.dataframe(pd.DataFrame({
+        st_dataframe_aligned(pd.DataFrame({
             "Perioada": [r["Perioada"] for r in rows],
             "Corelație": [("N/A" if r["corr"] is None else format_ro(r["corr"], 2)) for r in rows],
             "Ferestre (N)": [r["n"] for r in rows],
@@ -4337,9 +4362,18 @@ XA_DOLLAR_HELP = {
 def _ecb_fx_daily(key, start_period):
     """Un curs de referință BCE zilnic de la `start_period`: doar datele (detail=dataonly), fără atributele care
     umflă răspunsul. Eroare HTTP, timeout sau serie goală → excepție (nu intră în cache)."""
-    resp = requests.get(ECB_DATA_URL.format(key=key), timeout=XA_ECB_FX_TIMEOUT,
-                        params={"startPeriod": start_period, "detail": "dataonly", "format": "csvdata"})
-    resp.raise_for_status()
+    params = {"startPeriod": start_period, "detail": "dataonly", "format": "csvdata"}
+    for attempt in (1, 2):             # o singură reîncercare, la erori trecătoare (503 de pe 09.12.2026, timeout)
+        try:
+            resp = requests.get(ECB_DATA_URL.format(key=key), timeout=XA_ECB_FX_TIMEOUT, params=params)
+            resp.raise_for_status()
+            break
+        except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if attempt == 2 or (status is not None and status < 500):
+                raise
+            logger.warning("_ecb_fx_daily %s: încercarea 1 a eșuat (%r), reîncerc", key, exc)
+            time.sleep(3)
     ser = parse_ecb_series(resp.text)
     if ser.empty:
         raise ValueError(f"BCE {key}: fără observații")
@@ -4366,16 +4400,25 @@ def get_dollar_data():
     out["EEM"] = eem if len(eem) else None
     if out["EEM"] is None:
         errors.append("Yahoo EEM")
-    fx = {}
+    fx, notes = {}, []
     for name, key in XA_ECB_FX_KEYS.items():
         try:
             fx[name] = _ecb_fx_daily(key, XA_ECB_FX_START)
-        except Exception as exc:  # BCE: rețea, timeout, cheie greșită, serie goală
+            series_store.save_series(key, fx[name])
+        except Exception as exc:  # BCE: rețea, timeout, 5xx, cheie greșită, serie goală
             logger.warning("get_dollar_data BCE %s: %r", key, exc)
-            fx[name], errors = None, errors + [f"BCE {key} ({type(exc).__name__}: {str(exc)[:80]})"]
+            saved = series_store.load_series(key)
+            reason = f"{type(exc).__name__}: {str(exc)[:60]}"
+            if saved is not None:
+                fx[name] = saved
+                notes.append(f"BCE {key} indisponibil acum ({reason}); se folosesc cursurile salvate la ultima citire "
+                             f"reușită, până la {saved.index[-1]:%d.%m.%Y}.")
+            else:
+                fx[name], errors = None, errors + [f"BCE {key} ({reason})"]
     usdron = (xa_calc.cross_rate(fx["EURRON"], fx["EURUSD"])
               if fx["EURRON"] is not None and fx["EURUSD"] is not None else pd.Series(dtype="float64"))
     out["USDRON"] = usdron if len(usdron) else None
+    out["_notes"] = notes
     return out, errors
 
 
@@ -4408,7 +4451,8 @@ def _render_xa_dollar():
         fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
                             subplot_titles=("Dolarul larg, indicele Fed (ian. 2006 = 100)",
                                             "EEM, piețe emergente (USD, scară logaritmică)",
-                                            "USD/RON, lei pentru 1 dolar (BCE)"))
+                                            "USD/RON, lei pentru 1 dolar (BCE)" + ("" if d["USDRON"] is not None
+                                                                                   else " — N/A acum")))
         panels = [(1, "DTWEXBGS", "Dolarul larg", "#3987e5", "%{y:.2f}", False),
                   (2, "EEM", "EEM", "#3FB950", "%{y:.2f} USD", True),
                   (3, "USDRON", "USD/RON", "#d95926", "%{y:.4f} lei", False)]
@@ -4444,6 +4488,8 @@ def _render_xa_dollar():
         rows = {name: xa_calc.correlations(d["DTWEXBGS"], d[key], "log", "log", xa_calc.DOLLAR_PERIODS)
                 for name, key in (("EEM", "EEM"), ("USD/RON", "USDRON")) if d[key] is not None}
         _xa_corr_table(rows, "randamentul logaritmic al dolarului larg")
+    for note in d.get("_notes", []):
+        st.info("ℹ️ " + note)
     if errors:
         st.warning("Fără date acum: " + ", ".join(errors) + " (cardurile, panelurile sau corelațiile lor apar N/A sau lipsesc).")
     with st.expander("📖 Cum citești dolarul față de piețele emergente și leu", expanded=False):
@@ -9776,7 +9822,7 @@ def main():
             pp = macro_pillars[key]
             pillar_rows.append({"Pilon": macro_calc.MACRO_NAMES[key], "Pondere %": weight,
                                 "Scor": pp["score"], "Bază": pp["detail"]})
-        st.dataframe(
+        st_dataframe_aligned(
             pd.DataFrame(pillar_rows).style.format({"Pondere %": lambda v: f"{v:.0f}%",
                                                     "Scor": lambda v: f"{ro(v):.0f}"}, na_rep="N/A"),
             hide_index=True, width='stretch',
@@ -9821,7 +9867,7 @@ def main():
                                  "Data": r["date"], "Trend": None if r["trend_n"] is None else f"{r['trend_n']}/3",
                                  "Momentum 12-1": r["momentum"], "Scor moment": r["score"], "De la maximul pe 52 săpt.": r["from_high"]})
             st.markdown("**Regimul tehnic** (aceeași regulă ca eticheta „Moment” din Analiză Companie)")
-            st.dataframe(
+            st_dataframe_aligned(
                 text_frame(pd.DataFrame(reg_rows), {
                     "Ultima închidere": lambda v: format_ro(v, 2), "Data": lambda d: f"{d:%d.%m.%Y}",
                     "Trend": str, "Momentum 12-1": pct1, "Scor moment": lambda v: f"{ro(v):.0f}",
@@ -9846,7 +9892,7 @@ def main():
                 ret_rows.append({"Piață": name, "Valută": cur, "Randament local": rr["local"],
                                  "Efect curs față de leu": rr["fx"], "Randament în lei": rr["ron"], "Notă": note})
             st.markdown(f"**Randamentul în lei** ({hz})")
-            st.dataframe(
+            st_dataframe_aligned(
                 text_frame(pd.DataFrame(ret_rows), {"Randament local": pct1, "Efect curs față de leu": pct1, "Randament în lei": pct1})
                 .style.map(sign_color, subset=["Randament local", "Efect curs față de leu", "Randament în lei"]),
                 hide_index=True, width='stretch',
@@ -9880,7 +9926,7 @@ def main():
                                                     f"{a_sym} {ro(rr_b['a'] * 100):+.1f}% vs {b_sym} {ro(rr_b['b'] * 100):+.1f}%")
                 br_rows.append(row_b)
             pct_b = lambda v: "N/A" if v is None or pd.isna(v) else f"{ro(v * 100):+.1f} pp"
-            st.dataframe(
+            st_dataframe_aligned(
                 pd.DataFrame(br_rows).style.format({f"Diferență {m_} luni": pct_b for m_ in markets_calc.BREADTH_MONTHS}, na_rep="N/A"),
                 hide_index=True, width='stretch',
                 column_config={f"Diferență {m_} luni": st.column_config.Column(
@@ -9897,7 +9943,7 @@ def main():
         df_rates = pd.DataFrame([{"Piață": r["Piață"], "Indicator": r["Indicator"], "Valoare (%)": r["value"],
                                   "Perioadă": rates_calc.period_label(r["period"]), "Δ 3 luni (pp)": r["d3m"],
                                   "Δ 1 an (pp)": r["d1y"], "Sursă": r["Sursă"]} for r in rate_rows])
-        st.dataframe(
+        st_dataframe_aligned(
             df_rates.style.format({"Valoare (%)": lambda v: "N/A" if v is None or pd.isna(v) else f"{ro(v):.2f}",
                                    "Δ 3 luni (pp)": pp, "Δ 1 an (pp)": pp}, na_rep="N/A"),
             hide_index=True, width='stretch',
@@ -9949,7 +9995,7 @@ def main():
             erp_rows = get_equity_risk_rows()
         pc2 = lambda v: "N/A" if v is None or pd.isna(v) else f"{ro(v):.2f}%"
         # Text gata formatat: st.dataframe arată celulele nule ca „None” chiar cu Styler.format(na_rep=...).
-        st.dataframe(
+        st_dataframe_aligned(
             text_frame(pd.DataFrame([{"Piață": r["Piață"], "Randamentul profiturilor (E/P)": r["ep"], "Titluri de stat 10 ani": r["bond"],
                                       "Prima de risc (pp)": r["gap"], "Bază": r["Bază"]} for r in erp_rows]), {
                 "Randamentul profiturilor (E/P)": pc2, "Titluri de stat 10 ani": pc2,
@@ -10247,7 +10293,7 @@ def main():
             }
                 
             # Afișare tabel profesional
-            st.table(pd.DataFrame(impact_data))
+            st_dataframe_aligned(pd.DataFrame(impact_data), hide_index=True, width='stretch')
 
             # --- ANALIZĂ STRATEGICĂ DUPĂ CAPITALIZARE ---
             col_c1, col_c2 = st.columns(2)
@@ -10590,7 +10636,7 @@ def main():
             if not cal_rows:
                 st.info("Nicio publicare urmărită în următoarele zile.")
             else:
-                st.dataframe(
+                st_dataframe_aligned(
                     pd.DataFrame([{"Data": f"{r['date']:%d.%m.%Y}", "Ziua": r["weekday"],
                                    "Peste": "azi" if r["in_days"] == 0 else ("mâine" if r["in_days"] == 1 else f"{r['in_days']} zile"),
                                    "Publicare": r["label"], "Actualizează în tabelul de mai jos": r["updates"]} for r in cal_rows]),
@@ -10651,7 +10697,7 @@ def main():
                     # Valorile rămân numerice dedesubt (Styler), deci sortarea pe coloană rămâne corectă.
                     val_cols = ['Valoare Curentă', 'Lună Precedentă']
                     count_rows = df_macro.index[df_macro['_simbol'].map(macro_calc.fred_decimals) == 0]
-                    st.dataframe(
+                    st_dataframe_aligned(
                         df_macro[['Indicator', 'Valoare Curentă', 'Lună Precedentă', 'Evoluție (MoM)', 'Evoluție (An/An)']].style
                         .map(color_macro_trend, subset=['Evoluție (MoM)'])
                         .format(ro_spec(',.2f'), subset=val_cols)
@@ -10710,7 +10756,7 @@ def main():
         for col_, title_, key_ in ((col_m1, "📊 Indici Principali", "indices"), (col_m2, "🛢️ Mărfuri (Commodities)", "commodities")):
             with col_:
                 st.subheader(title_)
-                st.dataframe(
+                st_dataframe_aligned(
                     text_frame(gm[key_], {"Preț": lambda v: format_ro(v, 2), "Variație": signed,
                                           "Variație %": signed_pct, "Data": lambda d: f"{d:%d.%m.%Y}"})
                     .style.map(color_signed_txt, subset=['Variație', 'Variație %']),
@@ -10740,7 +10786,7 @@ def main():
             df_fx["Unitate"] = [f"{u} {c}" if c != "XAU" else "1 g" for u, c in zip(df_fx["Unitate"], df_fx["Cod"])]
             pct_fmt = lambda v: "N/A" if v is None or pd.isna(v) else f"{ro(v):+.2f}%"
             # Text gata formatat: st.dataframe arată celulele nule ca „None” chiar cu Styler.format(na_rep=...).
-            st.dataframe(
+            st_dataframe_aligned(
                 text_frame(df_fx.drop(columns=["Cod"]), {
                     "Curs BNR": lambda v: format_ro(v, 4), "Live (Yahoo)": lambda v: format_ro(v, 4),
                     "Data": lambda d: f"{d:%d.%m.%Y}",
@@ -10780,7 +10826,7 @@ def main():
                     if frame_.empty:
                         st.info("Niciun titlu în această listă pentru ultima ședință (sau datele Yahoo lipsesc acum).")
                     else:
-                        st.dataframe(
+                        st_dataframe_aligned(
                             text_frame(frame_, {"Preț": price_ro, "Variație %": signed_pct})
                             .style.map(color_signed_txt, subset=['Variație %']),
                             width='stretch', hide_index=True, column_config=top_help
