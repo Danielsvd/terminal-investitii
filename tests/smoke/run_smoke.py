@@ -1193,6 +1193,18 @@ def main():
             # rotația Nasdaq/Dow pe o lună calendaristică; barometrul refolosește sentimentul de sus (nu rulează FinBERT a doua oară)
             assert any("Trend Rotație (1 lună)" in str(e.value) for e in at.markdown), "rotația nu e pe o lună"
             assert not any("Barometrul de sentiment se actualizează" in str(e.value) for e in at.info), "barometrul a căzut pe excepție"
+            # alinierea (09.12.2026): în TOATE tabelele paginii, fiecare coloană are alinierea setată; prima e la stânga
+            import json as _json_al
+            n_tab = 0
+            for d_ in at.dataframe:
+                cfg_ = _json_al.loads(d_.proto.columns or "{}")
+                df_ = getattr(d_.value, "data", d_.value)
+                cols_ = [str(c) for c in getattr(df_, "columns", [])]
+                missing_ = [c for c in cols_ if "alignment" not in cfg_.get(c, {})]
+                assert not missing_, f"tabel fără aliniere pe coloanele {missing_} (primele coloane: {cols_[:3]})"
+                assert cfg_[cols_[0]]["alignment"] == "left", (cols_[0], cfg_[cols_[0]])
+                n_tab += 1
+            print(f"Piață globală: {n_tab} tabele, toate cu alinierea setată")
             # legături între piețe (08.12.2026, §1): 4 carduri cu valori, tabelul de corelații cu N, fără erori de date
             assert any("Legături între piețe" in str(h.value) for h in at.subheader), "lipsește blocul Legături între piețe"
             xa_m = {m.label: str(m.value) for m in at.metric if m.label in (
