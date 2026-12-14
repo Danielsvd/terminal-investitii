@@ -28,6 +28,14 @@ def test_titlu_la_par_randament_egal_cu_cuponul():
     assert dd.bond_metrics(100.0, np.nan, "2029-01-01", "2026-01-01") is None
 
 
+def test_dobanda_acumulata_pret_curat():
+    # Cupon 6%, plătit la 1 iulie; azi = 1 ianuarie → jumătate de perioadă scursă, acumulat 3. Prețul curat 100 =
+    # plătit 103; randamentul trebuie să fie ~6% (la par), nu ~12% cum ar ieși ignorând dobânda acumulată.
+    m = dd.bond_metrics(100.0, 6.0, "2031-07-01", "2027-01-01")
+    assert m["accrued"] == pytest.approx(3.0, abs=0.05)          # zile / 365,25: 181 de zile ≈ 0,4956 ani
+    assert m["ytm"] == pytest.approx(0.06, abs=1.5e-3)
+
+
 def test_titlu_peste_par_randament_sub_cupon():
     m = dd.bond_metrics(103.78, 6.0, "2032-06-15", "2026-12-14")
     assert m["ytm"] < 0.06 and m["mod_duration"] > 4
