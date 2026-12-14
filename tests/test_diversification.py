@@ -235,3 +235,68 @@ def test_parse_titluri():
     assert df["Symbol"].tolist() == ["R3206AE", "R9"]
     assert df.loc[1, "NominalProxy"] and df.loc[1, "Nominal"] == 100
     assert prob == []
+
+
+# --- Profil SEC, risc istoric, risc pe grupe, explicații (PR 2) ---------------------------------------------------
+def test_sec_country_si_profil():
+    assert dv.sec_country({"addresses": {"business": {"stateOrCountry": "NC", "stateOrCountryDescription": "NC"}}}) \
+        == "United States"
+    assert dv.sec_country({"addresses": {"business": {"stateOrCountry": "G7", "stateOrCountryDescription": "DENMARK"}}}) \
+        == "Denmark"
+    assert dv.sec_country({}) is None
+    subs = {"sic": "6021", "addresses": {"business": {"stateOrCountry": "NC"}}}
+    assert dv.sec_profile(subs, lambda sic: "Financial Services" if sic == "6021" else None) \
+        == ("Financial Services", "United States")
+
+
+def _cadere():
+    """95 de zile +0,1%, apoi 5 zile −2%, −3%, −4%, −5%, −6%."""
+    idx = pd.bdate_range("2026-01-01", periods=100)
+    return pd.Series([0.001] * 95 + [-0.02, -0.03, -0.04, -0.05, -0.06], index=idx)
+
+
+def test_risc_istoric():
+    r = _cadere()
+    h = dv.historical_risk(pd.DataFrame({"A": r}), {"A": 1.0})
+    # cuantila 5% (interpolare liniară): poziția 99 × 0,05 = 4,95 între −0,02 și 0,001 → −0,00005
+    assert h["var"] == pytest.approx(0.00005)
+    assert h["cvar"] == pytest.approx(0.04)                  # media celor 5 zile sub cuantilă
+    drop = 1 - 0.98 * 0.97 * 0.96 * 0.95 * 0.94               # 18,507%
+    assert h["max_dd"] == pytest.approx(drop)
+    assert h["worst_day"] == pytest.approx(-0.06)
+    assert h["worst_week"] == pytest.approx(-drop)
+    assert dv.historical_risk(pd.DataFrame({"A": r.iloc[:30]}), {"A": 1.0}) is None   # eșantion mic
+
+
+def test_risc_istoric_ponderat():
+    r = _cadere()
+    h = dv.historical_risk(pd.DataFrame({"A": r, "B": 0.0 * r}), {"A": 1.0, "B": 1.0})
+    assert h["worst_day"] == pytest.approx(-0.03)            # jumătate din −6%
+
+
+def test_risc_pe_grupe_si_perechi():
+    n = 80
+    a = np.tile([0.01, -0.01, 0.01, -0.01], n // 4)
+    b = np.tile([0.01, 0.01, -0.01, -0.01], n // 4)
+    risk = dv.risk_decomposition(pd.DataFrame({"A": a, "B": b, "C": a}), {"A": 1, "B": 1, "C": 2})
+    grp = dv.risk_by_group(risk, {"A": {"SUA": 1.0}, "B": {"România": 1.0}, "C": {"SUA": 0.5, "România": 0.5}})
+    assert grp["Pondere %"].sum() == pytest.approx(100)
+    assert grp["Contribuție risc %"].sum() == pytest.approx(100)
+    g = grp.set_index("Grupă")["Pondere %"]
+    assert g["SUA"] == pytest.approx(25 + 25) and g["România"] == pytest.approx(25 + 25)
+    pairs = dv.top_correlated_pairs(risk)
+    assert pairs.iloc[0]["Pereche"] == "A – C" and pairs.iloc[0]["Corelație"] == pytest.approx(1.0)
+
+
+def test_text_risc_si_r4_dupa_cauza():
+    n = 80
+    a = np.tile([0.01, -0.01, 0.01, -0.01], n // 4)
+    b = np.tile([0.01, 0.01, -0.01, -0.01], n // 4)
+    risk = dv.risk_decomposition(pd.DataFrame({"A": a, "B": b * 0.1}), {"A": 9, "B": 1})
+    story = " ".join(dv.risk_story(risk, None, 10000, 20000))
+    assert "concentrare" in story and "A singură" in story
+    h = pd.DataFrame({"Symbol": ["A", "B"], "Class": [dv.CLASS_STOCK] * 2, "Currency": ["RON"] * 2, "Value": [9, 1],
+                      "ValueRON": [9000.0, 1000.0], "Issuer": ["A", "B"], "Broker": ["X", "X"],
+                      "Country": ["Romania"] * 2, "Sector": ["Energy"] * 2, "PriceSource": ["", ""]})
+    r4 = [p for p in dv.proposals(h, dv.concentration(h), None, None, None, risk) if p["id"] == "R4"][0]
+    assert "nu e mișcarea împreună" in r4["observatie"]

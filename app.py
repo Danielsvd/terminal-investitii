@@ -64,6 +64,7 @@ from analytics import portfolio as pf_calc
 from analytics import fundamentals as fund
 from analytics import ledger as ledger_calc
 from analytics import diversification as div_calc
+from analytics.sic_sector import sic_sector as sic_to_sector
 from analytics import simulation
 from analytics import options as opt_calc
 from data import portfolio_sheet
@@ -3257,7 +3258,21 @@ def _yahoo_profile(sym):
     """(sector, quoteType, country) din Yahoo, în cache 24 de ore. Eroarea de rețea iese ca excepție (nu intră în cache)."""
     _yf_limiter.wait_if_needed()
     info = yf.Ticker(sym).info or {}
-    return info.get('sector') or None, info.get('quoteType') or None, info.get('country') or None
+    out = (info.get('sector') or None, info.get('quoteType') or None, info.get('country') or None)
+    if not any(out):   # Yahoo a răspuns gol (refuz tăcut): nu se păstrează în cache 24 h
+        raise ValueError(f"Yahoo: profil gol pentru {sym}")
+    return out
+
+
+@st.cache_data(ttl=7 * 86400, show_spinner=False)
+def _sec_profile(sym, user_agent):
+    """(sector, țară) din SEC pentru o acțiune americană: codul SIC → sector, adresa sediului → țară. Cache 7 zile.
+    Rezervă pentru Yahoo, care refuză des `info` de pe Streamlit Cloud. Eroarea iese ca excepție (nu intră în cache)."""
+    client = sec_client(user_agent)
+    cik = sec_insiders.ticker_cik(client, sym)
+    if cik is None:
+        raise ValueError(f"{sym} nu apare în lista SEC")
+    return div_calc.sec_profile(client.get_json(sec_edgar.submissions_url(cik)), sic_to_sector)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -3361,20 +3376,39 @@ def render_diversification():
         closes_last = get_last_closes(missing)
         prices = {s: prices.get(s) or closes_last.get(s) for s in set(symbols) | set(LEDGER_FX_SYMBOLS.values())}
         fx = {cur: prices.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}
-        profiles = {}
+        profiles, prof_src = {}, {}
+        ua = sec_secret("sec_user_agent")
         for sym in symbols:
             if sym.endswith("-USD") or sym in lt:
                 profiles[sym] = {"quote_type": "ETF" if sym in lt else "CRYPTOCURRENCY"}
                 continue
             if sym.endswith(".RO"):
                 profiles[sym] = {"sector": bvb_sector(sym), "country": "Romania", "quote_type": "EQUITY"}
+                prof_src[sym] = "harta BVB"
                 continue
             try:
                 sec, qtype, country = _yahoo_profile(sym)
                 profiles[sym] = {"sector": sec, "quote_type": qtype, "country": country}
+                prof_src[sym] = "Yahoo"
             except Exception as exc:  # yfinance aruncă tipuri diferite (rețea, JSON, HTTP)
                 logger.warning("diversificare, profil %s: %s", sym, exc)
                 profiles[sym] = {}
+            prof = profiles[sym]
+            us_like = "." not in sym and "-" not in sym
+            if us_like and ua and (prof.get("quote_type") or "EQUITY").upper() == "EQUITY" \
+                    and not (prof.get("sector") and prof.get("country")):
+                try:
+                    sec_sec, sec_cty = _sec_profile(sym, ua)
+                    prof["sector"] = prof.get("sector") or sec_sec
+                    prof["country"] = prof.get("country") or sec_cty
+                    prof["quote_type"] = prof.get("quote_type") or "EQUITY"
+                    prof_src[sym] = "SEC (cod SIC)" if sym not in prof_src else prof_src[sym] + " + SEC"
+                except (sec_edgar.EdgarError, ValueError, requests.RequestException) as exc:
+                    logger.warning("diversificare, profil SEC %s: %s", sym, exc)
+        _profiled = [s for s in symbols if s not in lt and not s.endswith("-USD")]
+        missing_sector = sorted(s for s in _profiled if not profiles.get(s, {}).get("sector"))
+        missing_country = sorted(s for s in _profiled if not profiles.get(s, {}).get("country")
+                                 and not s.endswith(".RO"))
         ledger_vals = load_ledger_values()
         ledger_df = ledger_calc.parse_ledger(ledger_vals)[0] if ledger_vals is not None else None
         manual, _ = ledger_calc.parse_manual_prices(load_manual_price_values())
@@ -3401,7 +3435,7 @@ def render_diversification():
 
     # Risc: componenta riscantă, randamente zilnice în lei pe ultimul an
     risky = holdings[holdings["Class"].isin(div_calc.RISKY_CLASSES)]
-    risk, risk_excluded = {"ok": False, "n_obs": 0, "n_assets": 0}, []
+    risk, risk_excluded, hist = {"ok": False, "n_obs": 0, "n_assets": 0}, [], None
     if len(risky) >= 2:
         try:
             closes = _diversification_history(tuple(sorted(risky["Symbol"])))
@@ -3416,6 +3450,7 @@ def render_diversification():
             rets = rets[keep].dropna()
             w = risky.set_index("Symbol")["ValueRON"].to_dict()
             risk = div_calc.risk_decomposition(rets, w, cov_fn=lambda r: simulation.shrunk_covariance(r)[0])
+            hist = div_calc.historical_risk(rets, w) if risk.get("ok") else None
         except (ValueError, KeyError, requests.RequestException) as e:
             logger.warning(f"diversificare, istoric: {e}")
             risk_excluded = sorted(risky["Symbol"])
@@ -3465,6 +3500,9 @@ def render_diversification():
                     "**Proxy:** la acțiuni, valuta țării emitentului; la ETF-uri, defalcarea din tabelul static.")
     with t_reg:
         _div_bar(regions, "Categorie", key="div_reg")
+        if missing_country:
+            st.caption("ℹ️ „N/A” = poziții fără țară (Yahoo nu a răspuns, iar SEC nu a putut completa): "
+                       f"{', '.join(missing_country)}. Nu intră în comparația cu piața globală.")
         st.markdown("**Ce arată:** unde sunt companiile din componenta de acțiuni (acțiuni + ETF-uri defalcate). "
                     "**Proxy:** țara emitentului, nu unde își face veniturile.")
         dev = div_calc.active_deviation(regions, global_region)
@@ -3478,6 +3516,10 @@ def render_diversification():
             st.info("Nu ai acțiuni sau ETF-uri pe acțiuni cu sector cunoscut.")
         else:
             _div_bar(sectors, "Categorie", key="div_sec", labels_ro=div_calc.SECTOR_RO)
+            if missing_sector:
+                st.caption("ℹ️ „N/A” = poziții fără sector (Yahoo nu a răspuns, iar SEC sau harta BVB nu au putut "
+                           f"completa): {', '.join(missing_sector)}.")
+            st.caption("Sursa sectorului: " + "; ".join(f"{s}: {src}" for s, src in sorted(prof_src.items())) + ".")
             st.markdown("**Ce arată:** sectoarele din componenta de acțiuni, cu ETF-urile defalcate. "
                         "**Ciclic** (financiar, materii prime, consum ciclic, imobiliare) câștigă în expansiune; "
                         "**defensiv** (sănătate, consum de bază, utilități) ține mai bine în recesiune; "
@@ -3509,17 +3551,64 @@ def render_diversification():
             st.info(f"Date insuficiente pentru partea de risc: {risk.get('n_obs', 0)} zile comune "
                     f"(minim {div_calc.MIN_RISK_OBS}) și {risk.get('n_assets', 0)} active cu istoric.")
         else:
-            r1, r2, r3 = st.columns(3)
+            risky_ron = float(risky.loc[risky["Symbol"].isin(risk["symbols"]), "ValueRON"].sum())
+            st.markdown("#### Ce spun cifrele")
+            for line in div_calc.risk_story(risk, hist, risky_ron, total):
+                st.markdown(line)
+            r1, r2, r3, r4 = st.columns(4)
             r1.metric("Volatilitate anuală", f"{format_ro(risk['sigma'] * 100, 1)}%", help=DIVERS_HELP["sigma"])
-            r2.metric("Corelație medie", format_ro(risk["avg_corr"], 2), help=DIVERS_HELP["corr"])
-            r3.metric("Zile în eșantion", str(risk["n_obs"]),
+            r2.metric("VaR 95%, 1 zi", f"{format_ro(hist['var'] * risky_ron, 0)} RON" if hist else "N/A",
+                      f"{format_ro(-hist['var'] * 100, 2)}%" if hist else None, delta_color="off", help=DIVERS_HELP["var"])
+            r3.metric("CVaR 95%, 1 zi", f"{format_ro(hist['cvar'] * risky_ron, 0)} RON" if hist and hist['cvar'] else "N/A",
+                      f"{format_ro(-hist['cvar'] * 100, 2)}%" if hist and hist['cvar'] else None, delta_color="off",
+                      help=DIVERS_HELP["cvar"])
+            r4.metric("Scădere maximă, 1 an", f"{format_ro(-hist['max_dd'] * 100, 1)}%" if hist else "N/A",
+                      help=DIVERS_HELP["maxdd"])
+            q1, q2, q3 = st.columns(3)
+            q1.metric("Corelație medie", format_ro(risk["avg_corr"], 2), help=DIVERS_HELP["corr"])
+            q2.metric("Zile în eșantion", str(risk["n_obs"]),
                       help="Zile lucrătoare comune din ultimul an, cu randament pentru toate activele incluse.")
+            q3.metric("Partea riscantă (RON)", format_ro(risky_ron, 0),
+                      help="Acțiuni, ETF-uri, aur și cripto cu istoric suficient: baza tuturor cifrelor de risc. "
+                           "Titlurile de stat și numerarul nu au serie zilnică de preț și nu intră.")
+
+            st.markdown("#### Cine aduce riscul — pe poziții")
             _div_pair_bar(risk["table"], "Simbol", "Pondere %", "Contribuție risc %", "Pondere în bani",
                           "Contribuție la risc", key="div_risk")
-            st.markdown("**Ce arată:** cât din volatilitatea portofoliului vine din fiecare poziție (descompunerea "
-                        "Euler: RCᵢ = wᵢ(Σw)ᵢ / σ²; suma = 100%). O bară albastră mult mai lungă decât cea gri = "
-                        "poziția aduce mai mult risc decât bani. Doar componenta riscantă (acțiuni, ETF-uri, aur, "
-                        "cripto), în lei, covarianță Ledoit-Wolf.")
+            st.caption("Bara albastră mai lungă decât cea gri = poziția aduce mai mult risc decât bani (volatilă sau "
+                       "corelată cu restul). Invers = poziția stabilizează. Suma contribuțiilor = 100%.")
+            rt = risk["table"].copy()
+            for col in ("Pondere %", "Contribuție risc %", "Volatilitate %"):
+                rt[col] = rt[col].map(lambda v: f"{format_ro(v, 1)}%")
+            rt["Risc/Pondere"] = rt["Risc/Pondere"].map(lambda v: f"{format_ro(v, 2)}×")
+            st.dataframe(rt, hide_index=True, use_container_width=True)
+
+            st.markdown("#### Cine aduce riscul — pe piețe")
+            splits = {}
+            for rec in risky.itertuples(index=False):
+                splits[rec.Symbol] = div_calc.group_of(rec.Symbol, rec.Class,
+                                                       div_calc._row_split(rec, "Regiune", lt))
+            grp = div_calc.risk_by_group(risk, splits)
+            _div_pair_bar(grp, "Grupă", "Pondere %", "Contribuție risc %", "Pondere în bani", "Contribuție la risc",
+                          key="div_risk_grp")
+            st.caption("Aceeași descompunere, adunată pe piețe. Un ETF se împarte după defalcarea lui (proxy).")
+
+            st.markdown("#### Perechile cele mai legate")
+            pairs = div_calc.top_correlated_pairs(risk)
+            pairs["Corelație"] = pairs["Corelație"].map(lambda v: format_ro(v, 2))
+            st.dataframe(pairs, hide_index=True, use_container_width=True)
+            st.caption("Corelație peste 0,6 = cele două se mișcă de obicei împreună; pentru diversificare contează ca "
+                       "aproape o singură poziție.")
+            with st.expander("Cum se calculează"):
+                st.markdown(
+                    "- Randamente zilnice în lei (prețul × cursul BNR/Yahoo al zilei), ultimul an calendaristic, doar "
+                    "zile lucrătoare; golurile de calendar între burse se completează înainte, niciodată înapoi.\n"
+                    "- Covarianță Ledoit-Wolf (stabilă pe puține date), anualizată × 252.\n"
+                    "- Contribuția la risc (Euler): RCᵢ = wᵢ(Σw)ᵢ / σₚ².\n"
+                    "- Raport de diversificare: Σwᵢσᵢ / σₚ. Pariuri independente (Meucci): exp(−Σpⱼ ln pⱼ) pe "
+                    "componentele principale.\n"
+                    "- VaR / CVaR istoric și scăderea maximă: ponderile de azi aplicate pe ultimul an (rebalansare "
+                    "zilnică) — nu performanța realizată.")
         if risk_excluded:
             st.caption(f"Fără istoric suficient, deci în afara calculului de risc: {', '.join(risk_excluded)}.")
     with t_brk:
