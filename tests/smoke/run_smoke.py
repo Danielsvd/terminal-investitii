@@ -1080,6 +1080,8 @@ def main():
             assert {"Clase", "Valută", "Regiuni", "Sectoare", "Concentrare", "Risc", "Brokeri"} <= {t.label for t in at.tabs}
             div_caps = " ".join(str(c.value) for c in at.caption)
             assert "Reconciliere:" in div_caps, "Diversificare: lipsește reconcilierea cu registrul"
+            assert any("Diferențe între registru" in str(e.label) for e in at.expander), \
+                "Diversificare: lipsește lista de diferențe registru vs foi"
             print("Diversificare:", str(div_total.value), [str(m.value) for m in at.metric if m.label in
                   ("Emitenți efectivi", "Raport de diversificare", "Pariuri independente")])
             ro_m = next((m for m in at.metric if m.label == "Expunere totală la România"), None)
