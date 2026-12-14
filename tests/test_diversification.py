@@ -337,38 +337,27 @@ def _ledger_frames():
     return valued, cash
 
 
-def test_ledger_inputs_total_equals_ledger_consolidation():
-    from analytics import ledger as L
+def test_ledger_inputs_shapes_ledger_like_sheets():
     valued, cash = _ledger_frames()
     meta = pd.DataFrame([{"Symbol": "R1BOND", "Quantity": 99.0, "Price": 1.0, "Nominal": 100.0, "Currency": "EUR",
                           "Date": "", "NominalProxy": False, "Maturity": pd.Timestamp("2032-06-01"), "Coupon": 6.5}])
-    pf, bonds, cash_in, fixed = dv.ledger_inputs(valued, cash, meta)
-    assert list(pf["Symbol"]) == ["AAA", "BBB.RO"]
-    assert fixed["AAA"][0] == 100.0 and fixed["BBB.RO"][0] == 20.0
+    pf, bonds, cash_in, px = dv.ledger_inputs(valued, cash, meta)
+    assert list(pf["Symbol"]) == ["AAA", "BBB.RO"] and list(pf["Quantity"]) == [10.0, 100.0]
+    assert px["AAA"] == (100.0, "registru (live)")
     # cantitatea titlului vine din registru (10), nu din foaie (99); scadența și cuponul din foaie
     assert bonds.loc[0, "Quantity"] == 10.0 and bonds.loc[0, "Price"] == 102.0 and bonds.loc[0, "Coupon"] == 6.5
     assert len(cash_in) == 2                                  # numerarul 0 nu devine rând
-    fx = {"USD": 4.0, "EUR": 5.0}
-    holdings, problems = dv.value_holdings(pf, bonds, cash_in, prices={}, fx=fx, fixed_prices=fixed)
-    assert problems == []
-    assert holdings["ValueRON"].sum() == pytest.approx(12000.0)
-    # aceeași valoare ca `ledger.consolidate` (cardul „Valoare totală azi”)
-    results = pd.DataFrame([{"Currency": "USD", "MarketValue": 1000.0}, {"Currency": "RON", "MarketValue": 2000.0},
-                            {"Currency": "EUR", "MarketValue": 1020.0}])
-    _, total, _ = L.consolidate(results, cash, fx)
-    assert holdings["ValueRON"].sum() == pytest.approx(total)
-    assert set(holdings.loc[holdings["Symbol"] == "AAA", "PriceSource"]) == {"registru (live)"}
+    # valoarea în lei a acelorași intrări = totalul din registru (12.000 RON, vezi _ledger_frames)
+    holdings, problems = dv.value_holdings(pf, bonds, cash_in, prices={s: p for s, (p, _) in px.items()},
+                                           fx={"USD": 4.0, "EUR": 5.0})
+    assert problems == [] and holdings["ValueRON"].sum() == pytest.approx(12000.0)
 
 
-def test_ledger_inputs_missing_price_is_flagged_not_zero():
+def test_ledger_inputs_missing_price_stays_missing():
     valued, cash = _ledger_frames()
     valued.loc[0, "Price"] = np.nan
-    pf, bonds, cash_in, fixed = dv.ledger_inputs(valued, cash)
-    assert "AAA" not in fixed
-    holdings, problems = dv.value_holdings(pf, bonds, cash_in, prices={}, fx={"USD": 4.0, "EUR": 5.0},
-                                           fixed_prices=fixed)
-    assert "AAA" not in set(holdings["Symbol"])
-    assert any("AAA" in p for p in problems)
+    pf, _, _, px = dv.ledger_inputs(valued, cash)
+    assert "AAA" in set(pf["Symbol"]) and "AAA" not in px  # poziția rămâne (pentru comparație), fără preț inventat
 
 
 def test_sheet_differences_reports_stale_sheets():

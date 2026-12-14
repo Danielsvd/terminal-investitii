@@ -1072,19 +1072,16 @@ def main():
             assert qty.get("TLV.RO") == "80", f"pozițiile nu vin din registrul Tranzactii: {qty}"
             # titlul de stat nu e în foaie: rămâne din registru
             assert qty.get("R9901AE") == "3", f"titlul de stat lipsește din poziții: {qty}"
-            # Diversificarea (din registru; foile doar comparate): secțiunea apare, fără eroare, cu totalul în lei
+            # Diversificarea (foile Portofoliu, Preturi_manuale, Cash): secțiunea apare, fără eroare, cu totalul în lei
             assert any("Diversificarea portofoliului" in str(h.value) for h in at.subheader), "lipsește secțiunea Diversificare"
             assert not any("nu a putut fi afișată" in str(w.value) for w in at.warning), "secțiunea Diversificare a căzut"
             div_total = next((m for m in at.metric if m.label == "Valoare totală (RON)" and "Preturi_manuale" in m.proto.help), None)
             assert div_total is not None and str(div_total.value) != "N/A", "Diversificare: totalul lipsește"
             assert {"Clase", "Valută", "Regiuni", "Sectoare", "Concentrare", "Risc", "Brokeri"} <= {t.label for t in at.tabs}
             div_caps = " ".join(str(c.value) for c in at.caption)
-            assert "Sursa: registrul `Tranzactii`" in div_caps, "Diversificare: lipsește sursa (registrul)"
-            # 15.12.2026: diversificarea are exact totalul din „Poziții și rezultate” (aceeași evaluare din registru)
-            led_total = next((m for m in at.metric if m.label == "Valoare totală azi (RON)"), None)
-            _num = lambda v: float(str(v).replace(".", "").replace(",", "."))
-            assert led_total is not None and abs(_num(led_total.value) - _num(div_total.value)) <= 1, \
-                f"Diversificare: totalul {div_total.value} diferă de registru {led_total.value}"
+            assert "Reconciliere:" in div_caps, "Diversificare: lipsește reconcilierea cu registrul"
+            assert any("Diferențe între registru" in str(e.label) for e in at.expander), \
+                "Diversificare: lipsește lista de diferențe registru vs foi"
             print("Diversificare:", str(div_total.value), [str(m.value) for m in at.metric if m.label in
                   ("Emitenți efectivi", "Raport de diversificare", "Pariuri independente")])
             ro_m = next((m for m in at.metric if m.label == "Expunere totală la România"), None)

@@ -3063,8 +3063,6 @@ def render_ledger_results():
     sau None când registrul nu poate fi citit ori e gol.
     """
     st.subheader("📒 Poziții și rezultate")
-    # Evaluarea de mai jos e refolosită de „Diversificarea portofoliului”, ca totalurile să fie identice
-    st.session_state.pop("_ledger_snapshot", None)
     values = load_ledger_values()
     if values is None:
         st.info("Foaia `Tranzactii` nu a putut fi citită din `portofoliu_db`.")
@@ -3095,8 +3093,6 @@ def render_ledger_results():
     fx_rates = {cur: prices.get(sym) or closes_last.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}
     fx_from_close = [cur for cur, sym in LEDGER_FX_SYMBOLS.items() if not prices.get(sym) and closes_last.get(sym)]
     by_currency, total_ron, missing_fx = ledger_calc.consolidate(results, cash, fx_rates)
-    st.session_state["_ledger_snapshot"] = {"ledger_df": ledger_df, "valued": valued, "cash": cash,
-                                            "fx": fx_rates, "total_ron": total_ron}
     last_trade = ledger_df["Date"].max()
 
     positions_ron = (by_currency["Positions"] * by_currency["Rate"]).sum(min_count=1) if total_ron is not None else None
@@ -3300,31 +3296,15 @@ def _ledger_brokers(ledger_df):
     return buys.groupby("Symbol")["Broker"].last().to_dict()
 
 
-def _ledger_snapshot_compute():
-    """Aceeași evaluare ca în „Poziții și rezultate”, când secțiunea aceea nu a lăsat-o în session_state."""
-    vals = load_ledger_values()
-    if vals is None:
-        return None
-    ledger_df, _ = ledger_calc.parse_ledger(vals)
-    if ledger_df.empty:
-        return None
-    positions, _ = ledger_calc.build_positions(ledger_df)
-    held = positions[positions["Quantity"] > ledger_calc.QTY_EPS]
-    live = held.loc[~held["Class"].isin(ledger_calc.NOMINAL_CLASSES), "Symbol"].tolist()
-    prices = get_fast_live_prices(live + list(LEDGER_FX_SYMBOLS.values()))
-    missing = tuple(sorted(s for s in live + list(LEDGER_FX_SYMBOLS.values()) if not prices.get(s)))
-    closes_last = get_last_closes(missing)
-    manual, _ = ledger_calc.parse_manual_prices(load_manual_price_values())
-    valued = ledger_calc.value_open_positions(positions, prices, closes_last, manual_prices=manual)
-    results = ledger_calc.class_results(ledger_df, positions, valued, now_ro().replace(tzinfo=None))
-    cash = ledger_calc.cash_balances(ledger_df)
-    fx_rates = {cur: prices.get(sym) or closes_last.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}
-    _, total_ron, _ = ledger_calc.consolidate(results, cash, fx_rates)
-    return {"ledger_df": ledger_df, "valued": valued, "cash": cash, "fx": fx_rates, "total_ron": total_ron}
-
-
 def _ledger_total_ron(ledger_df):
     """Valoarea totală în RON din registru (același calcul ca „Poziții și rezultate”), pentru reconciliere."""
+    snap = _ledger_snapshot(ledger_df)
+    return snap["total_ron"] if snap else None
+
+
+def _ledger_snapshot(ledger_df):
+    """Evaluarea registrului ca în „Poziții și rezultate”: pozițiile evaluate, numerarul, cursurile și totalul în RON.
+    Folosită de diversificare pentru reconciliere și pentru lista de diferențe registru vs foi."""
     if ledger_df is None or ledger_df.empty:
         return None
     positions, _ = ledger_calc.build_positions(ledger_df)
@@ -3339,7 +3319,7 @@ def _ledger_total_ron(ledger_df):
     cash = ledger_calc.cash_balances(ledger_df)
     fx_rates = {cur: prices.get(sym) or closes_last.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}
     _, total_ron, _ = ledger_calc.consolidate(results, cash, fx_rates)
-    return total_ron
+    return {"valued": valued, "cash": cash, "total_ron": total_ron}
 
 
 def _div_bar(df, label_col, value_col="Pondere %", key=None, height=None, labels_ro=None):
@@ -3586,18 +3566,13 @@ def _render_div_history(snap_msg):
 def render_diversification():
     """Secțiunea „Diversificarea portofoliului”: rezumat, propuneri și câte un tab pe dimensiune."""
     st.subheader("🧭 Diversificarea portofoliului")
-    # Sursa e registrul `Tranzactii`, aceeași evaluare ca „Poziții și rezultate” (Daniel, 15.12.2026): același total.
-    # Foile Portofoliu și Cash sunt folosite doar pentru lista de diferențe; Preturi_manuale dă scadența și cuponul.
-    snap = st.session_state.get("_ledger_snapshot") or _ledger_snapshot_compute()
-    if not snap:
-        st.info("Registrul `Tranzactii` nu a putut fi citit sau e gol; diversificarea nu se poate calcula.")
+    pf = load_portfolio()
+    bonds, bond_problems = portfolio_sheet.parse_bond_holdings(load_manual_price_values())
+    cash, cash_problems = portfolio_sheet.parse_cash_values(load_cash_values())
+    if (pf is None or pf.empty) and bonds.empty and cash.empty:
+        st.info("Foile `Portofoliu`, `Preturi_manuale` și `Cash` nu au putut fi citite sau sunt goale.")
         return
-    bond_meta, bond_problems = portfolio_sheet.parse_bond_holdings(load_manual_price_values())
-    pf, bonds, cash, fixed_prices = div_calc.ledger_inputs(snap["valued"], snap["cash"], bond_meta)
-    if pf.empty and bonds.empty and cash.empty:
-        st.info("Registrul `Tranzactii` nu are poziții deschise sau numerar.")
-        return
-    problems = list(bond_problems)
+    problems = list((pf.attrs.get("problems") if pf is not None else None) or []) + bond_problems + cash_problems
     lt_frame = load_lookthrough_frame()
     lt = div_calc.load_lookthrough(lt_frame)
 
@@ -3607,8 +3582,7 @@ def render_diversification():
         missing = tuple(sorted(s for s in symbols + list(LEDGER_FX_SYMBOLS.values()) if not prices.get(s)))
         closes_last = get_last_closes(missing)
         prices = {s: prices.get(s) or closes_last.get(s) for s in set(symbols) | set(LEDGER_FX_SYMBOLS.values())}
-        # Cursurile din registru (aceleași ca la „Valoare totală azi”); Yahoo doar dacă acolo lipsesc
-        fx = {cur: (snap["fx"] or {}).get(cur) or prices.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}
+        fx = {cur: prices.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}
         profiles, prof_src = {}, {}
         ua = sec_secret("sec_user_agent")
         for sym in symbols:
@@ -3642,9 +3616,12 @@ def render_diversification():
         missing_sector = sorted(s for s in _profiled if not profiles.get(s, {}).get("sector"))
         missing_country = sorted(s for s in _profiled if not profiles.get(s, {}).get("country")
                                  and not s.endswith(".RO"))
-        ledger_df = snap["ledger_df"]
+        ledger_vals = load_ledger_values()
+        ledger_df = ledger_calc.parse_ledger(ledger_vals)[0] if ledger_vals is not None else None
+        manual, _ = ledger_calc.parse_manual_prices(load_manual_price_values())
+        manual_prices = {s: m["price"] for s, m in manual.items() if s in symbols}
         holdings, val_problems = div_calc.value_holdings(pf, bonds, cash, prices, fx, profiles, lt,
-                                                         brokers=_ledger_brokers(ledger_df), fixed_prices=fixed_prices)
+                                                         brokers=_ledger_brokers(ledger_df), manual_prices=manual_prices)
     problems += val_problems
     if holdings.empty:
         st.info("Nicio poziție nu a putut fi evaluată în lei. " + " ".join(problems))
@@ -3911,20 +3888,24 @@ def render_diversification():
         _render_div_history(snap_msg)
 
     # --- Surse, reconciliere, probleme ---
-    ledger_total = snap.get("total_ron")
+    snap = _ledger_snapshot(ledger_df)
+    ledger_total = snap["total_ron"] if snap else None
     if ledger_total:
         diff = total - ledger_total
-        st.caption(f"Sursa: registrul `Tranzactii`, ca „Valoare totală azi” de sus: {format_ro(total, 2)} RON "
-                   f"(diferență {format_ro(diff, 2)} RON; peste 1 RON înseamnă o poziție fără preț sau curs).")
-    sheet_pf = load_portfolio()
-    sheet_cash, _ = portfolio_sheet.parse_cash_values(load_cash_values())
-    diffs = div_calc.sheet_differences(pf, bonds, cash, sheet_pf, bond_meta, sheet_cash)
-    if diffs:
-        with st.expander(f"📋 Diferențe între registru și foile Portofoliu / Preturi_manuale / Cash ({len(diffs)})"):
-            st.caption("Diversificarea folosește registrul. Rândurile de mai jos arată ce foaie nu e la zi "
-                       "sau ce lipsește din registru (de ex. un export neimportat).")
-            for d in diffs:
-                st.markdown(f"- {d}")
+        st.caption(f"Reconciliere: diversificarea (foile Portofoliu + Preturi_manuale + Cash) = {format_ro(total, 0)} RON; "
+                   f"registrul `Tranzactii` = {format_ro(ledger_total, 0)} RON; diferență {format_ro(diff, 0)} RON "
+                   f"({format_ro(diff / ledger_total * 100, 1)}%). O diferență mare = una dintre foi nu e la zi.")
+    if snap:
+        # Ce anume diferă (15.12.2026): foile pot fi mai noi (depuneri încă neimportate) sau au ce registrul nu are (EGLD)
+        l_pf, l_bonds, l_cash, _ = div_calc.ledger_inputs(snap["valued"], snap["cash"])
+        diffs = div_calc.sheet_differences(l_pf, l_bonds, l_cash, pf, bonds, cash)
+        if diffs:
+            with st.expander(f"📋 Diferențe între registru și foile Portofoliu / Preturi_manuale / Cash ({len(diffs)})"):
+                st.caption("Diversificarea folosește foile (ce deții acum, inclusiv ce nu are export de la broker). "
+                           "Lista arată ce explică diferența față de registru: o depunere sau o tranzacție încă "
+                           "neimportată, o poziție ținută în afara brokerilor sau o foaie care nu e la zi.")
+                for d in diffs:
+                    st.markdown(f"- {d}")
     asof = lt_frame["AsOf"].dropna().astype(str).max() if not lt_frame.empty else None
     st.caption("Defalcarea ETF-urilor (regiuni, sectoare, valute) vine din `data/etf_lookthrough.csv`, cu valori "
                f"APROXIMATIVE din factsheet{f', la {asof}' if asof else ''}: de verificat pe site-ul emitentului.")

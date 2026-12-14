@@ -165,7 +165,7 @@ HOLDING_COLUMNS = ["Symbol", "Class", "Currency", "Value", "ValueRON", "Issuer",
 
 
 def value_holdings(portfolio, bonds, cash, prices, fx, profiles=None, lookthrough=None, brokers=None,
-                   manual_prices=None, fixed_prices=None):
+                   manual_prices=None):
     """Pozițiile evaluate în RON: (DataFrame HOLDING_COLUMNS, listă de probleme).
 
     portfolio     : foaia Portofoliu (Symbol, Quantity, Currency)
@@ -176,11 +176,8 @@ def value_holdings(portfolio, bonds, cash, prices, fx, profiles=None, lookthroug
     profiles      : dict simbol → {"sector", "country", "quote_type"} (Yahoo / harta BVB)
     brokers       : dict simbol → broker (din registrul `Tranzactii`)
     manual_prices : dict simbol → preț manual (au prioritate față de Yahoo pentru același simbol)
-    fixed_prices  : dict simbol → (preț, sursă) deja stabilit în valuta din `portfolio.Currency` (registrul
-                    `Tranzactii`); are prioritate peste tot, ca valoarea să fie exact cea din „Poziții și rezultate”
     """
     profiles, brokers, manual_prices = profiles or {}, brokers or {}, manual_prices or {}
-    fixed_prices = fixed_prices or {}
     fx = {"RON": 1.0, **{k: v for k, v in (fx or {}).items() if v}}
     rows, problems = [], []
 
@@ -193,10 +190,7 @@ def value_holdings(portfolio, bonds, cash, prices, fx, profiles=None, lookthroug
             sym = str(rec.Symbol).upper()
             prof = profiles.get(sym, {})
             cls = classify(sym, prof.get("quote_type"), lookthrough)
-            if sym in fixed_prices:
-                price, src = fixed_prices[sym]
-                cur = (rec.Currency or "").upper()
-            elif sym in manual_prices and manual_prices[sym]:
+            if sym in manual_prices and manual_prices[sym]:
                 price, cur, src = float(manual_prices[sym]), (rec.Currency or "").upper(), "manual"
             else:
                 price, cur, src = prices.get(sym), quote_currency(sym, rec.Currency), "Yahoo"
@@ -248,8 +242,8 @@ BOND_INPUT_COLUMNS = ["Symbol", "Quantity", "Price", "Nominal", "Currency", "Dat
 
 
 def ledger_inputs(valued, cash_balances, bond_meta=None, nominal_classes=LEDGER_NOMINAL_CLASSES):
-    """Intrările pentru `value_holdings` din registrul `Tranzactii`, ca diversificarea să aibă exact totalul din
-    „Poziții și rezultate”: (portfolio, bonds, cash, fixed_prices).
+    """Pozițiile și numerarul din registrul `Tranzactii`, în forma foilor (Portofoliu, Preturi_manuale, Cash), pentru
+    comparația cu foile: (portfolio, bonds, cash, prețuri {simbol: (preț, sursă)}).
 
     valued        : `ledger.value_open_positions` (Symbol, Class, Currency, Quantity, Price, PriceSource, PriceDate)
     cash_balances : `ledger.cash_balances` (Broker, Currency, Cash)
@@ -311,7 +305,7 @@ def sheet_differences(ledger_pf, ledger_bonds, ledger_cash, sheet_pf=None, sheet
     for sym in sorted(set(reg) | set(sheet)):
         r, f = reg.get(sym), sheet.get(sym)
         if r is None:
-            out.append(f"{sym}: în foi ({format_qty(f)}), dar nu în registru; nu intră în diversificare.")
+            out.append(f"{sym}: în foi ({format_qty(f)}), dar nu în registru.")
         elif f is None:
             out.append(f"{sym}: în registru ({format_qty(r)}), dar nu în foi.")
         elif abs(r - f) > qty_tol:

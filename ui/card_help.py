@@ -466,11 +466,9 @@ MARKET_HELP = {
 
 DIVERS_HELP = {
     "total": _h("tot ce deții, adus în lei: acțiuni, ETF-uri, aur, cripto, titluri de stat și numerar.",
-                "registrul Tranzactii, aceeași evaluare ca „Valoare totală azi” din „Poziții și rezultate”: pozițiile "
-                "deschise × prețul de acolo (titlurile: preț % din foaia Preturi_manuale, fără dobânda acumulată) + "
-                "numerarul din registru; valutele la cursul zilei EUR/RON și USD/RON.",
-                atentie="ce e doar în foile Portofoliu sau Cash (de ex. un export neimportat) nu intră; diferențele "
-                        "sunt listate sub secțiune."),
+                "foaia Portofoliu (cantitate × preț curent) + foaia Preturi_manuale (cantitate × preț % × nominal / 100, "
+                "fără dobânda acumulată) + foaia Cash; valutele la cursul zilei EUR/RON și USD/RON.",
+                atentie="pozițiile fără preț sau fără curs nu intră în total; sunt listate sub secțiune."),
     "n_eff": _h("câți emitenți „egali” ar da aceeași concentrare ca portofoliul tău.",
                 "1 / HHI, unde HHI = Σ ponderea² pe emitent, pe componenta riscantă: fără numerar și fără titlurile "
                 "de stat (risc suveran, exceptate ca în limitele de emitent UCITS); un ETF = o linie.",
