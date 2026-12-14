@@ -462,3 +462,45 @@ MARKET_HELP = {
                   "peste 0 participare largă · sub 0 mișcare dusă de companiile mari · peste ±0,5 pp diferență notabilă.",
                   "pe o singură zi e zgomot; contează direcția pe mai multe zile."),
 }
+
+
+DIVERS_HELP = {
+    "total": _h("tot ce deții, adus în lei: acțiuni, ETF-uri, aur, cripto, titluri de stat și numerar.",
+                "foaia Portofoliu (cantitate × preț curent) + foaia Preturi_manuale (cantitate × preț % × nominal / 100, "
+                "fără dobânda acumulată) + foaia Cash; valutele la cursul zilei EUR/RON și USD/RON.",
+                atentie="pozițiile fără preț sau fără curs nu intră în total; sunt listate sub secțiune."),
+    "n_eff": _h("câți emitenți „egali” ar da aceeași concentrare ca portofoliul tău.",
+                "1 / HHI, unde HHI = Σ ponderea² pe emitent, pe componenta riscantă: fără numerar și fără titlurile "
+                "de stat (risc suveran, exceptate ca în limitele de emitent UCITS); un ETF = o linie.",
+                "sub 5 concentrat · 5–10 moderat · peste 10 diversificat pe emitenți.",
+                "un ETF global contează ca un singur emitent, deși are mii de companii: indicatorul e prudent."),
+    "dr": _h("cât reduce diversificarea riscul față de suma riscurilor individuale.",
+             "Σ pondere × volatilitatea fiecărui activ / volatilitatea portofoliului (Choueifaty, 2008); randamente "
+             "zilnice în lei pe ultimul an, covarianță Ledoit-Wolf.",
+             "1 = nicio reducere · 1,2–1,5 moderat · peste 1,5 bun.",
+             "doar componenta riscantă (acțiuni, ETF-uri, aur, cripto); titlurile și numerarul nu au serie de preț zilnică."),
+    "enb": _h("câte surse de risc cu adevărat independente are portofoliul.",
+              "numărul efectiv de pariuri (Meucci, 2009): exp(−Σ pⱼ ln pⱼ), pⱼ = partea din varianța portofoliului "
+              "explicată de componenta principală j.",
+              "sub 3 puține · 3–5 moderat · peste 5 bun.",
+              "zece acțiuni foarte corelate pot fi un singur pariu."),
+    "sigma": _h("cât oscilează într-un an, tipic, componenta riscantă a portofoliului.",
+                "√(wᵀΣw), cu Σ covarianța Ledoit-Wolf a randamentelor zilnice în lei × 252."),
+    "corr": _h("cât de împreună se mișcă pozițiile, în medie.",
+               "media corelațiilor pe perechi din matricea de covarianță.",
+               "sub 0,3 slab corelate · 0,3–0,6 moderat · peste 0,6 se mișcă împreună."),
+    "var": _h("pierderea zilnică depășită doar într-o zi din 20, pe partea riscantă, în lei.",
+              "VaR istoric 95%, o zi: cuantila de 5% a randamentelor zilnice din ultimul an ale portofoliului cu "
+              "ponderile de azi, înmulțită cu valoarea părții riscante.",
+              atentie="istoric, nu predicție: un an liniștit dă un VaR mic. Se citește împreună cu CVaR."),
+    "cvar": _h("cât pierzi în medie în acele zile proaste (cele 5% cele mai slabe).",
+               "media randamentelor zilnice sub cuantila de 5% (CVaR / Expected Shortfall), în lei.",
+               atentie="CVaR mult peste VaR = coadă groasă: zilele rele sunt rare, dar mari."),
+    "maxdd": _h("cea mai mare cădere de la un vârf, în ultimul an, a părții riscante ținute cu ponderile de azi.",
+                "minimul lui valoare / maximul anterior − 1, pe valoarea cumulată a randamentelor zilnice.",
+                atentie="ponderile de azi aplicate pe trecut: nu e scăderea pe care ai trăit-o efectiv."),
+    "top5": _h("partea din componenta riscantă (fără numerar și titluri de stat) ținută în cei mai mari 5 emitenți.",
+               "suma celor mai mari 5 ponderi pe emitent."),
+    "largest": _h("cel mai mare emitent din componenta riscantă (fără numerar și titluri de stat).",
+                  "ponderea lui în componenta riscantă; mai multe simboluri ale aceluiași emitent se adună."),
+}

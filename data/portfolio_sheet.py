@@ -114,3 +114,87 @@ def infer_class(symbol, currency, known=None):
         return "Actiuni SUA", True
     return "Actiuni UE", True
 
+
+
+# --- Foile `Cash` și `Preturi_manuale` pentru secțiunea „Diversificare” (14.12.2026) ------------------------------
+CASH_COLUMNS = ["Broker", "Currency", "Amount", "Date"]
+BOND_COLUMNS = ["Symbol", "Quantity", "Price", "Nominal", "Currency", "Date", "NominalProxy"]
+DEFAULT_NOMINAL = 100.0
+
+
+def _header_index(header_row, columns):
+    header = [_norm(h) for h in header_row]
+    return {c: header.index(_norm(c)) for c in columns if _norm(c) in header}
+
+
+def _cell(row, idx, col):
+    i = idx.get(col)
+    return row[i] if i is not None and i < len(row) else None
+
+
+def parse_cash_values(values):
+    """Foaia `Cash` (Broker, Currency, Amount, Date) → (DataFrame, probleme).
+
+    Sumele pot fi text în format RO („4.710,00 lei”, „187,00 $”). Rândul fără sumă sau fără monedă e sărit
+    și semnalat (o sumă lipsă nu devine 0). Numele brokerului e păstrat; „IBRK” e normalizat la „IBKR”.
+    """
+    empty = pd.DataFrame(columns=CASH_COLUMNS)
+    if not values:
+        return empty, ["Foaia Cash e goală sau nu a putut fi citită."]
+    idx = _header_index(values[0], CASH_COLUMNS)
+    missing = [c for c in ("Broker", "Currency", "Amount") if c not in idx]
+    if missing:
+        return empty, [f"Foaia Cash nu are coloanele: {', '.join(missing)}."]
+    rows, problems = [], []
+    for n, row in enumerate(values[1:], start=2):
+        broker = str(_cell(row, idx, "Broker") or "").strip()
+        cur = str(_cell(row, idx, "Currency") or "").strip().upper()
+        amount = cell_number(_cell(row, idx, "Amount"))
+        if not broker and not cur and amount is None:
+            continue
+        if amount is None or not cur:
+            problems.append(f"Cash, rândul {n}: sumă sau monedă lipsă; rândul nu intră în calcul.")
+            continue
+        if broker.upper() == "IBRK":
+            broker = "IBKR"
+        date = _cell(row, idx, "Date")
+        rows.append({"Broker": broker or "Necunoscut", "Currency": cur, "Amount": float(amount),
+                     "Date": "" if date is None else str(date).strip()})
+    if not rows:
+        return empty, problems
+    return pd.DataFrame(rows, columns=CASH_COLUMNS), problems
+
+
+def parse_bond_holdings(values):
+    """Titlurile deținute din foaia `Preturi_manuale` (Symbol, Price, Date, Quantity, Currency, Nominal).
+
+    Doar rândurile cu Quantity > 0 sunt dețineri; celelalte sunt simple prețuri manuale și se ignoră.
+    Price = procent din nominal (ex. 103,78). Nominal lipsă → 100, marcat NominalProxy=True.
+    Preț sau monedă lipsă pe un rând cu cantitate → rândul e sărit și semnalat.
+    """
+    empty = pd.DataFrame(columns=BOND_COLUMNS)
+    if not values:
+        return empty, []
+    idx = _header_index(values[0], ["Symbol", "Price", "Date", "Quantity", "Currency", "Nominal"])
+    if "Quantity" not in idx or "Symbol" not in idx or "Price" not in idx:
+        return empty, []
+    rows, problems = [], []
+    for n, row in enumerate(values[1:], start=2):
+        sym = str(_cell(row, idx, "Symbol") or "").strip().upper()
+        qty = cell_number(_cell(row, idx, "Quantity"))
+        if not sym or qty is None or qty <= 0:
+            continue
+        price = cell_number(_cell(row, idx, "Price"))
+        cur = str(_cell(row, idx, "Currency") or "").strip().upper()
+        if price is None or price <= 0 or not cur:
+            problems.append(f"Preturi_manuale, rândul {n} ({sym}): preț sau monedă lipsă; titlul nu intră în calcul.")
+            continue
+        nominal = cell_number(_cell(row, idx, "Nominal"))
+        proxy = nominal is None or nominal <= 0
+        date = _cell(row, idx, "Date")
+        rows.append({"Symbol": sym, "Quantity": float(qty), "Price": float(price),
+                     "Nominal": DEFAULT_NOMINAL if proxy else float(nominal), "Currency": cur,
+                     "Date": "" if date is None else str(date).strip(), "NominalProxy": proxy})
+    if not rows:
+        return empty, problems
+    return pd.DataFrame(rows, columns=BOND_COLUMNS), problems
