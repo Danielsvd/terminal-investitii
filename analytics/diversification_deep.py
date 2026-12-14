@@ -129,10 +129,28 @@ def blume_beta(raw):
     return None if raw is None or not np.isfinite(raw) else 2 / 3 * float(raw) + 1 / 3
 
 
+# Valutele fără șoc propriu în scenarii urmează EUR sau USD (proxy): coroana daneză e legată de euro; aurul și cripto
+# se prețuiesc în dolari; restul valutelor europene urmează euro, celelalte dolarul.
+FX_PROXY = {"DKK": "EUR", "CHF": "EUR", "GBP": "EUR", "SEK": "EUR", "NOK": "EUR", "PLN": "EUR", "CZK": "EUR",
+            "HUF": "EUR", dv.CURRENCY_GOLD: "USD", dv.CURRENCY_CRYPTO: "USD"}
+
+
+def fx_shock(split, fx):
+    """Șocul de curs față de leu pentru o poziție, ponderat pe valuta ECONOMICĂ a expunerii (nu pe valuta de cotare):
+    VWCE cotat în EUR depinde ~60% de dolar; aurul cotat în EUR depinde de dolar. RON = 0."""
+    out = 0.0
+    for ccy, w in (split or {}).items():
+        if ccy == "RON":
+            continue
+        key = ccy if ccy in fx else FX_PROXY.get(ccy, "USD")
+        out += w * fx.get(key, 0.0)
+    return out
+
+
 def stress_test(holdings, scenarios=SCENARIOS, betas=None, durations=None, lookthrough=None):
     """Pierderea/câștigul în lei pe scenariu, pe clase și total: (DataFrame, titluri fără efectul dobânzii).
 
-    Valoarea nouă = V_RON × (1 + șoc local) × (1 + șoc valutar al monedei de cotare față de leu). Acțiunile se
+    Valoarea nouă = V_RON × (1 + șoc local) × (1 + șoc valutar al valutei expunerii față de leu). Acțiunile se
     mișcă cu beta × piața lor (beta lipsă = 1, proxy); ETF-urile după regiunea din defalcare; titlurile
     −durata modificată × Δdobândă (fără durată: doar efectul cursului, iar titlul e raportat); numerarul în valută
     doar prin curs.
@@ -141,18 +159,19 @@ def stress_test(holdings, scenarios=SCENARIOS, betas=None, durations=None, lookt
     rows, skipped = [], set()
     total = float(holdings["ValueRON"].sum()) if not holdings.empty else 0.0
     for sc in scenarios:
-        by_class = {}
+        by_class, missing_ron = {}, 0.0
         for rec in holdings.itertuples(index=False):
             local = _local_shock(rec, sc, betas, durations, lookthrough)
             if local is None:                       # titlu fără durată: efectul dobânzii lipsește, cursul rămâne
                 skipped.add(rec.Symbol)
+                missing_ron += rec.ValueRON
                 local = 0.0
-            fx = sc["fx"].get(rec.Currency, 0.0)
+            fx = fx_shock(dv._row_split(rec, "Valuta", lookthrough), sc["fx"])
             delta = rec.ValueRON * ((1 + local) * (1 + fx) - 1)
             by_class[rec.Class] = by_class.get(rec.Class, 0.0) + delta
         tot = sum(by_class.values())
         row = {"Scenariu": sc["name"], "Total RON": tot, "Total %": tot / total * 100 if total else np.nan,
-               "Descriere": sc["desc"]}
+               "Descriere": sc["desc"], "Fără dobândă RON": missing_ron}
         for cls in dv.CLASS_ORDER:
             row[cls] = by_class.get(cls, 0.0)
         rows.append(row)
@@ -176,6 +195,10 @@ def simulate(holdings, allocations):
 
     allocations: dict țintă → sumă în RON. Numerarul scade proporțional pe toate rândurile lui. Suma peste numerarul
     disponibil e refuzată (fără vânzări simulate). O țintă deținută deja crește; altfel apare o poziție nouă.
+
+    Numerarul folosit, pentru fiecare țintă: întâi în valuta țintei la brokerul ei, apoi în aceeași valută la alți
+    brokeri, apoi în alte valute străine, iar leii la urmă (o cumpărare reală în EUR se face din EUR; schimbul
+    valutar ar cere comision). Ce s-a folosit e în `attrs["cash_used"]` (broker, valută, RON).
     """
     alloc = {k: float(v) for k, v in (allocations or {}).items() if v and v > 0 and k in SIM_TARGETS}
     h = holdings.copy()
@@ -186,11 +209,27 @@ def simulate(holdings, allocations):
     cash = float(h.loc[cash_mask, "ValueRON"].sum())
     if amount > cash + 1e-6:
         return holdings.copy(), f"Suma ({dv._fmt(amount, 0)} RON) depășește numerarul ({dv._fmt(cash, 0)} RON)."
-    factor = 1 - amount / cash
-    h.loc[cash_mask, "ValueRON"] = h.loc[cash_mask, "ValueRON"] * factor
-    h.loc[cash_mask, "Value"] = h.loc[cash_mask, "Value"] * factor
+    used = {}
     for sym, ron in alloc.items():
         spec = SIM_TARGETS[sym]
+        cash_rows = h.index[h["Class"] == dv.CLASS_CASH]
+        order = sorted(cash_rows, key=lambda i: (
+            0 if (h.at[i, "Currency"] == spec["currency"] and h.at[i, "Broker"] == spec["broker"]) else
+            1 if h.at[i, "Currency"] == spec["currency"] else 3 if h.at[i, "Currency"] == "RON" else 2,
+            -h.at[i, "ValueRON"]))
+        need = ron
+        for i in order:
+            if need <= 1e-9:
+                break
+            take = min(need, float(h.at[i, "ValueRON"]))
+            if take <= 0:
+                continue
+            share = take / h.at[i, "ValueRON"]
+            h.at[i, "Value"] = h.at[i, "Value"] * (1 - share)
+            h.at[i, "ValueRON"] = h.at[i, "ValueRON"] - take
+            key = (h.at[i, "Broker"], h.at[i, "Currency"])
+            used[key] = used.get(key, 0.0) + take
+            need -= take
         mask = (h["Symbol"] == sym) if sym != "TITLURI_RO" else pd.Series(False, index=h.index)
         if mask.any():
             i = h.index[mask][0]
@@ -202,6 +241,7 @@ def simulate(holdings, allocations):
             "Issuer": dv.issuer_of(sym, spec["class"]), "Broker": spec["broker"],
             "Country": "Romania" if spec["class"] == dv.CLASS_BOND else None, "Sector": None,
             "PriceSource": "simulat"}])], ignore_index=True)
+    h.attrs["cash_used"] = [(b, c, v) for (b, c), v in used.items()]
     return h, None
 
 
@@ -343,12 +383,17 @@ def deep_proposals(holdings, eur_ron=None):
     if ro["pct"] is not None and ro["pct"] > RO_EXPOSURE_LIMIT:
         parts = ", ".join(f"{k.lower()} {dv._fmt(v / ro['total'] * 100, 0)}%" for k, v in ro["parts"].items() if v)
         excess = ro["total"] - RO_EXPOSURE_LIMIT * float(holdings["ValueRON"].sum())
+        ron_cash = ro["parts"]["Numerar în lei"]
+        how = (f"leii disponibili ({dv._fmt(ron_cash, 0)} RON) acoperă doar o parte; restul ar veni din sumele "
+               "eliberate la scadența titlurilor sau din vânzări de acțiuni românești" if excess > ron_cash
+               else "de exemplu din leii disponibili")
         out.append({"id": "R10", "dim": "Regiuni", "nivel": "Atenție",
                     "titlu": f"România: {dv._fmt(ro['pct'] * 100)}% din toată averea din portofoliu",
                     "observatie": f"Acțiunile, titlurile de stat și leii depind de același risc de țară ({parts}). "
                                   "O criză locală (rating, curs, dobânzi) le lovește pe toate odată.",
                     "efect": f"Sub {dv._fmt(RO_EXPOSURE_LIMIT * 100, 0)}% s-ar ajunge mutând ~{dv._fmt(excess, 0)} "
-                             "RON spre active din afara României (de exemplu din numerarul în lei)."})
+                             f"RON spre active din afara României ({how}). Numerarul în EUR/USD nu ajută: nu e "
+                             "risc România."})
     if eur_ron:
         limit = dv.BROKER_LIMIT_EUR * eur_ron
         for rec in dv.broker_exposure(holdings).itertuples(index=False):

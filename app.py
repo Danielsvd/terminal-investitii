@@ -3418,6 +3418,7 @@ def _render_div_romania(ro_exp, total):
 
 def _render_div_stress(holdings, lt, betas, durations, bond_info, total, raw_betas=None):
     df, skipped = divdeep.stress_test(holdings, betas=betas, durations=durations, lookthrough=lt)
+    df["Scenariu"] = [f"⚠️ {n}" if m > 0 else n for n, m in zip(df["Scenariu"], df["Fără dobândă RON"])]
     st.markdown("**Ce arată:** cât s-ar schimba valoarea în lei a întregului portofoliu în cinci scenarii "
                 "**ipotetice** (șocuri alese, calibrate aproximativ pe episoade reale; nu sunt predicții).")
     fig = go.Figure(go.Bar(x=df["Total %"], y=df["Scenariu"], orientation="h",
@@ -3441,16 +3442,20 @@ def _render_div_stress(holdings, lt, betas, durations, bond_info, total, raw_bet
                 "Blume (⅔ × beta estimat + ⅓), × șocul pieței; fără beta, 1 (proxy). Ajustarea corectează beta "
                 "prea mic estimat față de un ETF puțin lichid (TVBETETF) și zgomotul unui an de date. ETF-urile: după "
                 "regiunile din defalcare. Titlurile: −durata modificată × creșterea dobânzii (fără convexitate). "
-                "Numerarul și titlurile în valută: și cursul.")
+                "Cursul se aplică pe valuta expunerii, nu pe cea de cotare: VWCE (cotat în EUR) urmează ~60% dolarul, "
+                "aurul urmează dolarul, coroana daneză (NVO) urmează euro; numerarul și titlurile, valuta lor.")
     if betas:
         st.caption("Beta folosit (ajustat Blume; în paranteză, estimat): " + ", ".join(
             f"{s} {format_ro(b, 2)} ({format_ro((raw_betas or {}).get(s), 2)})" for s, b in sorted(betas.items())) + ".")
     if bond_info:
         st.dataframe(pd.DataFrame(bond_info), hide_index=True, use_container_width=True)
     if skipped:
-        st.caption(f"ℹ️ Fără durată: {', '.join(skipped)}. În scenariile cu dobânzi intră doar efectul cursului, nu și "
-                   "al dobânzii, deci pierderea pe titluri e subestimată. Adaugă în foaia `Preturi_manuale` coloanele "
-                   "`Scadenta` (AAAA-LL-ZZ) și `Cupon` (% pe an) pe rândul titlului.")
+        miss = float(df["Fără dobândă RON"].max())
+        st.warning(f"⚠️ Scenariile marcate sunt INCOMPLETE: titlurile {', '.join(skipped)} ({format_ro(miss, 0)} RON) "
+                   "n-au scadență și cupon, deci intră doar cu efectul cursului, fără pierderea din creșterea "
+                   "dobânzii. Exemplu: la o durată de ~5 ani, +2 pp înseamnă ≈ −10% pe titluri (≈ "
+                   f"{format_ro(-0.10 * miss, 0)} RON), iar „Criză în România” ar trece din câștig în pierdere. "
+                   "Adaugă în foaia `Preturi_manuale` coloanele `Scadenta` (AAAA-LL-ZZ) și `Cupon` (% pe an).")
 
 
 def _render_div_simulator(holdings, lt, rets_all, cov_fn, before):
@@ -3488,7 +3493,11 @@ def _render_div_simulator(holdings, lt, rets_all, cov_fn, before):
             ("Raport de diversificare", num(before["dr"]), num(after["dr"])),
             ("Pariuri independente", num(before["enb"], 1), num(after["enb"], 1))]
     st.dataframe(pd.DataFrame(rows, columns=["Indicator", "Acum", "După simulare"]), hide_index=True,
-                 use_container_width=True)
+                 use_container_width=True, height=36 * (len(rows) + 1) + 4)   # toate rândurile, fără derulare
+    used = after_h.attrs.get("cash_used") or []
+    if used:
+        st.caption("Numerar folosit (întâi valuta țintei la brokerul ei, leii la urmă): " + "; ".join(
+            f"{b} {c} {format_ro(v, 0)} RON" for b, c, v in sorted(used, key=lambda x: -x[2])) + ".")
     st.caption("Riscul folosește covarianța ultimului an (Ledoit-Wolf), cu ținta inclusă; titlurile de stat și "
                "numerarul nu au variație zilnică în calcul (proxy). Simulare, nu recomandare.")
 
@@ -3685,7 +3694,10 @@ def render_diversification():
                           "Durată modificată": format_ro(m["mod_duration"], 2) if m else "N/A"})
     cov_fn = lambda r: simulation.shrunk_covariance(r)[0]
     metrics_now = divdeep.summary_metrics(holdings, lt, rets_all, cov_fn)
-    snap_msg = _diversification_snapshot(metrics_now, today)
+    # Instantaneul lunar se scrie doar cu date complete (riscul calculat); altfel se reîncearcă la următoarea deschidere
+    snap_msg = (_diversification_snapshot(metrics_now, today) if metrics_now["sigma"] is not None else
+                "Instantaneul lunii nu s-a salvat: riscul nu a putut fi calculat acum (Yahoo); se reîncearcă la "
+                "următoarea deschidere.")
 
     # --- Rezumat ---
     c1, c2, c3, c4 = st.columns(4)
