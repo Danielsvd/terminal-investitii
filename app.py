@@ -11,7 +11,7 @@ from data import fred_calendar as fred_cal
 from data import sheet_view
 from data import universes
 from ui import glosar
-from ui.card_help import FUND_HELP, fund_help, BVB_HELP, PILLAR_HELP, PILLAR_TEST_NOTE, RISK_HELP, OPT_HELP, PORTF_HELP, MARKET_HELP
+from ui.card_help import FUND_HELP, fund_help, BVB_HELP, PILLAR_HELP, PILLAR_TEST_NOTE, RISK_HELP, OPT_HELP, PORTF_HELP, MARKET_HELP, DIVERS_HELP
 from ui import theme as ui_theme
 from streamlit.delta_generator import DeltaGenerator as _DeltaGenerator
 # Cardurile HTML vechi au culori din paleta GitHub dark: la afișare trec pe tokenurile temei (ui/theme.py).
@@ -63,6 +63,7 @@ from analytics.portfolio import value_positions, portfolio_curve as build_portfo
 from analytics import portfolio as pf_calc
 from analytics import fundamentals as fund
 from analytics import ledger as ledger_calc
+from analytics import diversification as div_calc
 from analytics import simulation
 from analytics import options as opt_calc
 from data import portfolio_sheet
@@ -3220,6 +3221,341 @@ def get_portfolio_sectors(df_current):
             labels[sym], sources[sym] = pf_calc.SECTOR_UNKNOWN, "eroare Yahoo"
     df_sec, unpriced = pf_calc.sector_weights(values, labels)
     return df_sec, unpriced, sources
+
+# --- DIVERSIFICAREA PORTOFOLIULUI (14.12.2026) ----------------------------------------------------------------------
+# Calculele sunt în analytics/diversification.py (testate în tests/test_diversification.py). Aici: citirea foilor,
+# prețurile, cursurile și afișarea. Sursele (decizia lui Daniel): Portofoliu, Preturi_manuale (titlurile cu Quantity), Cash.
+DIV_LOOKTHROUGH_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "etf_lookthrough.csv")
+DIV_LEVEL_ICON = {"Bine": "🟢", "Info": "🔵", "Atenție": "🟡", "Concentrat": "🔴", "N/A": "⚪"}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_cash_values():
+    """Conținutul brut al foii `Cash` (antet + rânduri); None dacă foaia lipsește sau nu poate fi citită."""
+    ws = connect_to_gsheets("Cash")
+    if ws is None:
+        return None
+    try:
+        return ws.get_all_values()
+    except gspread.exceptions.GSpreadException as e:
+        logger.warning(f"foaia Cash nu a putut fi citită: {e}")
+        return None
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_lookthrough_frame():
+    """Tabelul static de defalcare a ETF-urilor (data/etf_lookthrough.csv)."""
+    try:
+        return pd.read_csv(DIV_LOOKTHROUGH_PATH)
+    except (OSError, pd.errors.ParserError) as e:
+        logger.warning(f"etf_lookthrough.csv nu a putut fi citit: {e}")
+        return pd.DataFrame(columns=["Symbol", "Dimension", "Category", "Weight", "AsOf", "Source"])
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _yahoo_profile(sym):
+    """(sector, quoteType, country) din Yahoo, în cache 24 de ore. Eroarea de rețea iese ca excepție (nu intră în cache)."""
+    _yf_limiter.wait_if_needed()
+    info = yf.Ticker(sym).info or {}
+    return info.get('sector') or None, info.get('quoteType') or None, info.get('country') or None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _diversification_history(symbols):
+    """Închideri zilnice (ajustate) pe ultimul an calendaristic pentru simboluri + cursurile EUR/RON și USD/RON."""
+    syms = list(symbols) + list(LEDGER_FX_SYMBOLS.values())
+    _yf_limiter.wait_if_needed()
+    closes = close_frame(yf.download(syms, period="2y", progress=False, auto_adjust=True), syms)
+    if closes is None or closes.empty:
+        raise ValueError("Yahoo: niciun istoric pentru diversificare")
+    closes.index = pd.to_datetime(closes.index).tz_localize(None)
+    return closes[closes.index >= closes.index.max() - pd.DateOffset(years=1)]
+
+
+def _ledger_brokers(ledger_df):
+    """Brokerul ultimei cumpărări (OPEN/BUY) pe simbol, din registrul `Tranzactii`."""
+    if ledger_df is None or ledger_df.empty:
+        return {}
+    buys = ledger_df[ledger_df["Type"].isin(["OPEN", "BUY"]) & ledger_df["Symbol"].ne("")].sort_values("Date")
+    return buys.groupby("Symbol")["Broker"].last().to_dict()
+
+
+def _ledger_total_ron(ledger_df):
+    """Valoarea totală în RON din registru (același calcul ca „Poziții și rezultate”), pentru reconciliere."""
+    if ledger_df is None or ledger_df.empty:
+        return None
+    positions, _ = ledger_calc.build_positions(ledger_df)
+    held = positions[positions["Quantity"] > ledger_calc.QTY_EPS]
+    live = held.loc[~held["Class"].isin(ledger_calc.NOMINAL_CLASSES), "Symbol"].tolist()
+    prices = get_fast_live_prices(live + list(LEDGER_FX_SYMBOLS.values()))
+    missing = tuple(sorted(s for s in live + list(LEDGER_FX_SYMBOLS.values()) if not prices.get(s)))
+    closes_last = get_last_closes(missing)
+    manual, _ = ledger_calc.parse_manual_prices(load_manual_price_values())
+    valued = ledger_calc.value_open_positions(positions, prices, closes_last, manual_prices=manual)
+    results = ledger_calc.class_results(ledger_df, positions, valued, now_ro().replace(tzinfo=None))
+    cash = ledger_calc.cash_balances(ledger_df)
+    fx_rates = {cur: prices.get(sym) or closes_last.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}
+    _, total_ron, _ = ledger_calc.consolidate(results, cash, fx_rates)
+    return total_ron
+
+
+def _div_bar(df, label_col, value_col="Pondere %", key=None, height=None, labels_ro=None):
+    """Bare orizontale sortate (se citesc pe telefon), cu procentul pe bară."""
+    d = df.copy()
+    if labels_ro:
+        d[label_col] = d[label_col].map(lambda x: labels_ro.get(x, x))
+    d = d.sort_values(value_col, ascending=True)
+    fig = go.Figure(go.Bar(x=d[value_col], y=d[label_col], orientation="h", marker_color="#58A6FF",
+                           text=[f"{format_ro(v, 1)}%" for v in d[value_col]], textposition="auto",
+                           customdata=d["ValoareRON"] if "ValoareRON" in d else None,
+                           hovertemplate="<b>%{y}</b><br>%{x:.1f}%" + ("<br>%{customdata:,.0f} RON" if "ValoareRON" in d else "")
+                                         + "<extra></extra>"))
+    fig.update_layout(height=height or max(180, 34 * len(d) + 60), margin=dict(t=10, b=10, l=10, r=10),
+                      template="plotly_dark", paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)',
+                      xaxis=dict(ticksuffix="%", showgrid=True, gridcolor="rgba(255,255,255,0.08)"), yaxis=dict(title=None))
+    st.plotly_chart(fig, use_container_width=True, key=key)
+
+
+def _div_pair_bar(df, label_col, a_col, b_col, a_name, b_name, key, labels_ro=None):
+    """Două serii pe aceeași categorie (ex. pondere față de contribuția la risc), bare orizontale grupate."""
+    d = df.copy()
+    if labels_ro:
+        d[label_col] = d[label_col].map(lambda x: labels_ro.get(x, x))
+    d = d.iloc[::-1]
+    fig = go.Figure([go.Bar(x=d[a_col], y=d[label_col], orientation="h", name=a_name, marker_color="#8B949E",
+                            hovertemplate="%{y}: %{x:.1f}%<extra>" + a_name + "</extra>"),
+                     go.Bar(x=d[b_col], y=d[label_col], orientation="h", name=b_name, marker_color="#58A6FF",
+                            hovertemplate="%{y}: %{x:.1f}%<extra>" + b_name + "</extra>")])
+    fig.update_layout(barmode="group", height=max(220, 46 * len(d) + 80), margin=dict(t=10, b=10, l=10, r=10),
+                      template="plotly_dark", paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)',
+                      legend=dict(orientation="h", y=1.08, x=0), xaxis=dict(ticksuffix="%"), yaxis=dict(title=None))
+    st.plotly_chart(fig, use_container_width=True, key=key)
+
+
+def _div_table(df, label_col, labels_ro=None):
+    d = df.copy()
+    if labels_ro:
+        d[label_col] = d[label_col].map(lambda x: labels_ro.get(x, x))
+    d["Valoare (RON)"] = d["ValoareRON"].map(lambda v: format_ro(v, 0))
+    d["Pondere"] = d["Pondere %"].map(lambda v: f"{format_ro(v, 1)}%")
+    st.dataframe(d[[label_col, "Valoare (RON)", "Pondere"]], hide_index=True, use_container_width=True)
+
+
+def render_diversification():
+    """Secțiunea „Diversificarea portofoliului”: rezumat, propuneri și câte un tab pe dimensiune."""
+    st.subheader("🧭 Diversificarea portofoliului")
+    pf = load_portfolio()
+    bonds, bond_problems = portfolio_sheet.parse_bond_holdings(load_manual_price_values())
+    cash, cash_problems = portfolio_sheet.parse_cash_values(load_cash_values())
+    if (pf is None or pf.empty) and bonds.empty and cash.empty:
+        st.info("Foile `Portofoliu`, `Preturi_manuale` și `Cash` nu au putut fi citite sau sunt goale.")
+        return
+    problems = list((pf.attrs.get("problems") if pf is not None else None) or []) + bond_problems + cash_problems
+    lt_frame = load_lookthrough_frame()
+    lt = div_calc.load_lookthrough(lt_frame)
+
+    symbols = pf["Symbol"].tolist() if pf is not None and not pf.empty else []
+    with st.spinner("Diversificare: prețuri, cursuri și profilul companiilor..."):
+        prices = get_fast_live_prices(symbols + list(LEDGER_FX_SYMBOLS.values()))
+        missing = tuple(sorted(s for s in symbols + list(LEDGER_FX_SYMBOLS.values()) if not prices.get(s)))
+        closes_last = get_last_closes(missing)
+        prices = {s: prices.get(s) or closes_last.get(s) for s in set(symbols) | set(LEDGER_FX_SYMBOLS.values())}
+        fx = {cur: prices.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}
+        profiles = {}
+        for sym in symbols:
+            if sym.endswith("-USD") or sym in lt:
+                profiles[sym] = {"quote_type": "ETF" if sym in lt else "CRYPTOCURRENCY"}
+                continue
+            if sym.endswith(".RO"):
+                profiles[sym] = {"sector": bvb_sector(sym), "country": "Romania", "quote_type": "EQUITY"}
+                continue
+            try:
+                sec, qtype, country = _yahoo_profile(sym)
+                profiles[sym] = {"sector": sec, "quote_type": qtype, "country": country}
+            except Exception as exc:  # yfinance aruncă tipuri diferite (rețea, JSON, HTTP)
+                logger.warning("diversificare, profil %s: %s", sym, exc)
+                profiles[sym] = {}
+        ledger_vals = load_ledger_values()
+        ledger_df = ledger_calc.parse_ledger(ledger_vals)[0] if ledger_vals is not None else None
+        manual, _ = ledger_calc.parse_manual_prices(load_manual_price_values())
+        manual_prices = {s: m["price"] for s, m in manual.items() if s in symbols}
+        holdings, val_problems = div_calc.value_holdings(pf, bonds, cash, prices, fx, profiles, lt,
+                                                         brokers=_ledger_brokers(ledger_df), manual_prices=manual_prices)
+    problems += val_problems
+    if holdings.empty:
+        st.info("Nicio poziție nu a putut fi evaluată în lei. " + " ".join(problems))
+        return
+
+    total = float(holdings["ValueRON"].sum())
+    classes = div_calc.class_exposure(holdings)
+    econ_ccy = div_calc.exposure(holdings, "Valuta", lt)
+    list_ccy = div_calc.listing_currency_exposure(holdings)
+    regions = div_calc.exposure(holdings, "Regiune", lt, classes=div_calc.EQUITY_CLASSES)
+    regions_all = div_calc.exposure(holdings, "Regiune", lt,
+                                    classes=[c for c in div_calc.CLASS_ORDER if c != div_calc.CLASS_CASH])
+    sectors = div_calc.exposure(holdings, "Sector", lt, classes=div_calc.EQUITY_CLASSES)
+    conc = div_calc.concentration(holdings)
+    brokers = div_calc.broker_exposure(holdings)
+    global_sector = div_calc.reference_weights(lt, "Sector")
+    global_region = div_calc.reference_weights(lt, "Regiune")
+
+    # Risc: componenta riscantă, randamente zilnice în lei pe ultimul an
+    risky = holdings[holdings["Class"].isin(div_calc.RISKY_CLASSES)]
+    risk, risk_excluded = {"ok": False, "n_obs": 0, "n_assets": 0}, []
+    if len(risky) >= 2:
+        try:
+            closes = _diversification_history(tuple(sorted(risky["Symbol"])))
+            fx_cols = closes[[s for s in LEDGER_FX_SYMBOLS.values() if s in closes.columns]]
+            fx_cols = fx_cols.rename(columns={sym: cur for cur, sym in LEDGER_FX_SYMBOLS.items()})
+            ron_px = div_calc.ron_price_frame(closes[[s for s in risky["Symbol"] if s in closes.columns]],
+                                              dict(zip(risky["Symbol"], risky["Currency"])), fx_cols)
+            rets = ron_px.pct_change(fill_method=None)
+            counts = rets.notna().sum()
+            keep = [s for s in rets.columns if counts[s] >= div_calc.MIN_RISK_OBS]
+            risk_excluded = sorted(set(risky["Symbol"]) - set(keep))
+            rets = rets[keep].dropna()
+            w = risky.set_index("Symbol")["ValueRON"].to_dict()
+            risk = div_calc.risk_decomposition(rets, w, cov_fn=lambda r: simulation.shrunk_covariance(r)[0])
+        except (ValueError, KeyError, requests.RequestException) as e:
+            logger.warning(f"diversificare, istoric: {e}")
+            risk_excluded = sorted(risky["Symbol"])
+
+    props = div_calc.proposals(holdings, conc, sectors, regions, econ_ccy, risk, eur_ron=fx.get("EUR"),
+                               global_sector=global_sector, global_region=global_region)
+    status = div_calc.dimension_status(props, conc, risk)
+
+    # --- Rezumat ---
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Valoare totală (RON)", format_ro(total, 0), help=DIVERS_HELP["total"])
+    c2.metric("Emitenți efectivi", format_ro(conc["n_eff"], 1) if conc["n_eff"] else "N/A", help=DIVERS_HELP["n_eff"])
+    c3.metric("Raport de diversificare", format_ro(risk["dr"], 2) if risk.get("ok") else "N/A", help=DIVERS_HELP["dr"])
+    c4.metric("Pariuri independente", format_ro(risk["enb"], 1) if risk.get("ok") else "N/A", help=DIVERS_HELP["enb"])
+    st.markdown(" · ".join(f"{DIV_LEVEL_ICON.get(v, '⚪')} **{k}** {v}" for k, v in status.items()))
+    st.caption("🟢 în limite · 🟡 de urmărit · 🔴 concentrat · ⚪ date insuficiente. Pragurile sunt reguli de bună "
+               "practică, netestate istoric; detaliile sunt în propuneri și în fiecare tab.")
+
+    with st.expander(f"💡 Propuneri de îmbunătățire ({len(props)})", expanded=bool(props)):
+        if not props:
+            st.success("Nicio regulă de diversificare nu e depășită.")
+        order = {"Concentrat": 0, "Atenție": 1, "Info": 2}
+        for p in sorted(props, key=lambda x: (order.get(x["nivel"], 3), x["id"])):
+            st.markdown(f"{DIV_LEVEL_ICON.get(p['nivel'], '🔵')} **{p['id']} · {p['dim']} — {p['titlu']}**  \n"
+                        f"{p['observatie']}" + (f"  \n*Efect:* {p['efect']}" if p["efect"] else ""))
+        st.caption(f"Fiecare propunere arată o cifră și efectul ei, nu o recomandare de tranzacție ({div_calc.RULE_NOTE}). "
+                   "Praguri: acțiune > 10% · sector > 25% din acțiuni sau > 2× ponderea globală · regiune ±20 pp față de "
+                   "piața globală · < 5 pariuri sau DR < 1,2 · risc > 2× ponderea · numerar < 3% sau > 20% · broker > "
+                   "20.000 EUR · poziții < 1% · o valută străină (fără EUR) > 50%.")
+
+    t_cls, t_ccy, t_reg, t_sec, t_conc, t_risk, t_brk = st.tabs(
+        ["Clase", "Valută", "Regiuni", "Sectoare", "Concentrare", "Risc", "Brokeri"])
+    with t_cls:
+        _div_bar(classes, "Clasă", key="div_cls")
+        st.markdown("**Ce arată:** cum e împărțit tot portofoliul între clase de active cu comportament diferit în "
+                    "criză. Titlurile de stat și numerarul stabilizează, acțiunile cresc pe termen lung, aurul "
+                    "protejează la șocuri de inflație și de încredere, cripto e speculativ.")
+        _div_table(classes, "Clasă")
+    with t_ccy:
+        pair = list_ccy.rename(columns={"Pondere %": "Cotare %"})[["Categorie", "Cotare %"]].merge(
+            econ_ccy.rename(columns={"Pondere %": "Expunere %"})[["Categorie", "Expunere %"]], on="Categorie",
+            how="outer").fillna(0.0).sort_values("Expunere %", ascending=False)
+        _div_pair_bar(pair, "Categorie", "Cotare %", "Expunere %", "Valuta de cotare", "Valuta expunerii", key="div_ccy")
+        st.markdown("**Ce arată:** valuta în care plătești (cotarea) față de valuta de care depinde de fapt valoarea "
+                    "(expunerea). Un ETF global cumpărat în EUR depinde ~60% de dolar; o acțiune daneză cumpărată în "
+                    "USD depinde de coroana daneză. Riscul valutar real e pe a doua serie.  \n"
+                    "**Proxy:** la acțiuni, valuta țării emitentului; la ETF-uri, defalcarea din tabelul static.")
+    with t_reg:
+        _div_bar(regions, "Categorie", key="div_reg")
+        st.markdown("**Ce arată:** unde sunt companiile din componenta de acțiuni (acțiuni + ETF-uri defalcate). "
+                    "**Proxy:** țara emitentului, nu unde își face veniturile.")
+        dev = div_calc.active_deviation(regions, global_region)
+        if not dev.empty:
+            st.caption("Față de portofoliul global de piață (defalcarea FTSE All-World / VWCE):")
+            st.dataframe(div_calc_text_dev(dev), hide_index=True, use_container_width=True)
+        with st.expander("Regiuni pe toate investițiile (fără numerar)"):
+            _div_table(regions_all, "Categorie")
+    with t_sec:
+        if sectors.empty:
+            st.info("Nu ai acțiuni sau ETF-uri pe acțiuni cu sector cunoscut.")
+        else:
+            _div_bar(sectors, "Categorie", key="div_sec", labels_ro=div_calc.SECTOR_RO)
+            st.markdown("**Ce arată:** sectoarele din componenta de acțiuni, cu ETF-urile defalcate. "
+                        "**Ciclic** (financiar, materii prime, consum ciclic, imobiliare) câștigă în expansiune; "
+                        "**defensiv** (sănătate, consum de bază, utilități) ține mai bine în recesiune; "
+                        "**sensibil** (tehnologie, energie, industrie, comunicații) depinde de ciclu și de dobânzi.")
+            _div_bar(div_calc.sector_super_exposure(sectors), "Categorie", key="div_sec_super",
+                     labels_ro=div_calc.SECTOR_RO)
+            dev = div_calc.active_deviation(sectors, global_sector)
+            if not dev.empty:
+                st.caption("Față de piața globală (VWCE):")
+                st.dataframe(div_calc_text_dev(dev, div_calc.SECTOR_RO), hide_index=True, use_container_width=True)
+    with t_conc:
+        k1, k2, k3 = st.columns(3)
+        k1.metric("HHI pe emitent", format_ro(conc["hhi"], 3) if conc["hhi"] else "N/A", help=DIVERS_HELP["n_eff"])
+        k2.metric("Primii 5 emitenți", f"{format_ro(conc['top5'] * 100, 1)}%" if conc["top5"] else "N/A",
+                  help=DIVERS_HELP["top5"])
+        k3.metric("Cel mai mare emitent", f"{conc['largest']} ({format_ro(conc['largest_pct'] * 100, 1)}%)"
+                  if conc["largest"] else "N/A", help=DIVERS_HELP["largest"])
+        if conc["n"]:
+            iw = conc["weights"].reset_index()
+            iw.columns = ["Emitent", "w"]
+            iw["Pondere %"] = iw["w"] * 100
+            _div_bar(iw.head(20), "Emitent", key="div_conc")
+        st.markdown("**Ce arată:** cât depinzi de câțiva emitenți. HHI = Σ ponderea²; 1/HHI = numărul de emitenți "
+                    "egali care ar da aceeași concentrare. Se calculează pe componenta riscantă: numerarul și titlurile de "
+                    "stat sunt excluse (riscul suveran, ca în limitele de emitent UCITS; ponderea lor e la Clase). "
+                    "Un ETF e o linie.")
+    with t_risk:
+        if not risk.get("ok"):
+            st.info(f"Date insuficiente pentru partea de risc: {risk.get('n_obs', 0)} zile comune "
+                    f"(minim {div_calc.MIN_RISK_OBS}) și {risk.get('n_assets', 0)} active cu istoric.")
+        else:
+            r1, r2, r3 = st.columns(3)
+            r1.metric("Volatilitate anuală", f"{format_ro(risk['sigma'] * 100, 1)}%", help=DIVERS_HELP["sigma"])
+            r2.metric("Corelație medie", format_ro(risk["avg_corr"], 2), help=DIVERS_HELP["corr"])
+            r3.metric("Zile în eșantion", str(risk["n_obs"]),
+                      help="Zile lucrătoare comune din ultimul an, cu randament pentru toate activele incluse.")
+            _div_pair_bar(risk["table"], "Simbol", "Pondere %", "Contribuție risc %", "Pondere în bani",
+                          "Contribuție la risc", key="div_risk")
+            st.markdown("**Ce arată:** cât din volatilitatea portofoliului vine din fiecare poziție (descompunerea "
+                        "Euler: RCᵢ = wᵢ(Σw)ᵢ / σ²; suma = 100%). O bară albastră mult mai lungă decât cea gri = "
+                        "poziția aduce mai mult risc decât bani. Doar componenta riscantă (acțiuni, ETF-uri, aur, "
+                        "cripto), în lei, covarianță Ledoit-Wolf.")
+        if risk_excluded:
+            st.caption(f"Fără istoric suficient, deci în afara calculului de risc: {', '.join(risk_excluded)}.")
+    with t_brk:
+        _div_bar(brokers, "Broker", key="div_brk")
+        limit = div_calc.BROKER_LIMIT_EUR * fx["EUR"] if fx.get("EUR") else None
+        st.markdown("**Ce arată:** cât ții la fiecare broker (poziții + numerar). Riscul e de contrapartidă: "
+                    "instrumentele sunt păstrate separat de banii brokerului, iar schema de compensare acoperă "
+                    f"minimum 20.000 EUR{f' (≈ {format_ro(limit, 0)} RON)' if limit else ''} de investitor doar dacă "
+                    "brokerul cade și lipsesc active. Brokerul pozițiilor vine din ultima cumpărare din registrul "
+                    "`Tranzactii`; titlurile de stat fără registru sunt trecute la Tradeville.")
+
+    # --- Surse, reconciliere, probleme ---
+    ledger_total = _ledger_total_ron(ledger_df)
+    if ledger_total:
+        diff = total - ledger_total
+        st.caption(f"Reconciliere: diversificarea (foile Portofoliu + Preturi_manuale + Cash) = {format_ro(total, 0)} RON; "
+                   f"registrul `Tranzactii` = {format_ro(ledger_total, 0)} RON; diferență {format_ro(diff, 0)} RON "
+                   f"({format_ro(diff / ledger_total * 100, 1)}%). O diferență mare = una dintre foi nu e la zi.")
+    asof = lt_frame["AsOf"].dropna().astype(str).max() if not lt_frame.empty else None
+    st.caption("Defalcarea ETF-urilor (regiuni, sectoare, valute) vine din `data/etf_lookthrough.csv`, cu valori "
+               f"APROXIMATIVE din factsheet{f', la {asof}' if asof else ''}: de verificat pe site-ul emitentului.")
+    if problems:
+        with st.expander(f"⚠️ Date de verificat ({len(problems)})"):
+            for p in problems:
+                st.markdown(f"- {p}")
+
+
+def div_calc_text_dev(dev, labels_ro=None):
+    """Tabelul de abateri, formatat românește."""
+    d = dev.copy()
+    if labels_ro:
+        d["Categorie"] = d["Categorie"].map(lambda x: labels_ro.get(x, x))
+    for col in ("Portofoliu %", "Global %"):
+        d[col] = d[col].map(lambda v: f"{format_ro(v, 1)}%")
+    d["Abatere pp"] = d["Abatere pp"].map(lambda v: ("+" if v > 0 else "") + format_ro(v, 1))
+    return d
 
 # --- CURS VALUTAR FAȚĂ DE LEU (BNR + Yahoo live) ---
 FX_LIVE_SYMBOLS = {"EUR": "EURRON=X", "USD": "USDRON=X", "GBP": "GBPRON=X", "CHF": "CHFRON=X"}
@@ -9199,6 +9535,13 @@ def main():
         ledger_positions = render_ledger_results()
         render_sec_portfolio_signals()
         df_pf = ledger_calc.tab_frame(ledger_positions)
+        st.markdown("---")
+        # Diversificarea: deasupra taburilor pe monedă (foile Portofoliu, Preturi_manuale, Cash; Daniel, 14.12.2026)
+        try:
+            render_diversification()
+        except Exception as e:  # o eroare neprevăzută în secțiunea nouă nu oprește restul paginii
+            logger.exception("diversificare: %s", e)
+            st.warning("Secțiunea „Diversificarea portofoliului” nu a putut fi afișată. Detaliile sunt în log.")
         st.markdown("---")
 
         if df_pf.empty:
