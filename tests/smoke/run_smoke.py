@@ -406,8 +406,13 @@ SHEETS = {
         ["data greșită", "AAPL", "Actiuni SUA", "BUY", "1", "1", "USD", "0", "-1", "BrokerB", "u4", ""],
     ],
     # preț manual pentru obligațiunea din registrul fals; data de azi, ca să nu apară avertismentul de preț vechi
-    "Preturi_manuale": [["Symbol", "Price", "Date"], ["R9901AE", "101,25", __import__("datetime").date.today().isoformat()],
+    "Preturi_manuale": [["Symbol", "Price", "Date", "Quantity", "Currency", "Nominal"],
+                        ["R9901AE", "101,25", __import__("datetime").date.today().isoformat()],
+                        ["R9903AE", "103,78", __import__("datetime").date.today().isoformat(), "50,0", "EUR", "100"],
                         ["R9902AE", "", ""]],
+    # numerarul pe broker (secțiunea Diversificare); sume în format RO, ca în foaia reală
+    "Cash": [["Broker", "Currency", "Amount", "Date", "Notes"], ["BrokerA", "RON", "4.710,00 lei", "2026-12-08", ""],
+             ["IBRK", "USD", "959,00 $", "2026-12-08", ""], ["BrokerB", "EUR", "", "2026-12-08", ""]],
     # istoric IV la bani sintetic pentru AAPL: 25 de zile, IV 0,20 … 0,44
     "IV_istoric": [["Date", "Symbol", "IV_ATM"]] + [
         [(__import__("datetime").date.today() - __import__("datetime").timedelta(days=40 - i)).isoformat(), "AAPL", (20 + i) / 100]
@@ -1066,6 +1071,16 @@ def main():
             assert qty.get("TLV.RO") == "80", f"pozițiile nu vin din registrul Tranzactii: {qty}"
             # titlul de stat nu e în foaie: rămâne din registru
             assert qty.get("R9901AE") == "3", f"titlul de stat lipsește din poziții: {qty}"
+            # Diversificarea (foile Portofoliu, Preturi_manuale, Cash): secțiunea apare, fără eroare, cu totalul în lei
+            assert any("Diversificarea portofoliului" in str(h.value) for h in at.subheader), "lipsește secțiunea Diversificare"
+            assert not any("nu a putut fi afișată" in str(w.value) for w in at.warning), "secțiunea Diversificare a căzut"
+            div_total = next((m for m in at.metric if m.label == "Valoare totală (RON)" and "Preturi_manuale" in m.proto.help), None)
+            assert div_total is not None and str(div_total.value) != "N/A", "Diversificare: totalul lipsește"
+            assert {"Clase", "Valută", "Regiuni", "Sectoare", "Concentrare", "Risc", "Brokeri"} <= {t.label for t in at.tabs}
+            div_caps = " ".join(str(c.value) for c in at.caption)
+            assert "Reconciliere:" in div_caps, "Diversificare: lipsește reconcilierea cu registrul"
+            print("Diversificare:", str(div_total.value), [str(m.value) for m in at.metric if m.label in
+                  ("Emitenți efectivi", "Raport de diversificare", "Pariuri independente")])
             # costurile pe broker și an: BrokerA 2024 RON, comision de execuție 5 + 3, comision pe dividend 1
             cost_df = next((d.value for d in at.dataframe
                             if {"An", "Monedă", "Comision execuție"} <= set(getattr(d.value, "columns", []))), None)
