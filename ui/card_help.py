@@ -499,6 +499,17 @@ DIVERS_HELP = {
     "maxdd": _h("cea mai mare cădere de la un vârf, în ultimul an, a părții riscante ținute cu ponderile de azi.",
                 "minimul lui valoare / maximul anterior − 1, pe valoarea cumulată a randamentelor zilnice.",
                 atentie="ponderile de azi aplicate pe trecut: nu e scăderea pe care ai trăit-o efectiv."),
+    "ro": _h("cât din tot portofoliul depinde de riscul de țară România.",
+             "(acțiuni românești + titluri de stat RO + numerar în lei) ÷ valoarea totală. Titlurile în EUR intră: "
+             "emitentul e statul român. Numerarul în EUR/USD nu intră.",
+             "peste 50% de urmărit (regula R10, netestată).",
+             "în afara aplicației, venitul din muncă și locuința sunt tot în România."),
+    "sigma_total": _h("cât oscilează pe an tot portofoliul, nu doar partea riscantă.",
+                      "volatilitatea părții riscante × ponderea ei în total.",
+                      atentie="proxy: titlurile de stat și numerarul sunt luate fără variație zilnică, deci riscul "
+                              "total e subestimat (dobânzi, inflație, curs)."),
+    "income": _h("dividendele și cupoanele încasate în ultimele 12 luni, după impozitul reținut.",
+                 "Σ DIV + COUPON + TAX din registrul `Tranzactii`, pe ultimele 12 luni; valutele la cursul de azi (proxy)."),
     "top5": _h("partea din componenta riscantă (fără numerar și titluri de stat) ținută în cei mai mari 5 emitenți.",
                "suma celor mai mari 5 ponderi pe emitent."),
     "largest": _h("cel mai mare emitent din componenta riscantă (fără numerar și titluri de stat).",
