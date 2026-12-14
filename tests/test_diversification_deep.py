@@ -38,17 +38,56 @@ def test_stres(holdings, lt):
           "fx": {"EUR": 0.1, "USD": 0.0}, "desc": ""}
     df, skipped = dd.stress_test(holdings, [sc], betas={"BBB.RO": 1.5}, durations={"R1BOND": 4.0}, lookthrough=lt)
     r = df.iloc[0]
-    # AAA −400; BBB 1,5 × −20% × 2.000 = −600; VWCE (0,9 × 1,1 − 1) × 1.000 = −10; PPFB +10% curs = +250;
-    # titlu (1 − 0,04) × 1,1 − 1 = 5,6% × 5.100 = +285,6; numerar RON 0
+    # Cursul se aplică pe valuta ECONOMICĂ: VWCE = 63% USD + 8% EUR + 29% „Altele” (→ USD, proxy); aurul → USD.
+    # AAA −400; BBB 1,5 × −20% × 2.000 = −600; VWCE local −10%, curs 8% × 10% = +0,8% → (0,9 × 1,008 − 1) × 1.000
+    # = −92,8; PPFB: aur în USD, șoc 0 → 0; titlu EUR: (1 − 0,04) × 1,1 − 1 = 5,6% × 5.100 = +285,6; numerar RON 0
     assert r[dv.CLASS_STOCK] == pytest.approx(-1000)
-    assert r[dv.CLASS_ETF] == pytest.approx(-10)
-    assert r[dv.CLASS_GOLD] == pytest.approx(250)
+    assert r[dv.CLASS_ETF] == pytest.approx(-92.8)
+    assert r[dv.CLASS_GOLD] == pytest.approx(0.0)
     assert r[dv.CLASS_BOND] == pytest.approx(285.6)
-    assert r["Total RON"] == pytest.approx(-474.4)
-    assert r["Total %"] == pytest.approx(-474.4 / 150)
+    assert r["Total RON"] == pytest.approx(-807.2)
+    assert r["Total %"] == pytest.approx(-807.2 / 150)
     assert skipped == []
-    _, skipped = dd.stress_test(holdings, [sc], lookthrough=lt)       # titlul fără durată nu se ghicește
-    assert skipped == ["R1BOND"]
+    df2, skipped = dd.stress_test(holdings, [sc], lookthrough=lt)    # titlul fără durată: doar cursul (+10%)
+    assert skipped == ["R1BOND"] and df2.iloc[0][dv.CLASS_BOND] == pytest.approx(510)
+    assert df2.iloc[0]["Fără dobândă RON"] == pytest.approx(5100) and r["Fără dobândă RON"] == 0
+    sc0 = dict(sc, ro_rates_pp=0.0)
+    _, skipped = dd.stress_test(holdings, [sc0], lookthrough=lt)       # fără șoc de dobândă nu lipsește nimic
+    assert skipped == []
+
+
+def test_curs_pe_valuta_economica():
+    assert dd.fx_shock({"USD": 0.6, "EUR": 0.4}, {"EUR": -0.05, "USD": -0.08}) == pytest.approx(-0.068)
+    assert dd.fx_shock({"DKK": 1.0}, {"EUR": 0.1, "USD": 0.0}) == pytest.approx(0.1)     # DKK legat de EUR
+    assert dd.fx_shock({dv.CURRENCY_GOLD: 1.0}, {"EUR": 0.1, "USD": 0.03}) == pytest.approx(0.03)
+    assert dd.fx_shock({"RON": 1.0}, {"EUR": 0.1}) == 0.0
+
+
+def test_simulator_numerar_din_valuta_tintei():
+    h = pd.DataFrame([
+        {"Symbol": "N1", "Class": dv.CLASS_CASH, "Currency": "RON", "Value": 1000.0, "ValueRON": 1000.0,
+         "Issuer": None, "Broker": "Tradeville", "Country": None, "Sector": None, "PriceSource": ""},
+        {"Symbol": "N2", "Class": dv.CLASS_CASH, "Currency": "EUR", "Value": 200.0, "ValueRON": 1000.0,
+         "Issuer": None, "Broker": "Tradeville", "Country": None, "Sector": None, "PriceSource": ""},
+        {"Symbol": "N3", "Class": dv.CLASS_CASH, "Currency": "EUR", "Value": 100.0, "ValueRON": 500.0,
+         "Issuer": None, "Broker": "IBKR", "Country": None, "Sector": None, "PriceSource": ""},
+        {"Symbol": "N4", "Class": dv.CLASS_CASH, "Currency": "USD", "Value": 100.0, "ValueRON": 400.0,
+         "Issuer": None, "Broker": "XTB", "Country": None, "Sector": None, "PriceSource": ""}])
+    new, msg = dd.simulate(h, {"VWCE.DE": 1800})
+    v = new.set_index("Symbol")["ValueRON"]
+    # 500 din EUR la IBKR, 1.000 din EUR la Tradeville, 300 din USD; leii rămân neatinși
+    assert v["N3"] == pytest.approx(0) and v["N2"] == pytest.approx(0)
+    assert v["N4"] == pytest.approx(100) and v["N1"] == pytest.approx(1000)
+    assert new.set_index("Symbol").loc["N4", "Value"] == pytest.approx(25)   # 100 USD × (100/400)
+    assert sorted(new.attrs["cash_used"]) == [("IBKR", "EUR", 500.0), ("Tradeville", "EUR", 1000.0),
+                                              ("XTB", "USD", 300.0)]
+    assert dd.romania_exposure(new)["total"] == pytest.approx(1000)          # leii nu s-au mișcat
+
+
+def test_beta_blume():
+    assert dd.blume_beta(0.6) == pytest.approx(0.7333, abs=1e-4)
+    assert dd.blume_beta(1.0) == pytest.approx(1.0)
+    assert dd.blume_beta(None) is None
 
 
 def test_simulator(holdings, lt):
@@ -79,8 +118,10 @@ def test_venituri():
         {"Date": pd.Timestamp("2025-01-01"), "Symbol": "SNP.RO", "Type": "DIV", "Currency": "RON", "Amount": 999.0},
         {"Date": pd.Timestamp("2026-07-01"), "Symbol": "AAPL", "Type": "DIV", "Currency": "GBP", "Amount": 5.0},
     ])
-    df, s = dd.income_by_source(led, {"EUR": 5.0}, pd.Timestamp("2026-12-14"))
+    df, s = dd.income_by_source(led, {"EUR": 5.0}, pd.Timestamp("2026-12-14"), held=["TLV.RO"])
     t = df.set_index("Sursă")
+    assert t.loc["R1", "Deținut azi"] == "nu" and s["net_held"] == pytest.approx(900)
+    assert s["bonds_pct"] == pytest.approx(500 / 1400) and s["top_is_coupon"] is False
     assert t.loc["TLV.RO", "Net RON"] == pytest.approx(900)
     assert t.loc["R1", "Net RON"] == pytest.approx(500)
     assert "SNP.RO" not in t.index                      # în afara ferestrei de 12 luni
