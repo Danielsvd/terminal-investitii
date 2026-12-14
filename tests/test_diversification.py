@@ -311,3 +311,76 @@ def test_scadenta_iso_si_format_romanesc():
                                     ["R3207AE", "102,81", "2026-12-13", "21,0", "EUR", "100", "01.07.2032", "6,3"]])
     assert list(df["Maturity"]) == [pd.Timestamp("2032-06-01"), pd.Timestamp("2032-07-01")]
     assert list(df["Coupon"]) == [6.5, 6.3]
+
+
+# --- Diversificarea din registrul `Tranzactii` (15.12.2026): același total ca „Poziții și rezultate” -----------------
+def _ledger_frames():
+    """Registru sintetic evaluat. Cursuri: USD = 4, EUR = 5.
+    AAA     10 × 100 USD                     = 1.000 USD = 4.000 RON
+    BBB.RO 100 ×  20 RON                     =            2.000 RON
+    R1BOND  10 × 102 (% din 100) EUR         = 1.020 EUR = 5.100 RON
+    Numerar Tradeville 400 RON; IBKR 100 EUR = 500 RON; XTB 0 USD (ignorat)
+    Total = 4.000 + 2.000 + 5.100 + 400 + 500 = 12.000 RON
+    """
+    from analytics import ledger as L
+    valued = pd.DataFrame([
+        {"Symbol": "AAA", "Class": "Actiuni SUA", "Currency": "USD", "Quantity": 10.0, "Price": 100.0,
+         "PriceSource": L.PRICE_LIVE, "PriceDate": pd.NaT, "MarketValue": 1000.0},
+        {"Symbol": "BBB.RO", "Class": "Actiuni RO", "Currency": "RON", "Quantity": 100.0, "Price": 20.0,
+         "PriceSource": L.PRICE_CLOSE, "PriceDate": pd.NaT, "MarketValue": 2000.0},
+        {"Symbol": "R1BOND", "Class": "Obligatiuni", "Currency": "EUR", "Quantity": 10.0, "Price": 102.0,
+         "PriceSource": L.PRICE_MANUAL, "PriceDate": pd.Timestamp("2026-12-13"), "MarketValue": 1020.0},
+    ])
+    cash = pd.DataFrame([{"Broker": "Tradeville", "Currency": "RON", "Cash": 400.0},
+                         {"Broker": "IBKR", "Currency": "EUR", "Cash": 100.0},
+                         {"Broker": "XTB", "Currency": "USD", "Cash": 0.0}])
+    return valued, cash
+
+
+def test_ledger_inputs_total_equals_ledger_consolidation():
+    from analytics import ledger as L
+    valued, cash = _ledger_frames()
+    meta = pd.DataFrame([{"Symbol": "R1BOND", "Quantity": 99.0, "Price": 1.0, "Nominal": 100.0, "Currency": "EUR",
+                          "Date": "", "NominalProxy": False, "Maturity": pd.Timestamp("2032-06-01"), "Coupon": 6.5}])
+    pf, bonds, cash_in, fixed = dv.ledger_inputs(valued, cash, meta)
+    assert list(pf["Symbol"]) == ["AAA", "BBB.RO"]
+    assert fixed["AAA"][0] == 100.0 and fixed["BBB.RO"][0] == 20.0
+    # cantitatea titlului vine din registru (10), nu din foaie (99); scadența și cuponul din foaie
+    assert bonds.loc[0, "Quantity"] == 10.0 and bonds.loc[0, "Price"] == 102.0 and bonds.loc[0, "Coupon"] == 6.5
+    assert len(cash_in) == 2                                  # numerarul 0 nu devine rând
+    fx = {"USD": 4.0, "EUR": 5.0}
+    holdings, problems = dv.value_holdings(pf, bonds, cash_in, prices={}, fx=fx, fixed_prices=fixed)
+    assert problems == []
+    assert holdings["ValueRON"].sum() == pytest.approx(12000.0)
+    # aceeași valoare ca `ledger.consolidate` (cardul „Valoare totală azi”)
+    results = pd.DataFrame([{"Currency": "USD", "MarketValue": 1000.0}, {"Currency": "RON", "MarketValue": 2000.0},
+                            {"Currency": "EUR", "MarketValue": 1020.0}])
+    _, total, _ = L.consolidate(results, cash, fx)
+    assert holdings["ValueRON"].sum() == pytest.approx(total)
+    assert set(holdings.loc[holdings["Symbol"] == "AAA", "PriceSource"]) == {"registru (live)"}
+
+
+def test_ledger_inputs_missing_price_is_flagged_not_zero():
+    valued, cash = _ledger_frames()
+    valued.loc[0, "Price"] = np.nan
+    pf, bonds, cash_in, fixed = dv.ledger_inputs(valued, cash)
+    assert "AAA" not in fixed
+    holdings, problems = dv.value_holdings(pf, bonds, cash_in, prices={}, fx={"USD": 4.0, "EUR": 5.0},
+                                           fixed_prices=fixed)
+    assert "AAA" not in set(holdings["Symbol"])
+    assert any("AAA" in p for p in problems)
+
+
+def test_sheet_differences_reports_stale_sheets():
+    valued, cash = _ledger_frames()
+    pf, bonds, cash_in, _ = dv.ledger_inputs(valued, cash)
+    sheet_pf = pd.DataFrame({"Symbol": ["AAA", "BBB.RO", "ZZZ-USD"], "Quantity": [9.75, 100.0, 2.0]})
+    sheet_bonds = pd.DataFrame({"Symbol": ["R1BOND"], "Quantity": [10.0]})
+    sheet_cash = pd.DataFrame({"Broker": ["Tradeville", "IBRK"], "Currency": ["RON", "EUR"],
+                               "Amount": [400.4, 150.5]})
+    d = dv.sheet_differences(pf, bonds, cash_in, sheet_pf, sheet_bonds, sheet_cash)
+    assert any(x.startswith("ZZZ-USD: în foi (2)") for x in d)
+    assert any(x.startswith("AAA: registru 10, foi 9,75") for x in d)
+    assert "Numerar IBKR EUR: registru 100, foaia Cash 150,5 (diferență 50,5)." in d
+    assert not any("Tradeville" in x for x in d)               # 0,40 RON = rotunjire, sub prag
+    assert not any(x.startswith("BBB.RO") or x.startswith("R1BOND") for x in d)
