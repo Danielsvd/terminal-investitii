@@ -530,20 +530,28 @@ def proposals(holdings, conc, sectors, regions, econ_ccy, risk, eur_ron=None, gl
         if abs(rec[3]) > MAX_REGION_GAP_PP:
             extra = (" Preferința pentru piața de acasă e o alegere legitimă (costuri, cunoaștere, valută), "
                      "dar riscul României devine dominant." if rec.Categorie == "România" else "")
-            out.append({"id": "R3", "dim": "Regiuni", "nivel": "Info",
+            out.append({"id": "R3", "dim": "Regiuni", "nivel": "Atenție",
                         "titlu": f"{rec.Categorie}: {_fmt(rec[1])}% față de {_fmt(rec[2])}% în piața globală",
                         "observatie": f"Abatere de {_fmt(rec[3])} puncte procentuale față de portofoliul global de piață "
                                       f"(prag {_fmt(MAX_REGION_GAP_PP, 0)} pp).{extra}",
                         "efect": ""})
 
-    # R4 — puține pariuri independente
+    # R4 — puține pariuri independente; cauza (corelație sau concentrare) decide textul
     if risk and risk.get("ok") and (risk["enb"] < MIN_ENB or risk["dr"] < MIN_DR):
+        top = risk["table"].iloc[0]
+        if risk["avg_corr"] < 0.3:
+            obs = (f"Corelația medie între poziții e mică ({_fmt(risk['avg_corr'], 2)}), deci cauza nu e mișcarea "
+                   f"împreună, ci concentrarea: {top['Simbol']} aduce {_fmt(top['Contribuție risc %'])}% din risc.")
+            eff = ("Ponderi mai echilibrate între pozițiile existente cresc numărul de pariuri; vezi R1 și R5 pentru "
+                   "pozițiile care domină.")
+        else:
+            obs = (f"Corelația medie între poziții e {_fmt(risk['avg_corr'], 2)}: pozițiile se mișcă împreună, deci "
+                   "numărul lor exagerează diversificarea reală.")
+            eff = ("Un activ slab corelat cu restul (corelație sub 0,3: de exemplu aur sau o altă regiune) crește "
+                   "direct raportul de diversificare.")
         out.append({"id": "R4", "dim": "Risc", "nivel": "Atenție",
                     "titlu": f"{_fmt(risk['enb'])} pariuri independente, raport de diversificare {_fmt(risk['dr'], 2)}",
-                    "observatie": f"Corelația medie între poziții e {_fmt(risk['avg_corr'], 2)}. Pozițiile se mișcă "
-                                  "împreună, deci numărul lor exagerează diversificarea reală.",
-                    "efect": "Un activ slab corelat cu restul (corelație sub 0,3: de exemplu titluri de stat, aur sau "
-                             "o altă regiune) crește direct raportul de diversificare."})
+                    "observatie": obs, "efect": eff})
 
     # R5 — poziție „scumpă” în risc
     if risk and risk.get("ok"):
@@ -624,3 +632,137 @@ def dimension_status(props, conc=None, risk=None):
     if not (risk and risk.get("ok")):
         status["Risc"] = NA
     return status
+
+
+# =====================================================================================================================
+# Profil din SEC (rezervă când Yahoo nu trimite sectorul / țara; Yahoo refuză des `info` de pe Streamlit Cloud)
+# =====================================================================================================================
+_US_STATES = set("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC "
+                 "ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR".split())
+_SEC_COUNTRY_FIX = {"Korea, Republic Of": "South Korea", "Taiwan, Province Of China": "Taiwan",
+                    "Netherlands": "Netherlands", "United Kingdom": "United Kingdom", "Hong Kong": "Hong Kong"}
+
+
+def sec_country(submissions):
+    """Țara sediului (adresa „business” din `submissions` SEC): cod de stat american → United States; altfel
+    descrierea țării (ex. „DENMARK” → Denmark). None dacă lipsește."""
+    addr = ((submissions or {}).get("addresses") or {}).get("business") or {}
+    code = str(addr.get("stateOrCountry") or "").upper().strip()
+    if code in _US_STATES:
+        return "United States"
+    desc = str(addr.get("stateOrCountryDescription") or "").strip()
+    if not desc or desc.upper() == code:
+        return None
+    name = desc.title()
+    return _SEC_COUNTRY_FIX.get(name, name)
+
+
+def sec_profile(submissions, sic_to_sector):
+    """(sector în vocabularul Yahoo, țară) din `submissions` SEC; sic_to_sector = analytics.sic_sector.sic_sector."""
+    sic = (submissions or {}).get("sic")
+    sector = sic_to_sector(sic) if sic not in (None, "") else None
+    return sector, sec_country(submissions)
+
+
+# =====================================================================================================================
+# Risc explicat: istoric (VaR, CVaR, scădere maximă), pe grupe, perechi corelate, text
+# =====================================================================================================================
+VAR_LEVEL = 0.95
+
+
+def historical_risk(returns, weights, level=VAR_LEVEL):
+    """Indicatori istorici pe randamentele zilnice ale componentei riscante, la ponderile de azi (dict).
+
+    VaR istoric 1 zi = −cuantila (1 − nivel) a randamentelor; CVaR = −media randamentelor sub acea cuantilă;
+    scăderea maximă = cea mai mare cădere de la un vârf, pe valoarea cumulată; cea mai slabă zi / săptămână (5 zile)
+    / lună (21 de zile) pe ferestre glisante. Toate în fracții (0,02 = 2%). Ponderile constante (rebalansare zilnică):
+    o aproximare a portofoliului de azi ținut un an, nu performanța ta realizată.
+    """
+    syms = [s for s in returns.columns if s in weights]
+    if not syms or len(returns) < MIN_RISK_OBS:
+        return None
+    w = pd.Series({s: weights[s] for s in syms}, dtype="float64")
+    w = w / w.sum()
+    r = returns[syms].mul(w, axis=1).sum(axis=1)
+    q = float(r.quantile(1 - level))
+    tail = r[r <= q]
+    wealth = (1 + r).cumprod()
+    dd = wealth / wealth.cummax() - 1
+    roll = lambda n: float(((1 + r).rolling(n).apply(np.prod, raw=True) - 1).min()) if len(r) >= n else None
+    return {"var": -q, "cvar": float(-tail.mean()) if not tail.empty else None, "max_dd": float(-dd.min()),
+            "dd_date": dd.idxmin(), "worst_day": float(r.min()), "worst_day_date": r.idxmin(),
+            "worst_week": roll(5), "worst_month": roll(21), "n_obs": int(len(r)), "series": r}
+
+
+def group_of(symbol, cls, region_split):
+    """Grupa de piață pentru riscul pe grupe: aur și cripto separat; altfel regiunea (ETF: defalcarea lui)."""
+    if cls == CLASS_GOLD:
+        return {"Aur": 1.0}
+    if cls == CLASS_CRYPTO:
+        return {"Cripto": 1.0}
+    return region_split or {NA: 1.0}
+
+
+def risk_by_group(risk, splits):
+    """Contribuția la risc și ponderea, adunate pe grupe (dict simbol → {grupă: fracție}). Un ETF se împarte pe
+    grupe proporțional cu defalcarea lui (proxy: presupune aceeași volatilitate în toate părțile)."""
+    cols = ["Grupă", "Pondere %", "Contribuție risc %"]
+    if not risk or not risk.get("ok"):
+        return pd.DataFrame(columns=cols)
+    acc = {}
+    for rec in risk["table"].itertuples(index=False):
+        for grp, f in (splits.get(rec.Simbol) or {NA: 1.0}).items():
+            a = acc.setdefault(grp, [0.0, 0.0])
+            a[0] += rec[1] * f
+            a[1] += rec[2] * f
+    df = pd.DataFrame([{"Grupă": g, "Pondere %": v[0], "Contribuție risc %": v[1]} for g, v in acc.items()])
+    return df.sort_values("Contribuție risc %", ascending=False).reset_index(drop=True)[cols]
+
+
+def top_correlated_pairs(risk, n=5):
+    """Cele mai corelate `n` perechi (din covarianța folosită la risc)."""
+    if not risk or not risk.get("ok"):
+        return pd.DataFrame(columns=["Pereche", "Corelație"])
+    cov, syms = risk["cov"], risk["symbols"]
+    vol = np.sqrt(np.diag(cov))
+    corr = cov / np.outer(vol, vol)
+    rows = [{"Pereche": f"{syms[i]} – {syms[j]}", "Corelație": float(corr[i, j])}
+            for i in range(len(syms)) for j in range(i + 1, len(syms))]
+    return pd.DataFrame(rows).sort_values("Corelație", ascending=False).head(n).reset_index(drop=True)
+
+
+def risk_story(risk, hist, risky_ron, total_ron):
+    """Interpretarea în cuvinte, cu cifrele portofoliului (listă de fraze). Banii: componenta riscantă în lei; partea
+    din tot portofoliul presupune titlurile și numerarul fără variație zilnică (proxy: le subestimează riscul)."""
+    out = []
+    if not risk or not risk.get("ok"):
+        return out
+    share = risky_ron / total_ron if total_ron else None
+    sig = risk["sigma"]
+    out.append(f"**Cât oscilează.** Partea riscantă ({_fmt(risky_ron, 0)} RON"
+               + (f", {_fmt(share * 100)}% din total" if share else "") + f") are o volatilitate de {_fmt(sig * 100)}% "
+               f"pe an: într-un an obișnuit (±1σ, ~2 ani din 3) valoarea ei se abate cu până la ~{_fmt(sig * risky_ron, 0)} "
+               f"RON de la medie; într-un an slab (−2σ, ~1 an din 40) cu ~{_fmt(2 * sig * risky_ron, 0)} RON.")
+    if share:
+        out.append(f"**Pe tot portofoliul** asta înseamnă ~{_fmt(sig * share * 100)}% pe an, pentru că titlurile de stat "
+                   "și numerarul nu au variație zilnică în calcul (proxy: au totuși risc de dobândă și de inflație).")
+    if hist:
+        out.append(f"**Într-o zi proastă.** În 1 zi din 20, pierderea a depășit {_fmt(hist['var'] * 100, 2)}% "
+                   f"(~{_fmt(hist['var'] * risky_ron, 0)} RON; VaR istoric 95%); în acele zile, media a fost "
+                   f"{_fmt((hist['cvar'] or 0) * 100, 2)}% (~{_fmt((hist['cvar'] or 0) * risky_ron, 0)} RON; CVaR).")
+        out.append(f"**Cel mai rău episod din ultimul an** (ponderile de azi aplicate pe trecut): scădere maximă "
+                   f"{_fmt(hist['max_dd'] * 100)}% (~{_fmt(hist['max_dd'] * risky_ron, 0)} RON), cea mai slabă zi "
+                   f"{_fmt(hist['worst_day'] * 100)}%" + (f", cea mai slabă lună {_fmt(hist['worst_month'] * 100)}%"
+                                                          if hist.get("worst_month") is not None else "") + ".")
+    top = risk["table"].iloc[0]
+    corr = risk["avg_corr"]
+    if corr < 0.3:
+        why = (f"Corelația medie e mică ({_fmt(corr, 2)}): pozițiile nu se mișcă împreună. Numărul mic de pariuri "
+               f"independente ({_fmt(risk['enb'])}) vine din concentrare: {top['Simbol']} singură aduce "
+               f"{_fmt(top['Contribuție risc %'])}% din risc.")
+    else:
+        why = (f"Corelația medie e {_fmt(corr, 2)}: pozițiile tind să se miște împreună, deci numărul lor exagerează "
+               f"diversificarea ({_fmt(risk['enb'])} pariuri independente).")
+    out.append(f"**De ce.** {why} Raportul de diversificare {_fmt(risk['dr'], 2)} înseamnă că riscul portofoliului e "
+               f"cu ~{_fmt((1 - 1 / risk['dr']) * 100, 0)}% mai mic decât suma riscurilor pozițiilor luate separat.")
+    return out
