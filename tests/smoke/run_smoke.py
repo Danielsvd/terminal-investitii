@@ -1081,6 +1081,13 @@ def main():
             assert "Reconciliere:" in div_caps, "Diversificare: lipsește reconcilierea cu registrul"
             print("Diversificare:", str(div_total.value), [str(m.value) for m in at.metric if m.label in
                   ("Emitenți efectivi", "Raport de diversificare", "Pariuri independente")])
+            ro_m = next((m for m in at.metric if m.label == "Expunere totală la România"), None)
+            assert ro_m is not None and str(ro_m.value) != "N/A", "Diversificare: lipsește expunerea la România"
+            stress = next((d.value for d in at.dataframe if "Scenariu" in getattr(d.value, "columns", [])), None)
+            assert stress is not None and len(stress) == 5, "Diversificare: lipsește tabelul testelor de stres"
+            assert {"România", "Stres", "Simulator", "Venituri", "Istoric"} <= {t.label for t in at.tabs}
+            assert any(name == "Diversificare_istoric" for name, _ in APPENDED), "instantaneul lunar nu s-a scris"
+            print("Diversificare adâncime:", str(ro_m.value), list(stress["Total %"]))
             # costurile pe broker și an: BrokerA 2024 RON, comision de execuție 5 + 3, comision pe dividend 1
             cost_df = next((d.value for d in at.dataframe
                             if {"An", "Monedă", "Comision execuție"} <= set(getattr(d.value, "columns", []))), None)
