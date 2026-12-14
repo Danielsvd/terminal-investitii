@@ -165,6 +165,17 @@ def parse_cash_values(values):
     return pd.DataFrame(rows, columns=CASH_COLUMNS), problems
 
 
+def parse_sheet_date(value):
+    """Data dintr-o celulă: AAAA-LL-ZZ (ISO) sau ZZ.LL.AAAA (format românesc; ziua întâi, nu luna).
+    Gol sau necitibil → NaT (nu o dată ghicită)."""
+    s = str(value or "").strip()
+    if not s:
+        return pd.NaT
+    if re.fullmatch(r"\d{1,2}[./]\d{1,2}[./]\d{4}", s):
+        return pd.to_datetime(s.replace("/", "."), format="%d.%m.%Y", errors="coerce")
+    return pd.to_datetime(s, format="%Y-%m-%d", errors="coerce")
+
+
 def parse_bond_holdings(values):
     """Titlurile deținute din foaia `Preturi_manuale` (Symbol, Price, Date, Quantity, Currency, Nominal).
 
@@ -194,8 +205,7 @@ def parse_bond_holdings(values):
         proxy = nominal is None or nominal <= 0
         date = _cell(row, idx, "Date")
         # Coloane opționale (14.12.2026): Scadenta (AAAA-LL-ZZ) și Cupon (% pe an) → durata pentru testele de stres
-        mat = pd.to_datetime(str(_cell(row, idx, "Scadenta") or "").strip(), errors="coerce", format="mixed",
-                             dayfirst=False) if _cell(row, idx, "Scadenta") else pd.NaT
+        mat = parse_sheet_date(_cell(row, idx, "Scadenta"))
         coupon = cell_number(_cell(row, idx, "Cupon"))
         rows.append({"Symbol": sym, "Quantity": float(qty), "Price": float(price),
                      "Nominal": DEFAULT_NOMINAL if proxy else float(nominal), "Currency": cur,

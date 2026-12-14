@@ -40,7 +40,8 @@ def bond_metrics(price, coupon_pct, maturity, asof, freq=1):
     """Randamentul la maturitate (YTM) și durata modificată pentru un titlu cu cupon fix, preț în % din nominal.
 
     Fluxuri: cupon/freq la fiecare dată de cupon (înapoi de la scadență, cât timp e după azi) + 100 la scadență; timpul
-    în ani = zile / 365,25 (fără dobânda acumulată: prețul curat e tratat ca preț total — proxy).
+    în ani = zile / 365,25. Prețul din foaie e curat: se adaugă cuponul acumulat de la ultima plată (proporțional cu
+    timpul scurs din perioadă), apoi se rezolvă randamentul pe prețul plătit.
     Întoarce {"ytm", "mod_duration", "years"} sau None dacă datele lipsesc sau scadența a trecut.
     """
     if any(v is None or pd.isna(v) for v in (price, coupon_pct, maturity)) or price <= 0 or coupon_pct < 0:
@@ -57,6 +58,9 @@ def bond_metrics(price, coupon_pct, maturity, asof, freq=1):
     n = len(times)
     cf = np.full(n, coupon_pct / freq)
     cf[-1] += 100.0
+    # Prețul din foaie e curat (fără dobânda acumulată): prețul plătit = curat + cuponul acumulat de la ultima plată.
+    accrued = coupon_pct / freq * max(0.0, 1.0 - float(times[0]) * freq)
+    price = price + accrued
 
     def pv(y):
         return float((cf / (1 + y / freq) ** (times * freq)).sum())
@@ -73,7 +77,7 @@ def bond_metrics(price, coupon_pct, maturity, asof, freq=1):
     y = (lo + hi) / 2
     disc = cf / (1 + y / freq) ** (times * freq)
     macaulay = float((times * disc).sum() / disc.sum())
-    return {"ytm": y, "mod_duration": macaulay / (1 + y / freq), "years": years}
+    return {"ytm": y, "mod_duration": macaulay / (1 + y / freq), "years": years, "accrued": accrued}
 
 
 # =====================================================================================================================
