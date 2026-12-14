@@ -47,8 +47,17 @@ def test_stres(holdings, lt):
     assert r["Total RON"] == pytest.approx(-474.4)
     assert r["Total %"] == pytest.approx(-474.4 / 150)
     assert skipped == []
-    _, skipped = dd.stress_test(holdings, [sc], lookthrough=lt)       # titlul fără durată nu se ghicește
-    assert skipped == ["R1BOND"]
+    df2, skipped = dd.stress_test(holdings, [sc], lookthrough=lt)    # titlul fără durată: doar cursul (+10%)
+    assert skipped == ["R1BOND"] and df2.iloc[0][dv.CLASS_BOND] == pytest.approx(510)
+    sc0 = dict(sc, ro_rates_pp=0.0)
+    _, skipped = dd.stress_test(holdings, [sc0], lookthrough=lt)       # fără șoc de dobândă nu lipsește nimic
+    assert skipped == []
+
+
+def test_beta_blume():
+    assert dd.blume_beta(0.6) == pytest.approx(0.7333, abs=1e-4)
+    assert dd.blume_beta(1.0) == pytest.approx(1.0)
+    assert dd.blume_beta(None) is None
 
 
 def test_simulator(holdings, lt):
@@ -79,8 +88,10 @@ def test_venituri():
         {"Date": pd.Timestamp("2025-01-01"), "Symbol": "SNP.RO", "Type": "DIV", "Currency": "RON", "Amount": 999.0},
         {"Date": pd.Timestamp("2026-07-01"), "Symbol": "AAPL", "Type": "DIV", "Currency": "GBP", "Amount": 5.0},
     ])
-    df, s = dd.income_by_source(led, {"EUR": 5.0}, pd.Timestamp("2026-12-14"))
+    df, s = dd.income_by_source(led, {"EUR": 5.0}, pd.Timestamp("2026-12-14"), held=["TLV.RO"])
     t = df.set_index("Sursă")
+    assert t.loc["R1", "Deținut azi"] == "nu" and s["net_held"] == pytest.approx(900)
+    assert s["bonds_pct"] == pytest.approx(500 / 1400) and s["top_is_coupon"] is False
     assert t.loc["TLV.RO", "Net RON"] == pytest.approx(900)
     assert t.loc["R1", "Net RON"] == pytest.approx(500)
     assert "SNP.RO" not in t.index                      # în afara ferestrei de 12 luni

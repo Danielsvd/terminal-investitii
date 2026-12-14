@@ -3416,7 +3416,7 @@ def _render_div_romania(ro_exp, total):
         "aurul, cripto.")
 
 
-def _render_div_stress(holdings, lt, betas, durations, bond_info, total):
+def _render_div_stress(holdings, lt, betas, durations, bond_info, total, raw_betas=None):
     df, skipped = divdeep.stress_test(holdings, betas=betas, durations=durations, lookthrough=lt)
     st.markdown("**Ce arată:** cât s-ar schimba valoarea în lei a întregului portofoliu în cinci scenarii "
                 "**ipotetice** (șocuri alese, calibrate aproximativ pe episoade reale; nu sunt predicții).")
@@ -3437,16 +3437,20 @@ def _render_div_stress(holdings, lt, betas, durations, bond_info, total):
     for rec in df.itertuples(index=False):
         st.caption(f"**{rec.Scenariu}:** {rec.Descriere}")
     st.markdown("**Cum se calculează:** valoarea nouă = valoarea în lei × (1 + șocul pieței) × (1 + șocul cursului "
-                "monedei de cotare). Acțiunile: beta săptămânal pe un an față de BET (TVBETETF) sau S&P 500 × șocul "
-                "pieței; fără beta, 1 (proxy). ETF-urile: după regiunile din defalcare. Titlurile: −durata modificată "
-                "× creșterea dobânzii (fără convexitate). Numerarul în valută: doar cursul.")
+                "monedei de cotare). Acțiunile: beta săptămânal pe un an față de BET (TVBETETF) sau S&P 500, ajustat "
+                "Blume (⅔ × beta estimat + ⅓), × șocul pieței; fără beta, 1 (proxy). Ajustarea corectează beta "
+                "prea mic estimat față de un ETF puțin lichid (TVBETETF) și zgomotul unui an de date. ETF-urile: după "
+                "regiunile din defalcare. Titlurile: −durata modificată × creșterea dobânzii (fără convexitate). "
+                "Numerarul și titlurile în valută: și cursul.")
     if betas:
-        st.caption("Beta folosit: " + ", ".join(f"{s} {format_ro(b, 2)}" for s, b in sorted(betas.items())) + ".")
+        st.caption("Beta folosit (ajustat Blume; în paranteză, estimat): " + ", ".join(
+            f"{s} {format_ro(b, 2)} ({format_ro((raw_betas or {}).get(s), 2)})" for s, b in sorted(betas.items())) + ".")
     if bond_info:
         st.dataframe(pd.DataFrame(bond_info), hide_index=True, use_container_width=True)
     if skipped:
-        st.caption(f"ℹ️ Fără durată, deci în afara scenariilor cu dobânzi: {', '.join(skipped)}. Adaugă în foaia "
-                   "`Preturi_manuale` coloanele `Scadenta` (AAAA-LL-ZZ) și `Cupon` (% pe an) pe rândul titlului.")
+        st.caption(f"ℹ️ Fără durată: {', '.join(skipped)}. În scenariile cu dobânzi intră doar efectul cursului, nu și "
+                   "al dobânzii, deci pierderea pe titluri e subestimată. Adaugă în foaia `Preturi_manuale` coloanele "
+                   "`Scadenta` (AAAA-LL-ZZ) și `Cupon` (% pe an) pe rândul titlului.")
 
 
 def _render_div_simulator(holdings, lt, rets_all, cov_fn, before):
@@ -3501,11 +3505,18 @@ def _render_div_income(income, inc_sum, total):
     i3.metric("Surse efective de venit", format_ro(inc_sum["n_eff"], 1) if inc_sum["n_eff"] else "N/A",
               help="1 / HHI pe venitul net: câte surse egale ar da aceeași concentrare a venitului.")
     _div_bar(income.rename(columns={"Net RON": "ValoareRON"}), "Sursă", key="div_inc")
+    kind = "cupon (titlu de stat)" if inc_sum.get("top_is_coupon") else "dividend"
     st.markdown(f"**Ce arată:** de unde vin banii încasați (dividende și cupoane, după impozitul reținut). "
-                f"Cea mai mare sursă, {inc_sum['top']}, aduce {format_ro(inc_sum['top_pct'], 1)}% din venit: o tăiere "
-                "de dividend acolo se simte direct. Sumele în valută sunt în lei la cursul de azi (proxy).")
+                f"Cea mai mare sursă, {inc_sum['top']} ({kind}), aduce {format_ro(inc_sum['top_pct'], 1)}% din venit."
+                + (f" Cupoanele titlurilor de stat fac {format_ro(inc_sum['bonds_pct'] * 100, 1)}% din venit: venitul "
+                   "depinde mai ales de dobânzile statului român, nu de dividende." if inc_sum.get("bonds_pct") else "")
+                + "  \n"
+                f"**Venit care se poate repeta:** {format_ro(inc_sum['net_held'], 0)} RON vin din poziții deținute azi; "
+                "restul vine din titluri sau acțiuni care nu mai sunt în portofoliu (scadente sau vândute). "
+                "Sumele în valută sunt în lei la cursul de azi (proxy). La BVB, dividendul vine deja net de impozitul "
+                "reținut la sursă, deci Impozit = 0 acolo.")
     tbl = income.copy()
-    for c in ("Brut RON", "Impozit RON", "Net RON"):
+    for c in ("Încasat RON", "Impozit RON", "Net RON"):
         tbl[c] = tbl[c].map(lambda v: format_ro(v, 0))
     tbl["Pondere %"] = tbl["Pondere %"].map(lambda v: f"{format_ro(v, 1)}%")
     st.dataframe(tbl, hide_index=True, use_container_width=True)
@@ -3519,10 +3530,11 @@ def _render_div_history(snap_msg):
     hist = divdeep.parse_history(load_div_history_values(), portfolio_sheet.cell_number)
     st.markdown(f"**Ce arată:** cum evoluează diversificarea de la o lună la alta. La prima deschidere din fiecare "
                 f"lună, aplicația salvează un rând în foaia `{divdeep.HISTORY_SHEET}`.")
+    show = hist.assign(Date=hist["Date"].dt.strftime("%d.%m.%Y")) if not hist.empty else hist
     if len(hist) < 2:
         st.info(f"{len(hist)} lună salvată; graficul apare de la a doua lună.")
         if not hist.empty:
-            st.dataframe(hist, hide_index=True, use_container_width=True)
+            st.dataframe(show, hide_index=True, use_container_width=True)
         return
     fig = go.Figure()
     for col, name in (("Romania_pct", "România %"), ("Numerar_pct", "Numerar %"), ("Actiuni_pct", "Acțiuni %"),
@@ -3532,7 +3544,7 @@ def _render_div_history(snap_msg):
                       paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', yaxis=dict(ticksuffix="%"),
                       legend=dict(orientation="h", y=1.1))
     st.plotly_chart(fig, use_container_width=True, key="div_hist")
-    st.dataframe(hist, hide_index=True, use_container_width=True)
+    st.dataframe(show, hide_index=True, use_container_width=True)
 
 
 def render_diversification():
@@ -3615,7 +3627,7 @@ def render_diversification():
     # Risc: componenta riscantă, randamente zilnice în lei pe ultimul an
     risky = holdings[holdings["Class"].isin(div_calc.RISKY_CLASSES)]
     risk, risk_excluded, hist = {"ok": False, "n_obs": 0, "n_assets": 0}, [], None
-    rets_all, betas = None, {}
+    rets_all, betas, raw_betas = None, {}, {}
     sim_syms = [s for s in divdeep.SIM_TARGETS if s != "TITLURI_RO"]
     if len(risky) >= 2:
         try:
@@ -3647,7 +3659,8 @@ def render_diversification():
                 if bench and rec.Symbol in closes.columns and bench in closes.columns:
                     b = beta_weekly(closes[rec.Symbol].dropna(), closes[bench].dropna(), min_obs=40)
                     if b:
-                        betas[rec.Symbol] = b["beta"]
+                        raw_betas[rec.Symbol] = b["beta"]
+                        betas[rec.Symbol] = divdeep.blume_beta(b["beta"])
         except (ValueError, KeyError, requests.RequestException) as e:
             logger.warning(f"diversificare, istoric: {e}")
             risk_excluded = sorted(risky["Symbol"])
@@ -3657,7 +3670,8 @@ def render_diversification():
     props += divdeep.deep_proposals(holdings, eur_ron=fx.get("EUR"))
     status = div_calc.dimension_status(props, conc, risk)
     ro_exp = divdeep.romania_exposure(holdings)
-    income, inc_sum = divdeep.income_by_source(ledger_df, fx, now_ro().replace(tzinfo=None))
+    income, inc_sum = divdeep.income_by_source(ledger_df, fx, now_ro().replace(tzinfo=None),
+                                                held=set(holdings["Symbol"]))
     today = now_ro().date()
     durations, bond_info = {}, []
     for rec in bonds.itertuples(index=False):
@@ -3846,7 +3860,7 @@ def render_diversification():
     with t_ro:
         _render_div_romania(ro_exp, total)
     with t_str:
-        _render_div_stress(holdings, lt, betas, durations, bond_info, total)
+        _render_div_stress(holdings, lt, betas, durations, bond_info, total, raw_betas)
     with t_sim:
         _render_div_simulator(holdings, lt, rets_all, cov_fn, metrics_now)
     with t_inc:

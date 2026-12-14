@@ -108,7 +108,9 @@ def _local_shock(rec, sc, betas, durations, lookthrough):
         return sc["crypto"]
     if rec.Class == dv.CLASS_BOND:
         d = durations.get(rec.Symbol)
-        return None if d is None else -d * sc["ro_rates_pp"] / 100.0
+        if d is None:
+            return None if sc["ro_rates_pp"] else 0.0
+        return -d * sc["ro_rates_pp"] / 100.0
     beta = betas.get(rec.Symbol, 1.0)
     if rec.Class == dv.CLASS_ETF:
         reg = (lookthrough or {}).get(str(rec.Symbol).upper(), {}).get("Regiune") or {}
@@ -121,12 +123,19 @@ def _local_shock(rec, sc, betas, durations, lookthrough):
     return beta * sc["global"]
 
 
+def blume_beta(raw):
+    """Beta ajustat Blume (1971): 2/3 × beta estimat + 1/3 × 1. Corectează revenirea spre 1 și atenuarea beta
+    estimat pe un benchmark zgomotos (TVBETETF, ETF puțin lichid) sau pe un eșantion scurt (~52 de săptămâni)."""
+    return None if raw is None or not np.isfinite(raw) else 2 / 3 * float(raw) + 1 / 3
+
+
 def stress_test(holdings, scenarios=SCENARIOS, betas=None, durations=None, lookthrough=None):
-    """Pierderea/câștigul în lei pe scenariu, pe clase și total: (DataFrame, simboluri neevaluate).
+    """Pierderea/câștigul în lei pe scenariu, pe clase și total: (DataFrame, titluri fără efectul dobânzii).
 
     Valoarea nouă = V_RON × (1 + șoc local) × (1 + șoc valutar al monedei de cotare față de leu). Acțiunile se
     mișcă cu beta × piața lor (beta lipsă = 1, proxy); ETF-urile după regiunea din defalcare; titlurile
-    −durata modificată × Δdobândă; numerarul în valută doar prin curs.
+    −durata modificată × Δdobândă (fără durată: doar efectul cursului, iar titlul e raportat); numerarul în valută
+    doar prin curs.
     """
     betas, durations = betas or {}, durations or {}
     rows, skipped = [], set()
@@ -135,9 +144,9 @@ def stress_test(holdings, scenarios=SCENARIOS, betas=None, durations=None, lookt
         by_class = {}
         for rec in holdings.itertuples(index=False):
             local = _local_shock(rec, sc, betas, durations, lookthrough)
-            if local is None:
+            if local is None:                       # titlu fără durată: efectul dobânzii lipsește, cursul rămâne
                 skipped.add(rec.Symbol)
-                continue
+                local = 0.0
             fx = sc["fx"].get(rec.Currency, 0.0)
             delta = rec.ValueRON * ((1 + local) * (1 + fx) - 1)
             by_class[rec.Class] = by_class.get(rec.Class, 0.0) + delta
@@ -230,14 +239,17 @@ def summary_metrics(holdings, lookthrough, returns=None, cov_fn=None):
 INCOME_TYPES = ("DIV", "COUPON")
 
 
-def income_by_source(ledger, fx, asof, months=12):
+def income_by_source(ledger, fx, asof, months=12, held=None):
     """Venitul pe sursă în ultimele `months` luni, în lei la cursul de azi (proxy): (DataFrame, dict sumar).
 
-    Brut = DIV + COUPON (sumele din registru, deja după comisioanele brokerului); impozitul = rândurile TAX ale
-    aceluiași simbol; net = brut + impozit (TAX e negativ). Moneda fără curs → rândul e sărit și raportat.
+    Încasat = DIV + COUPON (sumele din registru, după comisioane; la BVB, Tradeville raportează dividendul deja net de
+    impozitul reținut la sursă, deci acolo Impozit = 0); impozitul = rândurile TAX ale aceluiași simbol; net = încasat +
+    impozit (TAX e negativ). `held` = simbolurile deținute azi (venitul care se poate repeta). Moneda fără curs →
+    rândul e sărit și raportat.
     """
-    cols = ["Sursă", "Brut RON", "Impozit RON", "Net RON", "Pondere %"]
-    empty = (pd.DataFrame(columns=cols), {"net": 0.0, "hhi": None, "n_eff": None, "top": None, "missing_fx": []})
+    cols = ["Sursă", "Încasat RON", "Impozit RON", "Net RON", "Pondere %", "Deținut azi"]
+    empty = (pd.DataFrame(columns=cols), {"net": 0.0, "hhi": None, "n_eff": None, "top": None, "missing_fx": [],
+                                          "net_held": 0.0, "bonds_pct": None})
     if ledger is None or ledger.empty:
         return empty
     start = pd.Timestamp(asof) - pd.DateOffset(months=months)
@@ -255,15 +267,20 @@ def income_by_source(ledger, fx, asof, months=12):
     acc = {s: v for s, v in acc.items() if v[0] > 0}           # TAX fără venit în fereastră nu e o sursă
     if not acc:
         return empty[0], {**empty[1], "missing_fx": sorted(missing)}
-    df = pd.DataFrame([{"Sursă": s, "Brut RON": v[0], "Impozit RON": v[1], "Net RON": v[0] + v[1]}
-                       for s, v in acc.items()])
+    held = set(held or [])
+    df = pd.DataFrame([{"Sursă": s, "Încasat RON": v[0], "Impozit RON": v[1], "Net RON": v[0] + v[1],
+                        "Deținut azi": "da" if s in held else "nu"} for s, v in acc.items()])
     net = float(df["Net RON"].sum())
     df["Pondere %"] = df["Net RON"] / net * 100 if net > 0 else np.nan
     df = df.sort_values("Net RON", ascending=False).reset_index(drop=True)
     w = df["Net RON"].clip(lower=0) / df["Net RON"].clip(lower=0).sum()
     hhi = float((w ** 2).sum()) if w.sum() > 0 else None
+    coupons = set(led.loc[led["Type"] == "COUPON", "Symbol"])
     return df[cols], {"net": net, "hhi": hhi, "n_eff": 1 / hhi if hhi else None, "top": df.iloc[0]["Sursă"],
-                      "top_pct": float(df.iloc[0]["Pondere %"]), "missing_fx": sorted(missing)}
+                      "top_pct": float(df.iloc[0]["Pondere %"]), "missing_fx": sorted(missing),
+                      "top_is_coupon": df.iloc[0]["Sursă"] in coupons,
+                      "net_held": float(df.loc[df["Deținut azi"] == "da", "Net RON"].sum()),
+                      "bonds_pct": float(df.loc[df["Sursă"].isin(coupons), "Net RON"].sum() / net) if net > 0 else None}
 
 
 # =====================================================================================================================
