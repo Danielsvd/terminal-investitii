@@ -695,6 +695,7 @@ EXPECTED_MESSAGES = (
     "ACTIVITATE INSTITUȚIONALĂ EXTREMĂ",           # avertisment informativ de volum
     "STRATEGIE SHORT VOL", "ALERTA IV",            # avertismente informative de opțiuni
     "Concentrare mare",                            # avertisment informativ de portofoliu
+    "Scenariile marcate sunt INCOMPLETE",          # Diversificare/Stres: titlul simulat n-are scadență și cupon
     "Risc Ridicat",                                # avertisment informativ Sortino
     "Sortino sub 1", "Sortino între 1 și 2",       # avertisment informativ Sortino (TWR pe monedă)
     "Istoricul real al pozițiilor în",            # tab fără registru reconstruibil în datele de test
@@ -1081,6 +1082,24 @@ def main():
             assert "Reconciliere:" in div_caps, "Diversificare: lipsește reconcilierea cu registrul"
             print("Diversificare:", str(div_total.value), [str(m.value) for m in at.metric if m.label in
                   ("Emitenți efectivi", "Raport de diversificare", "Pariuri independente")])
+            ro_m = next((m for m in at.metric if m.label == "Expunere totală la România"), None)
+            assert ro_m is not None and str(ro_m.value) != "N/A", "Diversificare: lipsește expunerea la România"
+            stress = next((d.value for d in at.dataframe if "Scenariu" in getattr(d.value, "columns", [])), None)
+            assert stress is not None and len(stress) == 5, "Diversificare: lipsește tabelul testelor de stres"
+            assert {"România", "Stres", "Simulator", "Venituri", "Istoric"} <= {t.label for t in at.tabs}
+            assert any(name == "Diversificare_istoric" for name, _ in APPENDED), "instantaneul lunar nu s-a scris"
+            print("Diversificare adâncime:", str(ro_m.value), list(stress["Total %"]))
+            # Simulatorul: 1.000 RON spre VWCE din numerar → tabelul înainte/după, cu numerarul folosit
+            at.number_input(key="div_sim_VWCE.DE").set_value(1000.0)
+            next(b for b in at.button if b.label == "Simulează").click()
+            at.run()
+            sim = next((d.value for d in at.dataframe if list(getattr(d.value, "columns", [])) ==
+                        ["Indicator", "Acum", "După simulare"]), None)
+            assert sim is not None and len(sim) == 12, "Simulator: lipsește tabelul înainte/după"
+            cash_row = sim[sim["Indicator"] == "Numerar"].iloc[0]
+            assert cash_row["Acum"] != cash_row["După simulare"], f"Simulator: numerarul nu s-a schimbat {dict(cash_row)}"
+            assert any("Numerar folosit" in str(c.value) for c in at.caption), "Simulator: lipsește numerarul folosit"
+            print("Simulator:", dict(cash_row))
             # costurile pe broker și an: BrokerA 2024 RON, comision de execuție 5 + 3, comision pe dividend 1
             cost_df = next((d.value for d in at.dataframe
                             if {"An", "Monedă", "Comision execuție"} <= set(getattr(d.value, "columns", []))), None)

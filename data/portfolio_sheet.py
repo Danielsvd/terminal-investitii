@@ -118,7 +118,7 @@ def infer_class(symbol, currency, known=None):
 
 # --- Foile `Cash` și `Preturi_manuale` pentru secțiunea „Diversificare” (14.12.2026) ------------------------------
 CASH_COLUMNS = ["Broker", "Currency", "Amount", "Date"]
-BOND_COLUMNS = ["Symbol", "Quantity", "Price", "Nominal", "Currency", "Date", "NominalProxy"]
+BOND_COLUMNS = ["Symbol", "Quantity", "Price", "Nominal", "Currency", "Date", "NominalProxy", "Maturity", "Coupon"]
 DEFAULT_NOMINAL = 100.0
 
 
@@ -165,17 +165,29 @@ def parse_cash_values(values):
     return pd.DataFrame(rows, columns=CASH_COLUMNS), problems
 
 
+def parse_sheet_date(value):
+    """Data dintr-o celulă: AAAA-LL-ZZ (ISO) sau ZZ.LL.AAAA (format românesc; ziua întâi, nu luna).
+    Gol sau necitibil → NaT (nu o dată ghicită)."""
+    s = str(value or "").strip()
+    if not s:
+        return pd.NaT
+    if re.fullmatch(r"\d{1,2}[./]\d{1,2}[./]\d{4}", s):
+        return pd.to_datetime(s.replace("/", "."), format="%d.%m.%Y", errors="coerce")
+    return pd.to_datetime(s, format="%Y-%m-%d", errors="coerce")
+
+
 def parse_bond_holdings(values):
     """Titlurile deținute din foaia `Preturi_manuale` (Symbol, Price, Date, Quantity, Currency, Nominal).
 
     Doar rândurile cu Quantity > 0 sunt dețineri; celelalte sunt simple prețuri manuale și se ignoră.
     Price = procent din nominal (ex. 103,78). Nominal lipsă → 100, marcat NominalProxy=True.
+    Opțional: Scadenta (AAAA-LL-ZZ) și Cupon (% pe an), pentru durată; lipsă → None (fără test de dobândă).
     Preț sau monedă lipsă pe un rând cu cantitate → rândul e sărit și semnalat.
     """
     empty = pd.DataFrame(columns=BOND_COLUMNS)
     if not values:
         return empty, []
-    idx = _header_index(values[0], ["Symbol", "Price", "Date", "Quantity", "Currency", "Nominal"])
+    idx = _header_index(values[0], ["Symbol", "Price", "Date", "Quantity", "Currency", "Nominal", "Scadenta", "Cupon"])
     if "Quantity" not in idx or "Symbol" not in idx or "Price" not in idx:
         return empty, []
     rows, problems = [], []
@@ -192,9 +204,13 @@ def parse_bond_holdings(values):
         nominal = cell_number(_cell(row, idx, "Nominal"))
         proxy = nominal is None or nominal <= 0
         date = _cell(row, idx, "Date")
+        # Coloane opționale (14.12.2026): Scadenta (AAAA-LL-ZZ) și Cupon (% pe an) → durata pentru testele de stres
+        mat = parse_sheet_date(_cell(row, idx, "Scadenta"))
+        coupon = cell_number(_cell(row, idx, "Cupon"))
         rows.append({"Symbol": sym, "Quantity": float(qty), "Price": float(price),
                      "Nominal": DEFAULT_NOMINAL if proxy else float(nominal), "Currency": cur,
-                     "Date": "" if date is None else str(date).strip(), "NominalProxy": proxy})
+                     "Date": "" if date is None else str(date).strip(), "NominalProxy": proxy,
+                     "Maturity": None if pd.isna(mat) else mat, "Coupon": coupon})
     if not rows:
         return empty, problems
     return pd.DataFrame(rows, columns=BOND_COLUMNS), problems

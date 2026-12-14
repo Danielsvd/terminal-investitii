@@ -300,3 +300,14 @@ def test_text_risc_si_r4_dupa_cauza():
                       "Country": ["Romania"] * 2, "Sector": ["Energy"] * 2, "PriceSource": ["", ""]})
     r4 = [p for p in dv.proposals(h, dv.concentration(h), None, None, None, risk) if p["id"] == "R4"][0]
     assert "nu e mișcarea împreună" in r4["observatie"]
+
+
+def test_scadenta_iso_si_format_romanesc():
+    assert ps.parse_sheet_date("2032-06-01") == pd.Timestamp("2032-06-01")
+    assert ps.parse_sheet_date("01.06.2032") == pd.Timestamp("2032-06-01")     # ziua întâi, nu 6 ianuarie
+    assert pd.isna(ps.parse_sheet_date("")) and pd.isna(ps.parse_sheet_date("iunie 2032"))
+    df, _ = ps.parse_bond_holdings([["Symbol", "Price", "Date", "Quantity", "Currency", "Nominal", "Scadenta", "Cupon"],
+                                    ["R3206AE", "103,78", "2026-12-13", "50,0", "EUR", "100", "2032-06-01", "6,5"],
+                                    ["R3207AE", "102,81", "2026-12-13", "21,0", "EUR", "100", "01.07.2032", "6,3"]])
+    assert list(df["Maturity"]) == [pd.Timestamp("2032-06-01"), pd.Timestamp("2032-07-01")]
+    assert list(df["Coupon"]) == [6.5, 6.3]

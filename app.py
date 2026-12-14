@@ -64,6 +64,7 @@ from analytics import portfolio as pf_calc
 from analytics import fundamentals as fund
 from analytics import ledger as ledger_calc
 from analytics import diversification as div_calc
+from analytics import diversification_deep as divdeep
 from analytics.sic_sector import sic_sector as sic_to_sector
 from analytics import simulation
 from analytics import options as opt_calc
@@ -3356,6 +3357,205 @@ def _div_table(df, label_col, labels_ro=None):
     st.dataframe(d[[label_col, "Valoare (RON)", "Pondere"]], hide_index=True, use_container_width=True)
 
 
+DIV_BENCHMARKS = {"RO": "TVBETETF.RO", "US": "^GSPC"}   # beta pentru testele de stres
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_div_history_values():
+    """Conținutul foii `Diversificare_istoric` (None dacă lipsește sau nu poate fi citită)."""
+    ws = connect_to_gsheets(divdeep.HISTORY_SHEET)
+    if ws is None:
+        return None
+    try:
+        return ws.get_all_values()
+    except gspread.exceptions.GSpreadException as e:
+        logger.warning(f"foaia {divdeep.HISTORY_SHEET} nu a putut fi citită: {e}")
+        return None
+
+
+def _diversification_snapshot(metrics, today):
+    """Scrie o dată pe lună indicatorii în `Diversificare_istoric` (foaia se creează la prima scriere; aprobat de
+    Daniel, 14.12.2026). Întoarce un mesaj pentru tabul Istoric."""
+    hist = divdeep.parse_history(load_div_history_values(), portfolio_sheet.cell_number)
+    if divdeep.month_logged(hist, today):
+        return None
+    row = divdeep.snapshot_row(today, metrics)
+    try:
+        ws = connect_to_gsheets(divdeep.HISTORY_SHEET)
+        if ws is None:
+            book = _get_spreadsheet()
+            if book is None:
+                return "portofoliu_db nu e accesibil; instantaneul lunii nu a fost salvat."
+            ws = book.add_worksheet(title=divdeep.HISTORY_SHEET, rows=500, cols=len(divdeep.HISTORY_COLUMNS))
+            ws.append_row(divdeep.HISTORY_COLUMNS, value_input_option="RAW")
+        ws.append_row(row, value_input_option="RAW")
+    except (gspread.exceptions.GSpreadException, requests.RequestException, AttributeError) as exc:
+        logger.warning("Diversificare_istoric, scriere eșuată: %s", exc)
+        return "Scrierea instantaneului lunar a eșuat (detalii în log)."
+    load_div_history_values.clear()   # doar cache-ul acestei foi
+    return f"Instantaneul lunii {today:%m.%Y} a fost salvat în `{divdeep.HISTORY_SHEET}`."
+
+
+def _render_div_romania(ro_exp, total):
+    if ro_exp["pct"] is None:
+        st.info("Nicio valoare de afișat.")
+        return
+    parts = pd.DataFrame({"Categorie": list(ro_exp["parts"].keys()),
+                          "ValoareRON": list(ro_exp["parts"].values())})
+    parts = pd.concat([parts, pd.DataFrame([{"Categorie": "În afara riscului România",
+                                             "ValoareRON": total - ro_exp["total"]}])], ignore_index=True)
+    parts["Pondere %"] = parts["ValoareRON"] / total * 100
+    _div_bar(parts, "Categorie", key="div_ro")
+    st.markdown(
+        f"**Ce arată:** {format_ro(ro_exp['pct'] * 100, 1)}% din tot ce ai aici ({format_ro(ro_exp['total'], 0)} RON) "
+        "depinde de același risc de țară: acțiunile de la BVB, titlurile de stat românești (și cele în EUR: emitentul "
+        "e statul român) și leii. Clasele arată diferit, dar într-o criză locală (retrogradarea ratingului, "
+        "deprecierea leului, dobânzi în creștere) scad împreună. În afara aplicației se adaugă venitul din muncă și "
+        "locuința, tot în România.  \n"
+        "**Nu intră:** numerarul în EUR/USD (risc valutar și de broker, nu de țară), acțiunile și ETF-urile străine, "
+        "aurul, cripto.")
+
+
+def _render_div_stress(holdings, lt, betas, durations, bond_info, total, raw_betas=None):
+    df, skipped = divdeep.stress_test(holdings, betas=betas, durations=durations, lookthrough=lt)
+    df["Scenariu"] = [f"⚠️ {n}" if m > 0 else n for n, m in zip(df["Scenariu"], df["Fără dobândă RON"])]
+    st.markdown("**Ce arată:** cât s-ar schimba valoarea în lei a întregului portofoliu în cinci scenarii "
+                "**ipotetice** (șocuri alese, calibrate aproximativ pe episoade reale; nu sunt predicții).")
+    fig = go.Figure(go.Bar(x=df["Total %"], y=df["Scenariu"], orientation="h",
+                           marker_color=["#F85149" if v < 0 else "#3FB950" for v in df["Total %"]],
+                           text=[f"{format_ro(v, 1)}% · {format_ro(r, 0)} RON" for v, r in
+                                 zip(df["Total %"], df["Total RON"])], textposition="auto"))
+    fig.update_layout(height=60 * len(df) + 60, margin=dict(t=10, b=10, l=10, r=10), template="plotly_dark",
+                      paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', xaxis=dict(ticksuffix="%"),
+                      yaxis=dict(autorange="reversed"))
+    st.plotly_chart(fig, use_container_width=True, key="div_stress")
+    cls_cols = [c for c in div_calc.CLASS_ORDER if c in df.columns and df[c].abs().sum() > 0]
+    tbl = df[["Scenariu"] + cls_cols + ["Total RON", "Total %"]].copy()
+    for c in cls_cols + ["Total RON"]:
+        tbl[c] = tbl[c].map(lambda v: format_ro(v, 0))
+    tbl["Total %"] = tbl["Total %"].map(lambda v: f"{format_ro(v, 1)}%")
+    st.dataframe(tbl, hide_index=True, use_container_width=True)
+    for rec in df.itertuples(index=False):
+        st.caption(f"**{rec.Scenariu}:** {rec.Descriere}")
+    st.markdown("**Cum se calculează:** valoarea nouă = valoarea în lei × (1 + șocul pieței) × (1 + șocul cursului "
+                "monedei de cotare). Acțiunile: beta săptămânal pe un an față de BET (TVBETETF) sau S&P 500, ajustat "
+                "Blume (⅔ × beta estimat + ⅓), × șocul pieței; fără beta, 1 (proxy). Ajustarea corectează beta "
+                "prea mic estimat față de un ETF puțin lichid (TVBETETF) și zgomotul unui an de date. ETF-urile: după "
+                "regiunile din defalcare. Titlurile: −durata modificată × creșterea dobânzii (fără convexitate). "
+                "Cursul se aplică pe valuta expunerii, nu pe cea de cotare: VWCE (cotat în EUR) urmează ~60% dolarul, "
+                "aurul urmează dolarul, coroana daneză (NVO) urmează euro; numerarul și titlurile, valuta lor.")
+    if betas:
+        st.caption("Beta folosit (ajustat Blume; în paranteză, estimat): " + ", ".join(
+            f"{s} {format_ro(b, 2)} ({format_ro((raw_betas or {}).get(s), 2)})" for s, b in sorted(betas.items())) + ".")
+    if bond_info:
+        st.dataframe(pd.DataFrame(bond_info), hide_index=True, use_container_width=True)
+    if skipped:
+        miss = float(df["Fără dobândă RON"].max())
+        st.warning(f"⚠️ Scenariile marcate sunt INCOMPLETE: titlurile {', '.join(skipped)} ({format_ro(miss, 0)} RON) "
+                   "n-au scadență și cupon, deci intră doar cu efectul cursului, fără pierderea din creșterea "
+                   "dobânzii. Exemplu: la o durată de ~5 ani, +2 pp înseamnă ≈ −10% pe titluri (≈ "
+                   f"{format_ro(-0.10 * miss, 0)} RON), iar „Criză în România” ar trece din câștig în pierdere. "
+                   "Adaugă în foaia `Preturi_manuale` coloanele `Scadenta` (AAAA-LL-ZZ) și `Cupon` (% pe an).")
+
+
+def _render_div_simulator(holdings, lt, rets_all, cov_fn, before):
+    cash = float(holdings.loc[holdings["Class"] == div_calc.CLASS_CASH, "ValueRON"].sum())
+    st.markdown(f"**Ce face:** muți o parte din numerar ({format_ro(cash, 0)} RON disponibili) spre una sau mai "
+                "multe ținte și vezi indicatorii înainte și după. Nu se scrie nimic și nu se tranzacționează nimic.")
+    with st.form("div_sim_form"):
+        cols = st.columns(2)
+        alloc = {}
+        for i, (sym, spec) in enumerate(divdeep.SIM_TARGETS.items()):
+            alloc[sym] = cols[i % 2].number_input(f"{spec['label']} (RON)", min_value=0.0, max_value=max(cash, 0.0),
+                                                  value=0.0, step=1000.0, key=f"div_sim_{sym}")
+        go_sim = st.form_submit_button("Simulează")
+    if not go_sim or not any(alloc.values()):
+        st.caption("Alege sumele și apasă „Simulează”.")
+        return
+    after_h, msg = divdeep.simulate(holdings, alloc)
+    if msg:
+        st.warning(msg)
+        return
+    after = divdeep.summary_metrics(after_h, lt, rets_all, cov_fn)
+    pct = lambda v: "N/A" if v is None else f"{format_ro(v * 100, 1)}%"
+    num = lambda v, d=2: "N/A" if v is None else format_ro(v, d)
+    sec = lambda m: f"{div_calc.SECTOR_RO.get(m['top_sector'], m['top_sector'] or 'N/A')} {pct(m['top_sector_pct'])}"
+    rows = [("Expunere România", pct(before["ro_pct"]), pct(after["ro_pct"])),
+            ("Numerar", pct(before["cash_pct"]), pct(after["cash_pct"])),
+            ("Acțiuni + ETF", pct(before["stocks_pct"]), pct(after["stocks_pct"])),
+            ("Titluri de stat", pct(before["bonds_pct"]), pct(after["bonds_pct"])),
+            ("Aur", pct(before["gold_pct"]), pct(after["gold_pct"])),
+            ("Expunere USD", pct(before["usd_pct"]), pct(after["usd_pct"])),
+            ("Emitenți efectivi (1/HHI)", num(before["n_eff"], 1), num(after["n_eff"], 1)),
+            ("Cel mai mare sector (din acțiuni)", sec(before), sec(after)),
+            ("Volatilitate, partea riscantă", pct(before["sigma"]), pct(after["sigma"])),
+            ("Volatilitate, tot portofoliul", pct(before["sigma_total"]), pct(after["sigma_total"])),
+            ("Raport de diversificare", num(before["dr"]), num(after["dr"])),
+            ("Pariuri independente", num(before["enb"], 1), num(after["enb"], 1))]
+    st.dataframe(pd.DataFrame(rows, columns=["Indicator", "Acum", "După simulare"]), hide_index=True,
+                 use_container_width=True, height=36 * (len(rows) + 1) + 4)   # toate rândurile, fără derulare
+    used = after_h.attrs.get("cash_used") or []
+    if used:
+        st.caption("Numerar folosit (întâi valuta țintei la brokerul ei, leii la urmă): " + "; ".join(
+            f"{b} {c} {format_ro(v, 0)} RON" for b, c, v in sorted(used, key=lambda x: -x[2])) + ".")
+    st.caption("Riscul folosește covarianța ultimului an (Ledoit-Wolf), cu ținta inclusă; titlurile de stat și "
+               "numerarul nu au variație zilnică în calcul (proxy). Simulare, nu recomandare.")
+
+
+def _render_div_income(income, inc_sum, total):
+    if income.empty:
+        st.info("Nu există dividende sau cupoane în registrul `Tranzactii` în ultimele 12 luni.")
+        return
+    i1, i2, i3 = st.columns(3)
+    i1.metric("Venit net 12 luni", f"{format_ro(inc_sum['net'], 0)} RON", help=DIVERS_HELP["income"])
+    i2.metric("Randament pe valoarea de azi", f"{format_ro(inc_sum['net'] / total * 100, 2)}%",
+              help="Venitul net din ultimele 12 luni ÷ valoarea totală de azi (inclusiv numerarul). Proxy: valoarea "
+                   "de azi diferă de cea din momentul plăților.")
+    i3.metric("Surse efective de venit", format_ro(inc_sum["n_eff"], 1) if inc_sum["n_eff"] else "N/A",
+              help="1 / HHI pe venitul net: câte surse egale ar da aceeași concentrare a venitului.")
+    _div_bar(income.rename(columns={"Net RON": "ValoareRON"}), "Sursă", key="div_inc")
+    kind = "cupon (titlu de stat)" if inc_sum.get("top_is_coupon") else "dividend"
+    st.markdown(f"**Ce arată:** de unde vin banii încasați (dividende și cupoane, după impozitul reținut). "
+                f"Cea mai mare sursă, {inc_sum['top']} ({kind}), aduce {format_ro(inc_sum['top_pct'], 1)}% din venit."
+                + (f" Cupoanele titlurilor de stat fac {format_ro(inc_sum['bonds_pct'] * 100, 1)}% din venit: venitul "
+                   "depinde mai ales de dobânzile statului român, nu de dividende." if inc_sum.get("bonds_pct") else "")
+                + "  \n"
+                f"**Venit care se poate repeta:** {format_ro(inc_sum['net_held'], 0)} RON vin din poziții deținute azi; "
+                "restul vine din titluri sau acțiuni care nu mai sunt în portofoliu (scadente sau vândute). "
+                "Sumele în valută sunt în lei la cursul de azi (proxy). La BVB, dividendul vine deja net de impozitul "
+                "reținut la sursă, deci Impozit = 0 acolo.")
+    tbl = income.copy()
+    for c in ("Încasat RON", "Impozit RON", "Net RON"):
+        tbl[c] = tbl[c].map(lambda v: format_ro(v, 0))
+    tbl["Pondere %"] = tbl["Pondere %"].map(lambda v: f"{format_ro(v, 1)}%")
+    st.dataframe(tbl, hide_index=True, use_container_width=True)
+    if inc_sum["missing_fx"]:
+        st.caption(f"ℹ️ Fără curs pentru: {', '.join(inc_sum['missing_fx'])}; acele plăți nu sunt incluse.")
+
+
+def _render_div_history(snap_msg):
+    if snap_msg:
+        st.caption(snap_msg)
+    hist = divdeep.parse_history(load_div_history_values(), portfolio_sheet.cell_number)
+    st.markdown(f"**Ce arată:** cum evoluează diversificarea de la o lună la alta. La prima deschidere din fiecare "
+                f"lună, aplicația salvează un rând în foaia `{divdeep.HISTORY_SHEET}`.")
+    show = hist.assign(Date=hist["Date"].dt.strftime("%d.%m.%Y")) if not hist.empty else hist
+    if len(hist) < 2:
+        st.info(f"{len(hist)} lună salvată; graficul apare de la a doua lună.")
+        if not hist.empty:
+            st.dataframe(show, hide_index=True, use_container_width=True)
+        return
+    fig = go.Figure()
+    for col, name in (("Romania_pct", "România %"), ("Numerar_pct", "Numerar %"), ("Actiuni_pct", "Acțiuni %"),
+                      ("Titluri_pct", "Titluri %")):
+        fig.add_trace(go.Scatter(x=hist["Date"], y=hist[col], mode="lines+markers", name=name))
+    fig.update_layout(height=320, margin=dict(t=10, b=10, l=10, r=10), template="plotly_dark",
+                      paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', yaxis=dict(ticksuffix="%"),
+                      legend=dict(orientation="h", y=1.1))
+    st.plotly_chart(fig, use_container_width=True, key="div_hist")
+    st.dataframe(show, hide_index=True, use_container_width=True)
+
+
 def render_diversification():
     """Secțiunea „Diversificarea portofoliului”: rezumat, propuneri și câte un tab pe dimensiune."""
     st.subheader("🧭 Diversificarea portofoliului")
@@ -3436,9 +3636,12 @@ def render_diversification():
     # Risc: componenta riscantă, randamente zilnice în lei pe ultimul an
     risky = holdings[holdings["Class"].isin(div_calc.RISKY_CLASSES)]
     risk, risk_excluded, hist = {"ok": False, "n_obs": 0, "n_assets": 0}, [], None
+    rets_all, betas, raw_betas = None, {}, {}
+    sim_syms = [s for s in divdeep.SIM_TARGETS if s != "TITLURI_RO"]
     if len(risky) >= 2:
         try:
-            closes = _diversification_history(tuple(sorted(risky["Symbol"])))
+            closes = _diversification_history(tuple(sorted(set(risky["Symbol"]) | set(sim_syms)
+                                                           | set(DIV_BENCHMARKS.values()))))
             fx_cols = closes[[s for s in LEDGER_FX_SYMBOLS.values() if s in closes.columns]]
             fx_cols = fx_cols.rename(columns={sym: cur for cur, sym in LEDGER_FX_SYMBOLS.items()})
             ron_px = div_calc.ron_price_frame(closes[[s for s in risky["Symbol"] if s in closes.columns]],
@@ -3451,13 +3654,50 @@ def render_diversification():
             w = risky.set_index("Symbol")["ValueRON"].to_dict()
             risk = div_calc.risk_decomposition(rets, w, cov_fn=lambda r: simulation.shrunk_covariance(r)[0])
             hist = div_calc.historical_risk(rets, w) if risk.get("ok") else None
+            # Pentru simulator: aceleași randamente + ETF-urile țintă (în EUR)
+            cand = [c for c in sim_syms if c in closes.columns and c not in keep]
+            px_all = div_calc.ron_price_frame(closes[keep + cand],
+                                              {**dict(zip(risky["Symbol"], risky["Currency"])),
+                                               **{c: "EUR" for c in cand}}, fx_cols)
+            ra = px_all.pct_change(fill_method=None)
+            rets_all = ra[[c for c in ra.columns if ra[c].notna().sum() >= div_calc.MIN_RISK_OBS]].dropna()
+            # Beta săptămânal față de piața acțiunii (BVB: BET prin TVBETETF; SUA: S&P 500), pentru testele de stres
+            for rec in risky[risky["Class"] == div_calc.CLASS_STOCK].itertuples(index=False):
+                bench = DIV_BENCHMARKS.get("RO" if rec.Country == "Romania" else
+                                           "US" if rec.Country == "United States" else "")
+                if bench and rec.Symbol in closes.columns and bench in closes.columns:
+                    b = beta_weekly(closes[rec.Symbol].dropna(), closes[bench].dropna(), min_obs=40)
+                    if b:
+                        raw_betas[rec.Symbol] = b["beta"]
+                        betas[rec.Symbol] = divdeep.blume_beta(b["beta"])
         except (ValueError, KeyError, requests.RequestException) as e:
             logger.warning(f"diversificare, istoric: {e}")
             risk_excluded = sorted(risky["Symbol"])
 
     props = div_calc.proposals(holdings, conc, sectors, regions, econ_ccy, risk, eur_ron=fx.get("EUR"),
                                global_sector=global_sector, global_region=global_region)
+    props += divdeep.deep_proposals(holdings, eur_ron=fx.get("EUR"))
     status = div_calc.dimension_status(props, conc, risk)
+    ro_exp = divdeep.romania_exposure(holdings)
+    income, inc_sum = divdeep.income_by_source(ledger_df, fx, now_ro().replace(tzinfo=None),
+                                                held=set(holdings["Symbol"]))
+    today = now_ro().date()
+    durations, bond_info = {}, []
+    for rec in bonds.itertuples(index=False):
+        m = divdeep.bond_metrics(rec.Price, rec.Coupon, rec.Maturity, today)
+        if m:
+            durations[rec.Symbol] = m["mod_duration"]
+        bond_info.append({"Titlu": rec.Symbol, "Preț %": format_ro(rec.Price, 2),
+                          "Scadență": rec.Maturity.strftime("%d.%m.%Y") if m else "N/A",
+                          "Cupon %": format_ro(rec.Coupon, 2) if m else "N/A",
+                          "Randament la maturitate": f"{format_ro(m['ytm'] * 100, 2)}%" if m else "N/A",
+                          "Durată modificată": format_ro(m["mod_duration"], 2) if m else "N/A"})
+    cov_fn = lambda r: simulation.shrunk_covariance(r)[0]
+    metrics_now = divdeep.summary_metrics(holdings, lt, rets_all, cov_fn)
+    # Instantaneul lunar se scrie doar cu date complete (riscul calculat); altfel se reîncearcă la următoarea deschidere
+    snap_msg = (_diversification_snapshot(metrics_now, today) if metrics_now["sigma"] is not None else
+                "Instantaneul lunii nu s-a salvat: riscul nu a putut fi calculat acum (Yahoo); se reîncearcă la "
+                "următoarea deschidere.")
 
     # --- Rezumat ---
     c1, c2, c3, c4 = st.columns(4)
@@ -3465,6 +3705,13 @@ def render_diversification():
     c2.metric("Emitenți efectivi", format_ro(conc["n_eff"], 1) if conc["n_eff"] else "N/A", help=DIVERS_HELP["n_eff"])
     c3.metric("Raport de diversificare", format_ro(risk["dr"], 2) if risk.get("ok") else "N/A", help=DIVERS_HELP["dr"])
     c4.metric("Pariuri independente", format_ro(risk["enb"], 1) if risk.get("ok") else "N/A", help=DIVERS_HELP["enb"])
+    d1, d2, d3 = st.columns(3)
+    d1.metric("Expunere totală la România", f"{format_ro(ro_exp['pct'] * 100, 1)}%" if ro_exp["pct"] is not None
+              else "N/A", help=DIVERS_HELP["ro"])
+    d2.metric("Volatilitate pe tot portofoliul", f"{format_ro(metrics_now['sigma_total'] * 100, 1)}%"
+              if metrics_now["sigma_total"] is not None else "N/A", help=DIVERS_HELP["sigma_total"])
+    d3.metric("Venit net 12 luni (RON)", format_ro(inc_sum["net"], 0) if inc_sum["net"] else "N/A",
+              help=DIVERS_HELP["income"])
     st.markdown(" · ".join(f"{DIV_LEVEL_ICON.get(v, '⚪')} **{k}** {v}" for k, v in status.items()))
     st.caption("🟢 în limite · 🟡 de urmărit · 🔴 concentrat · ⚪ date insuficiente. Pragurile sunt reguli de bună "
                "practică, netestate istoric; detaliile sunt în propuneri și în fiecare tab.")
@@ -3479,10 +3726,12 @@ def render_diversification():
         st.caption(f"Fiecare propunere arată o cifră și efectul ei, nu o recomandare de tranzacție ({div_calc.RULE_NOTE}). "
                    "Praguri: acțiune > 10% · sector > 25% din acțiuni sau > 2× ponderea globală · regiune ±20 pp față de "
                    "piața globală · < 5 pariuri sau DR < 1,2 · risc > 2× ponderea · numerar < 3% sau > 20% · broker > "
-                   "20.000 EUR · poziții < 1% · o valută străină (fără EUR) > 50%.")
+                   "20.000 EUR (R11: informare de la 80%) · poziții < 1% · o valută străină (fără EUR) > 50% · "
+                   "România (acțiuni + titluri + lei) > 50%.")
 
-    t_cls, t_ccy, t_reg, t_sec, t_conc, t_risk, t_brk = st.tabs(
-        ["Clase", "Valută", "Regiuni", "Sectoare", "Concentrare", "Risc", "Brokeri"])
+    t_cls, t_ccy, t_reg, t_sec, t_conc, t_risk, t_brk, t_ro, t_str, t_sim, t_inc, t_hist = st.tabs(
+        ["Clase", "Valută", "Regiuni", "Sectoare", "Concentrare", "Risc", "Brokeri", "România", "Stres",
+         "Simulator", "Venituri", "Istoric"])
     with t_cls:
         _div_bar(classes, "Clasă", key="div_cls")
         st.markdown("**Ce arată:** cum e împărțit tot portofoliul între clase de active cu comportament diferit în "
@@ -3619,6 +3868,17 @@ def render_diversification():
                     f"minimum 20.000 EUR{f' (≈ {format_ro(limit, 0)} RON)' if limit else ''} de investitor doar dacă "
                     "brokerul cade și lipsesc active. Brokerul pozițiilor vine din ultima cumpărare din registrul "
                     "`Tranzactii`; titlurile de stat fără registru sunt trecute la Tradeville.")
+
+    with t_ro:
+        _render_div_romania(ro_exp, total)
+    with t_str:
+        _render_div_stress(holdings, lt, betas, durations, bond_info, total, raw_betas)
+    with t_sim:
+        _render_div_simulator(holdings, lt, rets_all, cov_fn, metrics_now)
+    with t_inc:
+        _render_div_income(income, inc_sum, total)
+    with t_hist:
+        _render_div_history(snap_msg)
 
     # --- Surse, reconciliere, probleme ---
     ledger_total = _ledger_total_ron(ledger_df)
