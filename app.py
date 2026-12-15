@@ -3298,6 +3298,13 @@ def _ledger_brokers(ledger_df):
 
 def _ledger_total_ron(ledger_df):
     """Valoarea totală în RON din registru (același calcul ca „Poziții și rezultate”), pentru reconciliere."""
+    snap = _ledger_snapshot(ledger_df)
+    return snap["total_ron"] if snap else None
+
+
+def _ledger_snapshot(ledger_df):
+    """Evaluarea registrului ca în „Poziții și rezultate”: pozițiile evaluate, numerarul, cursurile și totalul în RON.
+    Folosită de diversificare pentru reconciliere și pentru lista de diferențe registru vs foi."""
     if ledger_df is None or ledger_df.empty:
         return None
     positions, _ = ledger_calc.build_positions(ledger_df)
@@ -3312,7 +3319,7 @@ def _ledger_total_ron(ledger_df):
     cash = ledger_calc.cash_balances(ledger_df)
     fx_rates = {cur: prices.get(sym) or closes_last.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}
     _, total_ron, _ = ledger_calc.consolidate(results, cash, fx_rates)
-    return total_ron
+    return {"valued": valued, "cash": cash, "total_ron": total_ron}
 
 
 def _div_bar(df, label_col, value_col="Pondere %", key=None, height=None, labels_ro=None):
@@ -3881,12 +3888,24 @@ def render_diversification():
         _render_div_history(snap_msg)
 
     # --- Surse, reconciliere, probleme ---
-    ledger_total = _ledger_total_ron(ledger_df)
+    snap = _ledger_snapshot(ledger_df)
+    ledger_total = snap["total_ron"] if snap else None
     if ledger_total:
         diff = total - ledger_total
         st.caption(f"Reconciliere: diversificarea (foile Portofoliu + Preturi_manuale + Cash) = {format_ro(total, 0)} RON; "
                    f"registrul `Tranzactii` = {format_ro(ledger_total, 0)} RON; diferență {format_ro(diff, 0)} RON "
                    f"({format_ro(diff / ledger_total * 100, 1)}%). O diferență mare = una dintre foi nu e la zi.")
+    if snap:
+        # Ce anume diferă (15.12.2026): foile pot fi mai noi (depuneri încă neimportate) sau au ce registrul nu are (EGLD)
+        l_pf, l_bonds, l_cash, _ = div_calc.ledger_inputs(snap["valued"], snap["cash"])
+        diffs = div_calc.sheet_differences(l_pf, l_bonds, l_cash, pf, bonds, cash)
+        if diffs:
+            with st.expander(f"📋 Diferențe între registru și foile Portofoliu / Preturi_manuale / Cash ({len(diffs)})"):
+                st.caption("Diversificarea folosește foile (ce deții acum, inclusiv ce nu are export de la broker). "
+                           "Lista arată ce explică diferența față de registru: o depunere sau o tranzacție încă "
+                           "neimportată, o poziție ținută în afara brokerilor sau o foaie care nu e la zi.")
+                for d in diffs:
+                    st.markdown(f"- {d}")
     asof = lt_frame["AsOf"].dropna().astype(str).max() if not lt_frame.empty else None
     st.caption("Defalcarea ETF-urilor (regiuni, sectoare, valute) vine din `data/etf_lookthrough.csv`, cu valori "
                f"APROXIMATIVE din factsheet{f', la {asof}' if asof else ''}: de verificat pe site-ul emitentului.")

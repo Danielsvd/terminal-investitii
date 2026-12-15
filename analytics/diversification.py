@@ -236,6 +236,106 @@ def value_holdings(portfolio, bonds, cash, prices, fx, profiles=None, lookthroug
     return df, problems
 
 
+LEDGER_NOMINAL_CLASSES = ("Obligatiuni",)    # clasele din registru evaluate ca titluri (preț % din nominal)
+BOND_INPUT_COLUMNS = ["Symbol", "Quantity", "Price", "Nominal", "Currency", "Date", "NominalProxy", "Maturity",
+                      "Coupon"]
+
+
+def ledger_inputs(valued, cash_balances, bond_meta=None, nominal_classes=LEDGER_NOMINAL_CLASSES):
+    """Pozițiile și numerarul din registrul `Tranzactii`, în forma foilor (Portofoliu, Preturi_manuale, Cash), pentru
+    comparația cu foile: (portfolio, bonds, cash, prețuri {simbol: (preț, sursă)}).
+
+    valued        : `ledger.value_open_positions` (Symbol, Class, Currency, Quantity, Price, PriceSource, PriceDate)
+    cash_balances : `ledger.cash_balances` (Broker, Currency, Cash)
+    bond_meta     : `portfolio_sheet.parse_bond_holdings` (pentru Scadenta și Cupon; cantitatea vine din registru)
+    Prețul titlurilor e procent din nominalul 100, ca în registru: valoare = cantitate × preț.
+    Un preț lipsă rămâne lipsă (poziția e semnalată de `value_holdings`, nu evaluată la 0).
+    """
+    pf_rows, bond_rows, fixed = [], [], {}
+    meta = {}
+    if bond_meta is not None and not bond_meta.empty:
+        meta = {str(r.Symbol).upper(): r for r in bond_meta.itertuples(index=False)}
+    if valued is not None and not valued.empty:
+        for rec in valued.itertuples(index=False):
+            sym = str(rec.Symbol).upper()
+            price = float(rec.Price) if rec.Price is not None and np.isfinite(rec.Price) else None
+            if rec.Class in nominal_classes:
+                m = meta.get(sym)
+                if price is None:
+                    continue
+                pdate = getattr(rec, "PriceDate", None)
+                bond_rows.append({"Symbol": sym, "Quantity": float(rec.Quantity), "Price": price, "Nominal": 100.0,
+                                  "Currency": str(rec.Currency).upper(),
+                                  "Date": "" if pdate is None or pd.isna(pdate) else pd.Timestamp(pdate).strftime("%Y-%m-%d"),
+                                  "NominalProxy": False,
+                                  "Maturity": getattr(m, "Maturity", None) if m is not None else None,
+                                  "Coupon": getattr(m, "Coupon", None) if m is not None else None})
+                continue
+            pf_rows.append({"Symbol": sym, "Quantity": float(rec.Quantity), "Currency": str(rec.Currency).upper()})
+            if price is not None:
+                fixed[sym] = (price, f"registru ({rec.PriceSource})")
+    cash_rows = []
+    if cash_balances is not None and not cash_balances.empty:
+        for rec in cash_balances.itertuples(index=False):
+            if rec.Cash is not None and np.isfinite(rec.Cash) and abs(float(rec.Cash)) > 1e-9:
+                cash_rows.append({"Broker": rec.Broker, "Currency": str(rec.Currency).upper(),
+                                  "Amount": float(rec.Cash), "Date": ""})
+    return (pd.DataFrame(pf_rows, columns=["Symbol", "Quantity", "Currency"]),
+            pd.DataFrame(bond_rows, columns=BOND_INPUT_COLUMNS),
+            pd.DataFrame(cash_rows, columns=["Broker", "Currency", "Amount", "Date"]),
+            fixed)
+
+
+def sheet_differences(ledger_pf, ledger_bonds, ledger_cash, sheet_pf=None, sheet_bonds=None, sheet_cash=None,
+                      qty_tol=1e-4, cash_tol=1.0):
+    """Ce diferă între registru și foile ținute de mână (Portofoliu, Preturi_manuale, Cash): listă de texte.
+
+    Nu schimbă nicio valoare: spune doar ce foaie nu e la zi (sau ce lipsește din registru).
+    cash_tol: diferențele de numerar sub 1 unitate de valută sunt rotunjiri și nu se raportează.
+    """
+    out = []
+
+    def qty_map(frame):
+        if frame is None or frame.empty:
+            return {}
+        return frame.groupby(frame["Symbol"].astype(str).str.upper())["Quantity"].sum().to_dict()
+
+    reg = {**qty_map(ledger_pf), **qty_map(ledger_bonds)}
+    sheet = {**qty_map(sheet_pf), **qty_map(sheet_bonds)}
+    for sym in sorted(set(reg) | set(sheet)):
+        r, f = reg.get(sym), sheet.get(sym)
+        if r is None:
+            out.append(f"{sym}: în foi ({format_qty(f)}), dar nu în registru.")
+        elif f is None:
+            out.append(f"{sym}: în registru ({format_qty(r)}), dar nu în foi.")
+        elif abs(r - f) > qty_tol:
+            out.append(f"{sym}: registru {format_qty(r)}, foi {format_qty(f)}.")
+
+    def cash_map(frame, col):
+        if frame is None or frame.empty:
+            return {}
+        b = frame["Broker"].astype(str).str.upper().replace({"IBRK": "IBKR"})
+        return frame.groupby([b, frame["Currency"].astype(str).str.upper()])[col].sum().to_dict()
+
+    rc, fc = cash_map(ledger_cash, "Amount"), cash_map(sheet_cash, "Amount")
+    for key in sorted(set(rc) | set(fc)):
+        r, f = rc.get(key, 0.0), fc.get(key, 0.0)
+        if abs(r - f) >= cash_tol:
+            out.append(f"Numerar {key[0]} {key[1]}: registru {format_qty(r, 2)}, foaia Cash {format_qty(f, 2)} "
+                       f"(diferență {format_qty(f - r, 2)}).")
+    return out
+
+
+def format_qty(x, decimals=4):
+    """Număr în format românesc, fără zerouri inutile la final (0,25; 1.234,5)."""
+    if x is None or not np.isfinite(x):
+        return "N/A"
+    txt = f"{x:,.{decimals}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    if "," in txt:
+        txt = txt.rstrip("0").rstrip(",")
+    return txt
+
+
 # =====================================================================================================================
 # Expuneri
 # =====================================================================================================================
