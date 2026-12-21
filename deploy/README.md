@@ -59,6 +59,9 @@ foi; joburile programate (IV, Pilon II, SEC, Telegram) rămân DOAR pe server. A
   (interpretorul în `~/Documente Pyton/Aplicatie Financiara/.python`, prin `UV_PYTHON_INSTALL_DIR`).
 - Secretele: `.streamlit/secrets.toml` copiat de pe server, `chmod 600`; nu intră în repo.
 - Copiile seriilor (FRED, BCE): `~/Documente Pyton/Aplicatie Financiara/data/series_store` (`TERMINAL_SERIES_STORE`).
+- Cache-uri: FinBERT în `.../cache/huggingface` (`HF_HOME`), fonturile matplotlib în `.../cache/matplotlib`
+  (`MPLCONFIGDIR`), setate de `run-mac.sh`. Rămân în afară: `uv` (Homebrew), cache-ul mic de fusuri orare al
+  yfinance (`~/Library/Caches/py-yfinance`) și modelele Ollama (`~/.ollama`, existente dinainte).
 - Pornire (manuală, decizia D3): `"$HOME/Documente Pyton/Aplicatie Financiara/terminal-investitii/deploy/mac/run-mac.sh"`; oprire: Ctrl + C.
   Scriptul ridică limita de fișiere deschise la 10240 (implicit pe macOS: 256), altfel descărcările în paralel
   de la Yahoo cad cu `unable to open database file` și erori curl (77)/(6)/(27).

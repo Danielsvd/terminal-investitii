@@ -24,5 +24,9 @@ fi
 
 export TERMINAL_SERIES_STORE="${TERMINAL_SERIES_STORE:-$BASE/data/series_store}"
 mkdir -p "$TERMINAL_SERIES_STORE"
+# Modelul FinBERT (~420 MB, Hugging Face) și cache-ul de fonturi matplotlib tot în folderul aplicației.
+export HF_HOME="${HF_HOME:-$BASE/cache/huggingface}"
+export MPLCONFIGDIR="${MPLCONFIGDIR:-$BASE/cache/matplotlib}"
+mkdir -p "$HF_HOME" "$MPLCONFIGDIR"
 echo "Branch: $(git rev-parse --abbrev-ref HEAD) @ $(git rev-parse --short HEAD)"
 exec .venv/bin/python -m streamlit run app.py --server.address 127.0.0.1 --server.port "$PORT"
