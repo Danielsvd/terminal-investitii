@@ -54,12 +54,14 @@ A doua instanță a aplicației, pe MacBook, pentru funcțiile LLM (Ollama local
 foi; joburile programate (IV, Pilon II, SEC, Telegram) rămân DOAR pe server. Accesibilă doar de pe Mac
 (`127.0.0.1:8501`).
 
-- Cod: `~/apps/terminal-investitii` (clonă `main`), Python 3.11 prin `uv` în `.venv`.
+- Tot ce ține de aplicație pe Mac stă în `~/Documente Pyton/Aplicatie Financiara/` (cerința lui Daniel).
+- Cod: `~/Documente Pyton/Aplicatie Financiara/terminal-investitii` (clonă `main`), Python 3.11 prin `uv` în `.venv`
+  (interpretorul în `~/Documente Pyton/Aplicatie Financiara/.python`, prin `UV_PYTHON_INSTALL_DIR`).
 - Secretele: `.streamlit/secrets.toml` copiat de pe server, `chmod 600`; nu intră în repo.
-- Copiile seriilor (FRED, BCE): `~/apps/data/series_store` (`TERMINAL_SERIES_STORE`).
-- Pornire (manuală, decizia D3): `~/apps/terminal-investitii/deploy/mac/run-mac.sh`; oprire: Ctrl + C.
+- Copiile seriilor (FRED, BCE): `~/Documente Pyton/Aplicatie Financiara/data/series_store` (`TERMINAL_SERIES_STORE`).
+- Pornire (manuală, decizia D3): `"$HOME/Documente Pyton/Aplicatie Financiara/terminal-investitii/deploy/mac/run-mac.sh"`; oprire: Ctrl + C.
   Scriptul ridică limita de fișiere deschise la 10240 (implicit pe macOS: 256), altfel descărcările în paralel
   de la Yahoo cad cu `unable to open database file` și erori curl (77)/(6)/(27).
-- Actualizare din `main`: `~/apps/terminal-investitii/deploy/mac/update-mac.sh`, apoi repornire cu `run-mac.sh`.
+- Actualizare din `main`: `"$HOME/Documente Pyton/Aplicatie Financiara/terminal-investitii/deploy/mac/update-mac.sh"`, apoi repornire cu `run-mac.sh`.
   Refuză dacă nu ești pe `main` sau dacă ai modificări locale.
 - Testarea unui branch de funcție: `git switch feat/...` și `run-mac.sh`; la final `git switch main`.

@@ -1,10 +1,11 @@
 #!/bin/bash
 # Actualizează instanța de pe Mac din `main` (echivalentul lui deploy-terminal.sh de pe server).
-# Folosire:  ~/apps/terminal-investitii/deploy/mac/update-mac.sh
+# Folosire:  "$HOME/Documente Pyton/Aplicatie Financiara/terminal-investitii/deploy/mac/update-mac.sh"
 # Pornirea e manuală (decizia D3): după actualizare, repornește cu deploy/mac/run-mac.sh.
 set -euo pipefail
 
-REPO="${TERMINAL_REPO:-$HOME/apps/terminal-investitii}"
+BASE="$HOME/Documente Pyton/Aplicatie Financiara"   # tot ce ține de aplicație stă aici (cerința lui Daniel)
+REPO="${TERMINAL_REPO:-$BASE/terminal-investitii}"
 PORT="${TERMINAL_PORT:-8501}"
 cd "$REPO"
 
@@ -37,4 +38,4 @@ if curl -fs "http://127.0.0.1:$PORT/_stcore/health" >/dev/null 2>&1; then
 else
     echo "Pornește aplicația:"
 fi
-echo "  $REPO/deploy/mac/run-mac.sh"
+echo "  \"$REPO/deploy/mac/run-mac.sh\""

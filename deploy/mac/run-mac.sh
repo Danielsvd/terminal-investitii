@@ -1,10 +1,11 @@
 #!/bin/bash
 # Pornește instanța aplicației de pe Mac (Etapa 6, varianta E): doar pe 127.0.0.1:8501.
-# Folosire:  ~/apps/terminal-investitii/deploy/mac/run-mac.sh     (oprire: Ctrl + C în aceeași fereastră)
-# Nu scrie nimic în repo; copiile seriilor (FRED, BCE) merg în ~/apps/data/series_store.
+# Folosire:  "$HOME/Documente Pyton/Aplicatie Financiara/terminal-investitii/deploy/mac/run-mac.sh"     (oprire: Ctrl + C în aceeași fereastră)
+# Nu scrie nimic în repo; copiile seriilor (FRED, BCE) merg în ~/Documente Pyton/Aplicatie Financiara/data/series_store.
 set -euo pipefail
 
-REPO="${TERMINAL_REPO:-$HOME/apps/terminal-investitii}"
+BASE="$HOME/Documente Pyton/Aplicatie Financiara"   # tot ce ține de aplicație stă aici (cerința lui Daniel)
+REPO="${TERMINAL_REPO:-$BASE/terminal-investitii}"
 PORT="${TERMINAL_PORT:-8501}"
 cd "$REPO"
 
@@ -21,7 +22,7 @@ if curl -fs "http://127.0.0.1:$PORT/_stcore/health" >/dev/null 2>&1; then
     exit 1
 fi
 
-export TERMINAL_SERIES_STORE="${TERMINAL_SERIES_STORE:-$HOME/apps/data/series_store}"
+export TERMINAL_SERIES_STORE="${TERMINAL_SERIES_STORE:-$BASE/data/series_store}"
 mkdir -p "$TERMINAL_SERIES_STORE"
 echo "Branch: $(git rev-parse --abbrev-ref HEAD) @ $(git rev-parse --short HEAD)"
 exec .venv/bin/python -m streamlit run app.py --server.address 127.0.0.1 --server.port "$PORT"
