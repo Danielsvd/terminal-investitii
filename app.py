@@ -80,6 +80,7 @@ from analytics import sec_13f, sec_view, insiders, schedule13
 from data import sec_edgar, sec_funds, cusip_map, sec_insiders, sec_ownership
 from data import sec_xbrl
 from data import series_store
+from data import source_guard
 from analytics import xbrl_facts
 from data.ucits import ucits_for, ucits_symbols, ucits_currency
 from analytics import events as events_calc
@@ -3985,23 +3986,50 @@ def get_market_closes():
 ECB_DATA_URL = "https://data-api.ecb.europa.eu/service/data/{key}"
 
 @st.cache_data(ttl=21600, show_spinner=False)
-def _ecb_rate_series(key, n_obs):
-    """O serie BCE (procente) ca serie indexată pe perioadă. Eroare sau serie goală → excepție (nu se salvează în cache)."""
+def _ecb_rate_series_net(key, n_obs):
+    """O serie BCE (procente) ca serie indexată pe perioadă, citită din rețea. Eroare sau serie goală → excepție
+    (nu se salvează în cache). La succes, seria se salvează ca ultimă copie bună (data/series_store.py)."""
     resp = requests.get(ECB_DATA_URL.format(key=key), params={"lastNObservations": n_obs, "format": "csvdata"}, timeout=15)
     resp.raise_for_status()
     ser = parse_ecb_series(resp.text)
     if ser.empty:
         raise ValueError(f"BCE {key}: fără observații")
+    series_store.save_series(f"BCE_{key}_{n_obs}", ser)
     return ser
 
+
+def _ecb_saved(key, n_obs):
+    """Copia salvată a seriei BCE, cu indexul text ca la citirea din rețea („AAAA-LL” lunar, „AAAA-LL-ZZ” zilnic)."""
+    saved = series_store.load_series(f"BCE_{key}_{n_obs}")
+    if saved is None:
+        return None
+    monthly = key.split("/", 1)[-1][:1] == "M"
+    return pd.Series(saved.to_numpy(dtype="float64"), index=saved.index.strftime("%Y-%m" if monthly else "%Y-%m-%d"))
+
+
+def _ecb_rate_series(key, n_obs):
+    """Seria BCE cu pauză de 15 minute după un eșec și ultima copie bună (data/source_guard.py, 21.12.2026).
+    Fără copie → excepție (rândul rămâne N/A)."""
+    return source_guard.fetch_with_fallback(f"BCE {key}", lambda: _ecb_rate_series_net(key, n_obs),
+                                            lambda: _ecb_saved(key, n_obs))[0]
+
 @st.cache_data(ttl=21600, show_spinner=False)
-def _fred_rate_series(code, days=800):
-    """O serie FRED pe ultimele `days` zile. Eroare sau serie goală → excepție (nu se salvează în cache)."""
+def _fred_rate_series_net(code, days=800):
+    """O serie FRED pe ultimele `days` zile, citită din rețea. Eroare sau serie goală → excepție (nu se salvează în
+    cache). La succes, seria se salvează ca ultimă copie bună (data/series_store.py)."""
     end = datetime.today()
     ser = fred_series(code, end - timedelta(days=days), end).dropna()
     if ser.empty:
         raise ValueError(f"FRED {code}: fără observații")
+    series_store.save_series(f"FRED_{code}_{days}", ser)
     return ser
+
+
+def _fred_rate_series(code, days=800):
+    """O serie FRED pe ultimele `days` zile, cu pauză de 15 minute după un eșec și ultima copie bună
+    (data/source_guard.py, 21.12.2026). Fără copie → excepție."""
+    return source_guard.fetch_with_fallback(f"FRED {code}", lambda: _fred_rate_series_net(code, days),
+                                            lambda: series_store.load_series(f"FRED_{code}_{days}"))[0]
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def _robor3m_series(n_months=30):
@@ -4398,9 +4426,10 @@ def get_cross_asset_correlation():
 
 import pandas_datareader.data as web
 
-@st.cache_data(ttl=86400)
 def get_fred_macro_data():
-    """Descărcare individuală pentru reziliență maximă. Dacă un simbol e picat, restul merg."""
+    """Descărcare individuală pentru reziliență maximă. Dacă un simbol e picat, restul merg.
+    Fără cache propriu (21.12.2026): fiecare serie vine din _fred_rate_series (cache 6 h, pauză după eșec, copie
+    salvată), ca o copie de rezervă să nu rămână fixată 24 h."""
     end = datetime.today()
     # 500 de zile: variația an/an are nevoie de 13 observații lunare, iar FRED publică cu întârziere.
     start = end - timedelta(days=500)
@@ -4428,7 +4457,7 @@ def get_fred_macro_data():
     # Descarcă fiecare indicator separat pentru a nu bloca tot tabelul
     for code, name in indicators.items():
         try:
-            ser_item = fred_series(code, start, end)
+            ser_item = _fred_rate_series(code, 500)
             col_data = macro_calc.fred_in_thousands(code, ser_item.dropna())  # ADP: persoane → mii
             
             if len(col_data) >= 2:
@@ -5114,9 +5143,12 @@ def get_dollar_data():
     fx, notes = {}, []
     for name, key in XA_ECB_FX_KEYS.items():
         try:
+            source_guard.check(f"BCE {key}")   # pauză de 15 min după un eșec: direct la cursurile salvate
             fx[name] = _ecb_fx_daily(key, XA_ECB_FX_START)
+            source_guard.record_success(f"BCE {key}")
             series_store.save_series(key, fx[name])
         except Exception as exc:  # BCE: rețea, timeout, 5xx, cheie greșită, serie goală
+            source_guard.record_failure(f"BCE {key}", exc)
             logger.warning("get_dollar_data BCE %s: %r", key, exc)
             saved = series_store.load_series(key)
             reason = f"{type(exc).__name__}: {str(exc)[:60]}"
@@ -10422,6 +10454,7 @@ def main():
         # containerul repornit) clicurile din fragmente se pierd fără mesaj, iar pagina completă rulează în ~3 s cu cache.
         _pg_t0 = time.perf_counter()
         _pg_timer = st.empty()
+        _pg_sources = st.empty()   # sursele afișate din copia salvată (data/source_guard.py), scrise la final
 
         with st.spinner("Motorul Macro AI descarcă și corelează indicatorii globali..."):
             # --- 1. DESCĂRCĂM ABSOLUT TOATE DATELE LA ÎNCEPUT ---
@@ -11555,6 +11588,11 @@ def main():
                        "aceleași date ca în „6. Rezumatul Zilei” (cache comun de 15 min)."
                        + (" ⚠️ Yahoo a dat prețuri pentru mai puțin de 80% din listă: topul poate fi incomplet." if gm[f"{key_}_partial"] else ""))
             st.markdown("---")
+        _pg_copies = source_guard.copies_in_use()
+        if _pg_copies:
+            _pg_sources.warning("⚠️ Surse indisponibile acum; se afișează ultima copie bună salvată din aceeași sursă: "
+                                + "; ".join(f"{k} — date până la {u} ({r})" for k, u, r in _pg_copies)
+                                + ". Fiecare sursă se reîncearcă automat după 15 minute.")
         _pg_timer.caption(f"⏱️ Pagina a rulat complet în {format_ro(time.perf_counter() - _pg_t0, 1)} s, la {now_ro():%H:%M:%S}.")
 
     # ==================================================
