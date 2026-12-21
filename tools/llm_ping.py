@@ -33,6 +33,10 @@ FACTS = {
     "panta_10a_2a": {"valoare": 0.18, "unitate": "pp", "data": "2026-12-18"},
 }
 
+# G2: contextul legitim se declară explicit. Scadențele seriilor din date (DGS10 = 10 ani, DGS2 = 2 ani) apar în
+# text ca „la 10 ani” / „la 2 ani” fără să fie valori din date (prima probă pe Mac, 21.12: „10”, „2” semnalate).
+ALLOWED = (10, 2)
+
 SCHEMA = {
     "type": "object",
     "properties": {"rezumat": {"type": "string"}, "chei_folosite": {"type": "array", "items": {"type": "string"}}},
@@ -92,7 +96,7 @@ def main(argv=None):
     bad_keys = [k for k in res.data.get("chei_folosite") or [] if k not in pack]
     if bad_keys:
         print("Chei inexistente în date: " + ", ".join(map(str, bad_keys)))
-    missing = verify_numbers(str(res.data.get("rezumat", "")), pack)
+    missing = verify_numbers(str(res.data.get("rezumat", "")), pack, allowed=ALLOWED)
     if missing:
         print("Numere fără acoperire: " + ", ".join(t.text for t in missing))
         return 4
