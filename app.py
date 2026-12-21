@@ -3961,10 +3961,8 @@ def get_bnr_fx_history():
     """Istoricul cursurilor BNR: anul trecut + anul curent + ultimele 10 zile (pentru variația pe un an și de la 1 ianuarie).
     Fiecare fișier se caută întâi pe curs.bnr.ro (serverul din 2026), apoi pe www.bnr.ro.
     Întoarce (istoric, fișiere care n-au putut fi citite, cu motivul pe server). Istoricul e gol doar dacă n-a mers niciun fișier."""
-    year = now_ro().year
-    paths = [bnr_data.BNR_YEAR_PATH.format(year=year - 1), bnr_data.BNR_YEAR_PATH.format(year=year), bnr_data.BNR_10DAYS_PATH]
     frames, failed = [], []
-    for path in paths:
+    for path in bnr_data.fx_history_paths(now_ro().year):
         reasons = []
         for url in bnr_data.bnr_urls(path):
             try:
@@ -5158,11 +5156,16 @@ def _ecb_fx_daily(key, start_period):
 def prefetch_global_sources():
     """Preîncarcă în paralel seriile FRED și BCE ale Pieței globale (data/prefetch.py, lista din data/global_sources.py;
     21.12.2026). Doar umple cache-ul: aceleași funcții, cu pauza după eșec și copia de rezervă; restul paginii le cere
-    apoi normal. Pagina așteaptă cât cea mai lentă serie, nu suma lor. Eșecurile se tratează la citire, ca înainte."""
+    apoi normal. Pagina așteaptă cât cea mai lentă serie, nu suma lor. Eșecurile se tratează la citire, ca înainte.
+    Tot aici (21.12.2026, după logul test1: 5,3 s + 4,4 s secvențial): calendarul FRED, cu aceeași zi ca pagina, și cele
+    3 fișiere BNR, doar pe primul server (curs.bnr.ro); dacă acela pică, pagina trece singură pe www.bnr.ro, ca înainte."""
     ctx = get_script_run_ctx() if get_script_run_ctx else None
     init = (lambda: add_script_run_ctx(threading.current_thread(), ctx)) if ctx is not None else None
     tasks = ([(f"FRED {c} {d}", functools.partial(_fred_rate_series, c, d)) for c, d in GLOBAL_FRED]
-             + [(f"BCE {k} {n}", functools.partial(_ecb_rate_series, k, n)) for k, n in GLOBAL_ECB])
+             + [(f"BCE {k} {n}", functools.partial(_ecb_rate_series, k, n)) for k, n in GLOBAL_ECB]
+             + [("FRED calendar", functools.partial(get_fred_calendar, now_ro().date()))]
+             + [(f"BNR {path.rsplit('/', 1)[-1]}", functools.partial(_bnr_xml_frame, bnr_data.bnr_urls(path)[0]))
+                for path in bnr_data.fx_history_paths(now_ro().year)])
     res = prefetch.run_parallel(tasks, thread_init=init)
     logging.getLogger(TIMING_LOGGER).info("preîncărcare Piață globală: %d serii în %.1f s, %d eșuate%s", len(tasks),
                                           res["seconds"], len(res["failed"]),
