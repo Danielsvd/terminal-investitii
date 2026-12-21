@@ -53,3 +53,10 @@ dataframeBorderColor = "#DCE2DA"
 dataframeHeaderBackgroundColor = "#F4F6F2"
 dataframeHeaderTextColor = "#566059"
 chartCategoricalColors = ["#3D5E0B", "#1D4ED8", "#B45309", "#7C3AED", "#0F766E", "#566059"]
+
+[server]
+# Fără supravegherea fișierelor (21.12.2026): la fiecare rulare, watcher-ul Streamlit parcurgea modulele din
+# `transformers` și scria în jurnal zeci de erori „No module named 'torchvision'” (zgomot care acoperea liniile
+# utile). Efect: aplicația nu se mai reîncarcă singură când se schimbă codul. Pe test1 se dă oricum Reboot după
+# fiecare unire, iar pe server deploy-ul repornește serviciul.
+fileWatcherType = "none"
