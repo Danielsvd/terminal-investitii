@@ -10658,12 +10658,13 @@ def main():
         with st.spinner("Citim dobânzile (FRED, BCE, Eurostat)..."):
             rate_rows = get_rates_dashboard()
         pp = lambda v: "N/A" if v is None or pd.isna(v) else f"{ro(v):+.2f}"
-        df_rates = pd.DataFrame([{"Piață": r["Piață"], "Indicator": r["Indicator"], "Valoare (%)": r["value"],
+        # na_safe_frame: st.dataframe arată celulele lipsă ca „None” chiar și cu Styler.format(na_rep); lipsa → „N/A”.
+        df_rates, fmt_rates = na_safe_frame(pd.DataFrame([{"Piață": r["Piață"], "Indicator": r["Indicator"], "Valoare (%)": r["value"],
                                   "Perioadă": rates_calc.period_label(r["period"]), "Δ 3 luni (pp)": r["d3m"],
-                                  "Δ 1 an (pp)": r["d1y"], "Sursă": r["Sursă"]} for r in rate_rows])
+                                  "Δ 1 an (pp)": r["d1y"], "Sursă": r["Sursă"]} for r in rate_rows]),
+                                            {"Valoare (%)": lambda v: f"{ro(v):.2f}", "Δ 3 luni (pp)": pp, "Δ 1 an (pp)": pp})
         st_dataframe_aligned(
-            df_rates.style.format({"Valoare (%)": lambda v: "N/A" if v is None or pd.isna(v) else f"{ro(v):.2f}",
-                                   "Δ 3 luni (pp)": pp, "Δ 1 an (pp)": pp}, na_rep="N/A"),
+            df_rates.style.format(fmt_rates, na_rep="N/A"),
             hide_index=True, width='stretch',
             column_config={
                 "Valoare (%)": st.column_config.Column(help="Ultima valoare publicată, în procente pe an (inflația: variația prețurilor față de aceeași lună de anul trecut)."),
