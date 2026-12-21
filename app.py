@@ -82,6 +82,14 @@ from data import sec_xbrl
 from data import series_store
 from data import source_guard
 from data.log_setup import setup_logging, timed_source, TIMING_LOGGER
+from data import prefetch
+from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
+import functools
+import threading
+try:   # contextul sesiunii pentru firele de preîncărcare (cache_data din fire, fără avertismente)
+    from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+except ImportError:   # alt API intern într-o versiune viitoare: preîncărcarea merge și fără context
+    add_script_run_ctx = get_script_run_ctx = None
 setup_logging()   # jurnal cu oră (România), nivel și modul; idempotent la rerun (data/log_setup.py, 21.12.2026)
 from analytics import xbrl_facts
 from data.ucits import ucits_for, ucits_symbols, ucits_currency
@@ -5145,6 +5153,21 @@ def _ecb_fx_daily(key, start_period):
     if ser.empty:
         raise ValueError(f"BCE {key}: fără observații")
     return ser
+
+
+def prefetch_global_sources():
+    """Preîncarcă în paralel seriile FRED și BCE ale Pieței globale (data/prefetch.py, lista din data/global_sources.py;
+    21.12.2026). Doar umple cache-ul: aceleași funcții, cu pauza după eșec și copia de rezervă; restul paginii le cere
+    apoi normal. Pagina așteaptă cât cea mai lentă serie, nu suma lor. Eșecurile se tratează la citire, ca înainte."""
+    ctx = get_script_run_ctx() if get_script_run_ctx else None
+    init = (lambda: add_script_run_ctx(threading.current_thread(), ctx)) if ctx is not None else None
+    tasks = ([(f"FRED {c} {d}", functools.partial(_fred_rate_series, c, d)) for c, d in GLOBAL_FRED]
+             + [(f"BCE {k} {n}", functools.partial(_ecb_rate_series, k, n)) for k, n in GLOBAL_ECB])
+    res = prefetch.run_parallel(tasks, thread_init=init)
+    logging.getLogger(TIMING_LOGGER).info("preîncărcare Piață globală: %d serii în %.1f s, %d eșuate%s", len(tasks),
+                                          res["seconds"], len(res["failed"]),
+                                          (": " + ", ".join(res["failed"][:8])) if res["failed"] else "")
+    return res
 
 
 def get_dollar_data():
@@ -10484,6 +10507,8 @@ def main():
         _pg_sources = st.empty()   # sursele afișate din copia salvată (data/source_guard.py), scrise la final
 
         with st.spinner("Motorul Macro AI descarcă și corelează indicatorii globali..."):
+            # --- 0. PREÎNCĂRCARE ÎN PARALEL (FRED, BCE): așteptarea = cea mai lentă serie, nu suma (21.12.2026) ---
+            prefetch_global_sources()
             # --- 1. DESCĂRCĂM ABSOLUT TOATE DATELE LA ÎNCEPUT ---
             macro_sectors = get_sector_performance()
             macro_risk_ratio = get_credit_risk_data("1y")
