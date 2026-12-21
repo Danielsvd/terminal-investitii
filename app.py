@@ -8,6 +8,7 @@ from plotly.subplots import make_subplots
 import feedparser
 from data.news import filter_company_news, future_note, holdings_news, mark_future, news_card_html, safe_link, plain_text
 from data import fred_calendar as fred_cal
+from data import fred_api
 from data import sheet_view
 from data import universes
 from ui import glosar
@@ -1358,7 +1359,7 @@ def get_aaa_yield():
     (valoare, descriere) sau (None, motiv). Fără valoare de rezervă."""
     try:
         end = datetime.today()
-        serie = web.DataReader('AAA', 'fred', end - timedelta(days=200), end).iloc[:, 0].dropna()
+        serie = fred_series('AAA', end - timedelta(days=200), end).dropna()
         if len(serie) and 0 < float(serie.iloc[-1]) < 25:
             return float(serie.iloc[-1]), f"obligațiuni corporative AAA SUA (FRED AAA, {serie.index[-1]:%m.%Y})"
     except Exception as e:
@@ -1373,8 +1374,8 @@ def get_aaa_spread():
     try:
         end = datetime.today()
         start = end - timedelta(days=200)
-        aaa = web.DataReader('AAA', 'fred', start, end).iloc[:, 0]
-        gs10 = web.DataReader('GS10', 'fred', start, end).iloc[:, 0]
+        aaa = fred_series('AAA', start, end)
+        gs10 = fred_series('GS10', start, end)
         res = fund.aaa_treasury_spread(aaa, gs10)
         if res is not None and 0 < res["aaa"] < 25 and 0 < res["treasury"] < 25:
             return res, f"marja AAA din SUA {ro(res['spread']):.2f} pp (FRED AAA − GS10, {res['month'].strftime('%m.%Y')})"
@@ -1509,7 +1510,7 @@ def _risk_free_cached(currency):
     if cur == "EUR":
         try:
             end = datetime.today()
-            serie = web.DataReader('IRLTLT01DEM156N', 'fred', end - timedelta(days=200), end).iloc[:, 0].dropna()
+            serie = fred_series('IRLTLT01DEM156N', end - timedelta(days=200), end).dropna()
             if len(serie) and _valid(float(serie.iloc[-1])):
                 return float(serie.iloc[-1]) / 100, f"Bund 10 ani (FRED IRLTLT01DEM156N, {serie.index[-1]:%m.%Y})"
         except Exception as e:
@@ -3997,7 +3998,7 @@ def _ecb_rate_series(key, n_obs):
 def _fred_rate_series(code, days=800):
     """O serie FRED pe ultimele `days` zile. Eroare sau serie goală → excepție (nu se salvează în cache)."""
     end = datetime.today()
-    ser = web.DataReader(code, 'fred', end - timedelta(days=days), end).iloc[:, 0].dropna()
+    ser = fred_series(code, end - timedelta(days=days), end).dropna()
     if ser.empty:
         raise ValueError(f"FRED {code}: fără observații")
     return ser
@@ -4089,6 +4090,12 @@ def fred_api_key():
         return None
     key = str(key).strip() if key else ""
     return key or None
+
+
+def fred_series(code, start, end):
+    """Seria FRED prin API-ul oficial (data/fred_api.py), cu cheia din secrets. Eroare → FredApiError, fără cheie
+    în mesaj. Înlocuiește pandas_datareader: fredgraph.csv e blocat din dec. 2026 (403 / timeout, ~37 s pe serie)."""
+    return fred_api.fetch_series(code, start, end, fred_api_key())
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
@@ -4421,8 +4428,8 @@ def get_fred_macro_data():
     # Descarcă fiecare indicator separat pentru a nu bloca tot tabelul
     for code, name in indicators.items():
         try:
-            df_item = web.DataReader(code, 'fred', start, end)
-            col_data = macro_calc.fred_in_thousands(code, df_item[code].dropna())  # ADP: persoane → mii
+            ser_item = fred_series(code, start, end)
+            col_data = macro_calc.fred_in_thousands(code, ser_item.dropna())  # ADP: persoane → mii
             
             if len(col_data) >= 2:
                 val_curr = col_data.iloc[-1]
