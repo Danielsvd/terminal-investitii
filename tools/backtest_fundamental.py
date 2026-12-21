@@ -29,6 +29,7 @@ if str(ROOT) not in sys.path:
 from analytics.backtest import HORIZONS, bucket_summary, forward_return, month_end_dates, rank_ic  # noqa: E402
 from analytics.backtest_fundamental import (beta_as_of, inputs_at, score_row, share_basis,  # noqa: E402
                                             split_adjust_shares, split_factor_after, value_as_of)
+from data import fred_api  # noqa: E402
 from tools.backtest_scor import CACHE, _ic_columns, download, read_symbols  # noqa: E402
 
 BENCH = "SPY"
@@ -85,16 +86,18 @@ def download_fundamentals(symbol, refresh=False):
 
 
 def download_fred(code, refresh=False):
-    """Seria lunară FRED (procente), din cache sau prin pandas_datareader. Serie goală la eșec."""
+    """Seria lunară FRED (procente), din cache sau prin API-ul oficial (data/fred_api.py; fredgraph.csv, folosit de
+    pandas_datareader, e blocat din dec. 2026). Cheia: FRED_API_KEY din mediu sau din .streamlit/secrets.toml.
+    Serie goală la eșec."""
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / f"FRED_{code}.csv"
     if path.exists() and not refresh:
         return pd.read_csv(path, index_col=0, parse_dates=True).iloc[:, 0]
+    key = fred_api.key_from_env_or_secrets(ROOT / ".streamlit" / "secrets.toml")
     try:
-        import pandas_datareader.data as web
-        s = web.DataReader(code, "fred", "2005-01-01", pd.Timestamp.today()).iloc[:, 0].dropna()
-    except Exception as e:  # noqa: BLE001 — pandas_datareader aruncă tipuri diferite
-        print(f"  FRED {code}: eroare ({type(e).__name__}: {e})")
+        s = fred_api.fetch_series(code, "2005-01-01", pd.Timestamp.today(), key)
+    except fred_api.FredApiError as e:   # mesajul nu conține cheia
+        print(f"  {e}")
         return pd.Series(dtype=float)
     s.to_frame(code).to_csv(path)
     return s

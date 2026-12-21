@@ -12,7 +12,9 @@ Reguli:
 - Cheia e în adresa cererii, deci niciun mesaj de eroare nu conține adresa sau cheia.
 """
 import logging
+import os
 import time
+import tomllib
 
 import pandas as pd
 import requests
@@ -87,3 +89,19 @@ def fetch_series(code, start, end, api_key, session=None, sleep=time.sleep, time
     except ValueError:
         raise FredApiError(f"FRED {code}: răspunsul nu e JSON") from None
     return parse_observations(payload, code)
+
+
+def key_from_env_or_secrets(secrets_path):
+    """Cheia FRED pentru uneltele rulate local (fără Streamlit): variabila de mediu `FRED_API_KEY`, altfel
+    `FRED_API_KEY` din `secrets_path` (`.streamlit/secrets.toml`). Lipsă, goală sau fișier ilizibil → None.
+    Cheia nu se afișează și nu se loghează."""
+    key = (os.environ.get("FRED_API_KEY") or "").strip()
+    if key:
+        return key
+    try:
+        with open(secrets_path, "rb") as f:
+            key = str(tomllib.load(f).get("FRED_API_KEY") or "").strip()
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        logger.info("FRED_API_KEY: %s ilizibil (%s)", secrets_path, type(exc).__name__)
+        return None
+    return key or None
