@@ -561,6 +561,9 @@ def install_fakes():
 
     yf.Ticker, yf.Tickers, yf.download = FakeTicker, FakeTickers, fake_download
     web.DataReader = fake_fred
+    # FRED prin API-ul oficial (data/fred_api.py, 21.12.2026): aceleași serii false, fără rețea și fără cheie
+    from data import fred_api
+    fred_api.fetch_series = lambda code, start, end, api_key=None, **kw: fake_fred(code, "fred", start, end)[code]
     feedparser.parse = fake_feed
     gspread.authorize = lambda creds: FakeClient()
     Credentials.from_service_account_info = classmethod(lambda cls, info, scopes=None: object())
