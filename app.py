@@ -8,6 +8,7 @@ from plotly.subplots import make_subplots
 import feedparser
 from data.news import filter_company_news, future_note, holdings_news, mark_future, news_card_html, safe_link, plain_text
 from data import fred_calendar as fred_cal
+from data import fred_api
 from data import sheet_view
 from data import universes
 from ui import glosar
@@ -79,6 +80,17 @@ from analytics import sec_13f, sec_view, insiders, schedule13
 from data import sec_edgar, sec_funds, cusip_map, sec_insiders, sec_ownership
 from data import sec_xbrl
 from data import series_store
+from data import source_guard
+from data.log_setup import setup_logging, timed_source, TIMING_LOGGER
+from data import prefetch
+from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
+import functools
+import threading
+try:   # contextul sesiunii pentru firele de preîncărcare (cache_data din fire, fără avertismente)
+    from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+except ImportError:   # alt API intern într-o versiune viitoare: preîncărcarea merge și fără context
+    add_script_run_ctx = get_script_run_ctx = None
+setup_logging()   # jurnal cu oră (România), nivel și modul; idempotent la rerun (data/log_setup.py, 21.12.2026)
 from analytics import xbrl_facts
 from data.ucits import ucits_for, ucits_symbols, ucits_currency
 from analytics import events as events_calc
@@ -156,6 +168,7 @@ def _live_prices_cached(tickers):
     return asyncio.run(get_all_portfolio_prices(list(tickers)))
 
 # Wrapper pentru a putea rula cod asincron în interiorul Streamlit (care e sincron)
+@timed_source
 def get_fast_live_prices(tickers):
     """Prețuri curente: dict simbol -> preț, sau None pentru simbolurile care nu au putut fi citite.
 
@@ -1051,6 +1064,7 @@ class _NoRssNews(Exception):
 
 
 @st.cache_data(ttl=900, show_spinner=False)
+@timed_source
 def _yahoo_rss_news(symbol):
     """Primele 30 de știri din fluxul Yahoo RSS al simbolului, nefiltrate (cache 15 min). Înainte fluxul se descărca
     la fiecare rerulare a paginii (orice clic pe un widget). Flux gol → _NoRssNews; eroare → excepția (fără cache)."""
@@ -1089,6 +1103,7 @@ def get_company_news_rss(symbol, names=None, limit=7):
 
 # --- FUNCȚII ANALIZĂ (Professional Update) ---
 @st.cache_data(ttl=3600)
+@timed_source
 def get_macro_data_visuals():
     tickers = {
         # --- Indicatori Macro (Dobânzi, Valute, Mărfuri) ---
@@ -1358,7 +1373,7 @@ def get_aaa_yield():
     (valoare, descriere) sau (None, motiv). Fără valoare de rezervă."""
     try:
         end = datetime.today()
-        serie = web.DataReader('AAA', 'fred', end - timedelta(days=200), end).iloc[:, 0].dropna()
+        serie = fred_series('AAA', end - timedelta(days=200), end).dropna()
         if len(serie) and 0 < float(serie.iloc[-1]) < 25:
             return float(serie.iloc[-1]), f"obligațiuni corporative AAA SUA (FRED AAA, {serie.index[-1]:%m.%Y})"
     except Exception as e:
@@ -1373,8 +1388,8 @@ def get_aaa_spread():
     try:
         end = datetime.today()
         start = end - timedelta(days=200)
-        aaa = web.DataReader('AAA', 'fred', start, end).iloc[:, 0]
-        gs10 = web.DataReader('GS10', 'fred', start, end).iloc[:, 0]
+        aaa = fred_series('AAA', start, end)
+        gs10 = fred_series('GS10', start, end)
         res = fund.aaa_treasury_spread(aaa, gs10)
         if res is not None and 0 < res["aaa"] < 25 and 0 < res["treasury"] < 25:
             return res, f"marja AAA din SUA {ro(res['spread']):.2f} pp (FRED AAA − GS10, {res['month'].strftime('%m.%Y')})"
@@ -1415,6 +1430,7 @@ class CurveUnavailable(Exception):
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
+@timed_source
 def _market_curve_cached(market):
     """Panta curbei randamentelor (10 ani − 3 luni, în puncte procentuale) pe piața acțiunii:
     (spread, descriere) sau (None, motiv). Fără valoare de rezervă.
@@ -1509,7 +1525,7 @@ def _risk_free_cached(currency):
     if cur == "EUR":
         try:
             end = datetime.today()
-            serie = web.DataReader('IRLTLT01DEM156N', 'fred', end - timedelta(days=200), end).iloc[:, 0].dropna()
+            serie = fred_series('IRLTLT01DEM156N', end - timedelta(days=200), end).dropna()
             if len(serie) and _valid(float(serie.iloc[-1])):
                 return float(serie.iloc[-1]) / 100, f"Bund 10 ani (FRED IRLTLT01DEM156N, {serie.index[-1]:%m.%Y})"
         except Exception as e:
@@ -2006,6 +2022,7 @@ class _PartialBriefing(Exception):
         self.data = data
 
 
+@timed_source
 def _download_briefing(syms):
     """Închiderile neajustate și volumele pe 6 luni, într-o cerere; simbolurile rămase fără preț (Yahoo refuză uneori
     o parte dintr-o cerere mare) se recer în grupuri de BRIEF_RETRY_CHUNK, de cel mult BRIEF_RETRY_PASSES ori."""
@@ -3929,6 +3946,7 @@ def div_calc_text_dev(dev, labels_ro=None):
 FX_LIVE_SYMBOLS = {"EUR": "EURRON=X", "USD": "USDRON=X", "GBP": "GBPRON=X", "CHF": "CHFRON=X"}
 
 @st.cache_data(ttl=3600, show_spinner=False)
+@timed_source
 def _bnr_xml_frame(url):
     """Un fișier XML BNR → DataFrame (data_bnr.parse_bnr_xml). Eroare HTTP sau fișier fără cursuri → excepție,
     deci un eșec nu se salvează în cache și se reîncearcă la următoarea deschidere."""
@@ -3943,10 +3961,8 @@ def get_bnr_fx_history():
     """Istoricul cursurilor BNR: anul trecut + anul curent + ultimele 10 zile (pentru variația pe un an și de la 1 ianuarie).
     Fiecare fișier se caută întâi pe curs.bnr.ro (serverul din 2026), apoi pe www.bnr.ro.
     Întoarce (istoric, fișiere care n-au putut fi citite, cu motivul pe server). Istoricul e gol doar dacă n-a mers niciun fișier."""
-    year = now_ro().year
-    paths = [bnr_data.BNR_YEAR_PATH.format(year=year - 1), bnr_data.BNR_YEAR_PATH.format(year=year), bnr_data.BNR_10DAYS_PATH]
     frames, failed = [], []
-    for path in paths:
+    for path in bnr_data.fx_history_paths(now_ro().year):
         reasons = []
         for url in bnr_data.bnr_urls(path):
             try:
@@ -3970,6 +3986,7 @@ def get_fx_live():
     return out
 
 @st.cache_data(ttl=1800, show_spinner=False)
+@timed_source
 def get_market_closes():
     """Închiderile zilnice pe 2 ani pentru piețele din analytics/markets.py (MARKETS). Fără niciun simbol → excepție
     (nu se salvează în cache)."""
@@ -3984,25 +4001,55 @@ def get_market_closes():
 ECB_DATA_URL = "https://data-api.ecb.europa.eu/service/data/{key}"
 
 @st.cache_data(ttl=21600, show_spinner=False)
-def _ecb_rate_series(key, n_obs):
-    """O serie BCE (procente) ca serie indexată pe perioadă. Eroare sau serie goală → excepție (nu se salvează în cache)."""
+@timed_source
+def _ecb_rate_series_net(key, n_obs):
+    """O serie BCE (procente) ca serie indexată pe perioadă, citită din rețea. Eroare sau serie goală → excepție
+    (nu se salvează în cache). La succes, seria se salvează ca ultimă copie bună (data/series_store.py)."""
     resp = requests.get(ECB_DATA_URL.format(key=key), params={"lastNObservations": n_obs, "format": "csvdata"}, timeout=15)
     resp.raise_for_status()
     ser = parse_ecb_series(resp.text)
     if ser.empty:
         raise ValueError(f"BCE {key}: fără observații")
+    series_store.save_series(f"BCE_{key}_{n_obs}", ser)
     return ser
 
+
+def _ecb_saved(key, n_obs):
+    """Copia salvată a seriei BCE, cu indexul text ca la citirea din rețea („AAAA-LL” lunar, „AAAA-LL-ZZ” zilnic)."""
+    saved = series_store.load_series(f"BCE_{key}_{n_obs}")
+    if saved is None:
+        return None
+    monthly = key.split("/", 1)[-1][:1] == "M"
+    return pd.Series(saved.to_numpy(dtype="float64"), index=saved.index.strftime("%Y-%m" if monthly else "%Y-%m-%d"))
+
+
+def _ecb_rate_series(key, n_obs):
+    """Seria BCE cu pauză de 15 minute după un eșec și ultima copie bună (data/source_guard.py, 21.12.2026).
+    Fără copie → excepție (rândul rămâne N/A)."""
+    return source_guard.fetch_with_fallback(f"BCE {key}", lambda: _ecb_rate_series_net(key, n_obs),
+                                            lambda: _ecb_saved(key, n_obs))[0]
+
 @st.cache_data(ttl=21600, show_spinner=False)
-def _fred_rate_series(code, days=800):
-    """O serie FRED pe ultimele `days` zile. Eroare sau serie goală → excepție (nu se salvează în cache)."""
+@timed_source
+def _fred_rate_series_net(code, days=800):
+    """O serie FRED pe ultimele `days` zile, citită din rețea. Eroare sau serie goală → excepție (nu se salvează în
+    cache). La succes, seria se salvează ca ultimă copie bună (data/series_store.py)."""
     end = datetime.today()
-    ser = web.DataReader(code, 'fred', end - timedelta(days=days), end).iloc[:, 0].dropna()
+    ser = fred_series(code, end - timedelta(days=days), end).dropna()
     if ser.empty:
         raise ValueError(f"FRED {code}: fără observații")
+    series_store.save_series(f"FRED_{code}_{days}", ser)
     return ser
 
+
+def _fred_rate_series(code, days=800):
+    """O serie FRED pe ultimele `days` zile, cu pauză de 15 minute după un eșec și ultima copie bună
+    (data/source_guard.py, 21.12.2026). Fără copie → excepție."""
+    return source_guard.fetch_with_fallback(f"FRED {code}", lambda: _fred_rate_series_net(code, days),
+                                            lambda: series_store.load_series(f"FRED_{code}_{days}"))[0]
+
 @st.cache_data(ttl=21600, show_spinner=False)
+@timed_source
 def _robor3m_series(n_months=30):
     """ROBOR 3M lunar (Eurostat irt_st_m, RO, IRT_M3). Eroare sau serie goală → excepție."""
     resp = requests.get(EUROSTAT_MONEY_MARKET_URL, params={"geo": "RO", "int_rt": "IRT_M3", "freq": "M",
@@ -4091,7 +4138,14 @@ def fred_api_key():
     return key or None
 
 
+def fred_series(code, start, end):
+    """Seria FRED prin API-ul oficial (data/fred_api.py), cu cheia din secrets. Eroare → FredApiError, fără cheie
+    în mesaj. Înlocuiește pandas_datareader: fredgraph.csv e blocat din dec. 2026 (403 / timeout, ~37 s pe serie)."""
+    return fred_api.fetch_series(code, start, end, fred_api_key())
+
+
 @st.cache_data(ttl=21600, show_spinner=False)
+@timed_source
 def _fred_calendar_cached(start_iso, end_iso, _api_key):
     """Lista `release_dates` din FRED pentru [start, end], inclusiv datele viitoare. Cheia (`_api_key`) nu intră în
     cheia de cache. Erorile aruncă FredCalendarUnavailable cu un mesaj fără cheie (URL-ul cu cheia nu se loghează)."""
@@ -4134,6 +4188,7 @@ def get_us_curve_history(days=3700):
         return pd.Series(dtype="float64")
 
 @st.cache_data(ttl=1800, show_spinner=False)
+@timed_source
 def get_vix_curve_closes():
     """Închiderile ^VIX și ^VIX3M pe un an (Yahoo). Fără niciuna → excepție (nu se salvează în cache)."""
     _yf_limiter.wait_if_needed()
@@ -4143,6 +4198,7 @@ def get_vix_curve_closes():
     return closes
 
 @st.cache_data(ttl=1800, show_spinner=False)
+@timed_source
 def get_breadth_closes():
     """Închiderile ajustate RSP, IWM, SPY pe 2 ani (Yahoo). Fără niciuna → excepție (nu se salvează în cache)."""
     syms = sorted({x for a, b, _ in markets_calc.BREADTH_PAIRS for x in (a, b)})
@@ -4156,6 +4212,7 @@ CNN_FEAR_GREED_URL = "https://production.dataviz.cnn.io/index/fearandgreed/graph
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+@timed_source
 def get_cnn_fear_greed():
     """Indicele Fear & Greed de la CNN (endpoint public neoficial, fără cheie). Excepție la eșec (nu se salvează
     în cache), ca următoarea deschidere să reîncerce; interfața afișează N/A."""
@@ -4170,6 +4227,7 @@ def get_cnn_fear_greed():
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
+@timed_source
 def get_spy_trailing_pe():
     """P/E-ul pe ultimele 12 luni al SPY (Yahoo `info`), proxy pentru S&P 500. Lipsă sau ≤ 0 → excepție (nu se salvează în cache)."""
     _yf_limiter.wait_if_needed()
@@ -4213,6 +4271,7 @@ def get_equity_risk_rows():
     return rows
 
 @st.cache_data(ttl=1800, show_spinner=False)
+@timed_source
 def get_rotation_ratio():
     """Raportul Nasdaq Composite / Dow Jones pe un an (zilele comune). Fără date → excepție (nu se salvează în cache)."""
     _yf_limiter.wait_if_needed()
@@ -4234,6 +4293,7 @@ GLOBAL_COMMODITIES = {
 
 
 @st.cache_data(ttl=300, show_spinner=False)
+@timed_source
 def _global_quote_closes():
     """Închiderile zilnice NEAJUSTATE pe o lună pentru indicii și mărfurile din „4. Piață Globală”, într-o singură
     cerere Yahoo (înainte: câte un `fast_info` pe simbol). Fără nicio închidere → excepție (nu intră în cache)."""
@@ -4274,6 +4334,7 @@ def get_global_market_data():
     return out
 
 @st.cache_data(ttl=300)
+@timed_source
 def get_sector_performance():
     """Descarcă și calculează performanța zilnică a celor 11 sectoare majore."""
     sectors_map = {
@@ -4316,6 +4377,7 @@ def get_sector_performance():
         return pd.DataFrame()
 
 @st.cache_data(ttl=3600)
+@timed_source
 def get_credit_risk_data(period="1y"):
     """
     Descarcă datele pentru piața de credit pe o perioadă specificată.
@@ -4331,6 +4393,7 @@ def get_credit_risk_data(period="1y"):
         return pd.Series()
 
 @st.cache_data(ttl=3600, show_spinner=False)
+@timed_source
 def get_sector_month_returns():
     """Randamentul pe o lună calendaristică al celor 11 ETF-uri sectoriale SUA (XLK…XLC), pentru pilonul
     „Rotația sectorială” din verdictul macro. dict sector -> randament (fracție); sectoarele fără istoric lipsesc.
@@ -4353,6 +4416,7 @@ def get_sector_month_returns():
     return out
 
 @st.cache_data(ttl=300, show_spinner=False)
+@timed_source
 def get_vix_last():
     """Ultima închidere ^VIX și data ei; o eroare sau lipsa datelor ridică excepție (nu se salvează în cache)."""
     _yf_limiter.wait_if_needed()
@@ -4362,6 +4426,7 @@ def get_vix_last():
     return float(h.iloc[-1]), h.index[-1]
 
 @st.cache_data(ttl=3600)
+@timed_source
 def get_cross_asset_correlation():
     """
     Descarcă ETF-urile majore pentru a calcula corelația claselor de active.
@@ -4391,9 +4456,10 @@ def get_cross_asset_correlation():
 
 import pandas_datareader.data as web
 
-@st.cache_data(ttl=86400)
 def get_fred_macro_data():
-    """Descărcare individuală pentru reziliență maximă. Dacă un simbol e picat, restul merg."""
+    """Descărcare individuală pentru reziliență maximă. Dacă un simbol e picat, restul merg.
+    Fără cache propriu (21.12.2026): fiecare serie vine din _fred_rate_series (cache 6 h, pauză după eșec, copie
+    salvată), ca o copie de rezervă să nu rămână fixată 24 h."""
     end = datetime.today()
     # 500 de zile: variația an/an are nevoie de 13 observații lunare, iar FRED publică cu întârziere.
     start = end - timedelta(days=500)
@@ -4421,8 +4487,8 @@ def get_fred_macro_data():
     # Descarcă fiecare indicator separat pentru a nu bloca tot tabelul
     for code, name in indicators.items():
         try:
-            df_item = web.DataReader(code, 'fred', start, end)
-            col_data = macro_calc.fred_in_thousands(code, df_item[code].dropna())  # ADP: persoane → mii
+            ser_item = _fred_rate_series(code, 500)
+            col_data = macro_calc.fred_in_thousands(code, ser_item.dropna())  # ADP: persoane → mii
             
             if len(col_data) >= 2:
                 val_curr = col_data.iloc[-1]
@@ -4734,6 +4800,7 @@ LIQ_HELP = {
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+@timed_source
 def get_liquidity_spx():
     """S&P 500 (^GSPC, indice de preț, Yahoo) din 10.2014. Fără date → excepție (nu se salvează în cache)."""
     _yf_limiter.wait_if_needed()
@@ -4866,6 +4933,7 @@ XA_HELP = {
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+@timed_source
 def get_crossasset_yahoo(symbols, start=XA_YAHOO_START, auto_adjust=False):
     """Închiderile zilnice de la `start` (implicit 06.2006) pentru `symbols` (tuplu); `auto_adjust` explicit (implicit
     False = prețuri neajustate; True doar unde dividendele mari ar deforma randamentele, ex. SNP.RO). Fără date → excepție (nu intră în cache).
@@ -5063,6 +5131,7 @@ XA_DOLLAR_HELP = {
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
+@timed_source
 def _ecb_fx_daily(key, start_period):
     """Un curs de referință BCE zilnic de la `start_period`: doar datele (detail=dataonly), fără atributele care
     umflă răspunsul. Eroare HTTP, timeout sau serie goală → excepție (nu intră în cache)."""
@@ -5082,6 +5151,26 @@ def _ecb_fx_daily(key, start_period):
     if ser.empty:
         raise ValueError(f"BCE {key}: fără observații")
     return ser
+
+
+def prefetch_global_sources():
+    """Preîncarcă în paralel seriile FRED și BCE ale Pieței globale (data/prefetch.py, lista din data/global_sources.py;
+    21.12.2026). Doar umple cache-ul: aceleași funcții, cu pauza după eșec și copia de rezervă; restul paginii le cere
+    apoi normal. Pagina așteaptă cât cea mai lentă serie, nu suma lor. Eșecurile se tratează la citire, ca înainte.
+    Tot aici (21.12.2026, după logul test1: 5,3 s + 4,4 s secvențial): calendarul FRED, cu aceeași zi ca pagina, și cele
+    3 fișiere BNR, doar pe primul server (curs.bnr.ro); dacă acela pică, pagina trece singură pe www.bnr.ro, ca înainte."""
+    ctx = get_script_run_ctx() if get_script_run_ctx else None
+    init = (lambda: add_script_run_ctx(threading.current_thread(), ctx)) if ctx is not None else None
+    tasks = ([(f"FRED {c} {d}", functools.partial(_fred_rate_series, c, d)) for c, d in GLOBAL_FRED]
+             + [(f"BCE {k} {n}", functools.partial(_ecb_rate_series, k, n)) for k, n in GLOBAL_ECB]
+             + [("FRED calendar", functools.partial(get_fred_calendar, now_ro().date()))]
+             + [(f"BNR {path.rsplit('/', 1)[-1]}", functools.partial(_bnr_xml_frame, bnr_data.bnr_urls(path)[0]))
+                for path in bnr_data.fx_history_paths(now_ro().year)])
+    res = prefetch.run_parallel(tasks, thread_init=init)
+    logging.getLogger(TIMING_LOGGER).info("preîncărcare Piață globală: %d serii în %.1f s, %d eșuate%s", len(tasks),
+                                          res["seconds"], len(res["failed"]),
+                                          (": " + ", ".join(res["failed"][:8])) if res["failed"] else "")
+    return res
 
 
 def get_dollar_data():
@@ -5107,9 +5196,12 @@ def get_dollar_data():
     fx, notes = {}, []
     for name, key in XA_ECB_FX_KEYS.items():
         try:
+            source_guard.check(f"BCE {key}")   # pauză de 15 min după un eșec: direct la cursurile salvate
             fx[name] = _ecb_fx_daily(key, XA_ECB_FX_START)
+            source_guard.record_success(f"BCE {key}")
             series_store.save_series(key, fx[name])
         except Exception as exc:  # BCE: rețea, timeout, 5xx, cheie greșită, serie goală
+            source_guard.record_failure(f"BCE {key}", exc)
             logger.warning("get_dollar_data BCE %s: %r", key, exc)
             saved = series_store.load_series(key)
             reason = f"{type(exc).__name__}: {str(exc)[:60]}"
@@ -10415,8 +10507,11 @@ def main():
         # containerul repornit) clicurile din fragmente se pierd fără mesaj, iar pagina completă rulează în ~3 s cu cache.
         _pg_t0 = time.perf_counter()
         _pg_timer = st.empty()
+        _pg_sources = st.empty()   # sursele afișate din copia salvată (data/source_guard.py), scrise la final
 
         with st.spinner("Motorul Macro AI descarcă și corelează indicatorii globali..."):
+            # --- 0. PREÎNCĂRCARE ÎN PARALEL (FRED, BCE): așteptarea = cea mai lentă serie, nu suma (21.12.2026) ---
+            prefetch_global_sources()
             # --- 1. DESCĂRCĂM ABSOLUT TOATE DATELE LA ÎNCEPUT ---
             macro_sectors = get_sector_performance()
             macro_risk_ratio = get_credit_risk_data("1y")
@@ -10651,12 +10746,13 @@ def main():
         with st.spinner("Citim dobânzile (FRED, BCE, Eurostat)..."):
             rate_rows = get_rates_dashboard()
         pp = lambda v: "N/A" if v is None or pd.isna(v) else f"{ro(v):+.2f}"
-        df_rates = pd.DataFrame([{"Piață": r["Piață"], "Indicator": r["Indicator"], "Valoare (%)": r["value"],
+        # na_safe_frame: st.dataframe arată celulele lipsă ca „None” chiar și cu Styler.format(na_rep); lipsa → „N/A”.
+        df_rates, fmt_rates = na_safe_frame(pd.DataFrame([{"Piață": r["Piață"], "Indicator": r["Indicator"], "Valoare (%)": r["value"],
                                   "Perioadă": rates_calc.period_label(r["period"]), "Δ 3 luni (pp)": r["d3m"],
-                                  "Δ 1 an (pp)": r["d1y"], "Sursă": r["Sursă"]} for r in rate_rows])
+                                  "Δ 1 an (pp)": r["d1y"], "Sursă": r["Sursă"]} for r in rate_rows]),
+                                            {"Valoare (%)": lambda v: f"{ro(v):.2f}", "Δ 3 luni (pp)": pp, "Δ 1 an (pp)": pp})
         st_dataframe_aligned(
-            df_rates.style.format({"Valoare (%)": lambda v: "N/A" if v is None or pd.isna(v) else f"{ro(v):.2f}",
-                                   "Δ 3 luni (pp)": pp, "Δ 1 an (pp)": pp}, na_rep="N/A"),
+            df_rates.style.format(fmt_rates, na_rep="N/A"),
             hide_index=True, width='stretch',
             column_config={
                 "Valoare (%)": st.column_config.Column(help="Ultima valoare publicată, în procente pe an (inflația: variația prețurilor față de aceeași lună de anul trecut)."),
@@ -11548,6 +11644,12 @@ def main():
                        "aceleași date ca în „6. Rezumatul Zilei” (cache comun de 15 min)."
                        + (" ⚠️ Yahoo a dat prețuri pentru mai puțin de 80% din listă: topul poate fi incomplet." if gm[f"{key_}_partial"] else ""))
             st.markdown("---")
+        logging.getLogger(TIMING_LOGGER).info("Piață globală: pagina a rulat în %.1f s", time.perf_counter() - _pg_t0)
+        _pg_copies = source_guard.copies_in_use()
+        if _pg_copies:
+            _pg_sources.warning("⚠️ Surse indisponibile acum; se afișează ultima copie bună salvată din aceeași sursă: "
+                                + "; ".join(f"{k} — date până la {u} ({r})" for k, u, r in _pg_copies)
+                                + ". Fiecare sursă se reîncearcă automat după 15 minute.")
         _pg_timer.caption(f"⏱️ Pagina a rulat complet în {format_ro(time.perf_counter() - _pg_t0, 1)} s, la {now_ro():%H:%M:%S}.")
 
     # ==================================================

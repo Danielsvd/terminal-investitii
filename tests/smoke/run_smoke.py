@@ -561,6 +561,9 @@ def install_fakes():
 
     yf.Ticker, yf.Tickers, yf.download = FakeTicker, FakeTickers, fake_download
     web.DataReader = fake_fred
+    # FRED prin API-ul oficial (data/fred_api.py, 21.12.2026): aceleași serii false, fără rețea și fără cheie
+    from data import fred_api
+    fred_api.fetch_series = lambda code, start, end, api_key=None, **kw: fake_fred(code, "fred", start, end)[code]
     feedparser.parse = fake_feed
     gspread.authorize = lambda creds: FakeClient()
     Credentials.from_service_account_info = classmethod(lambda cls, info, scopes=None: object())
@@ -973,10 +976,58 @@ def main():
         at.selectbox[0].set_value(opt).run()
         check(at, f"2. Companie AAPL interval {opt}")
 
+    # Seriile FRED/BCE cerute de Piață globală trebuie să fie toate în lista de preîncărcare (data/global_sources.py);
+    # altfel o serie nouă se cere din nou secvențial (21.12.2026). Se înregistrează la nivelul pazei (source_guard),
+    # apelată la fiecare rulare, indiferent de cache.
+    from data import source_guard as _sg
+    from data.global_sources import GLOBAL_ECB, GLOBAL_FRED
+    _src_rec = {"on": False, "seen": set()}
+    _sg_orig = _sg.fetch_with_fallback
+
+    def _sg_record(key, fetch, load_saved, now=None):
+        if _src_rec["on"] and fetch.__closure__:
+            cells = dict(zip(fetch.__code__.co_freevars, (c.cell_contents for c in fetch.__closure__)))
+            if key.startswith("FRED ") and "code" in cells:
+                _src_rec["seen"].add(("FRED", cells["code"], cells["days"]))
+            elif key.startswith("BCE ") and "key" in cells:
+                _src_rec["seen"].add(("BCE", cells["key"], cells["n_obs"]))
+        return _sg_orig(key, fetch, load_saved, now)
+    _sg.fetch_with_fallback = _sg_record
+
+    # Calendarul FRED și fișierele BNR intră și ele în preîncărcare (21.12.2026): pe Piață globală, o cerere reușită
+    # pentru ele pe firul principal (nu pe un fir „prefetch”) înseamnă că preîncărcarea nu a cerut exact același lucru.
+    import threading as _th
+    import requests
+    _net_rec = {"on": False, "main_ok": [], "prefetch_ok": 0}
+    _get_orig = requests.get
+
+    def _get_record(url, *a, **k):
+        resp = _get_orig(url, *a, **k)            # o excepție urcă nefiind înregistrată: eșecurile nu intră în cache
+        if _net_rec["on"] and ("bnr.ro" in url or "api.stlouisfed.org" in url):
+            if _th.current_thread().name.startswith("prefetch"):
+                _net_rec["prefetch_ok"] += 1
+            else:
+                _net_rec["main_ok"].append(url.split("?")[0])
+        return resp
+    requests.get = _get_record
+
     for section in ("3. Portofoliu", "4. Piață Globală", "5. Import Date", "6. Rezumatul Zilei",
                     "7. Scanner Volum", "8. Watchlist"):
+        _src_rec["on"] = _net_rec["on"] = section == "4. Piață Globală"
         radio().set_value(section).run()
+        _src_rec["on"] = _net_rec["on"] = False
         check(at, section)
+        if section == "4. Piață Globală":
+            listed = {("FRED", c, d) for c, d in GLOBAL_FRED} | {("BCE", k, n) for k, n in GLOBAL_ECB}
+            missing = sorted(_src_rec["seen"] - listed)
+            if missing:
+                problems.append(f"[4. Piață Globală] serii cerute care lipsesc din data/global_sources.py: {missing}")
+            print(f"Piață globală: {len(_src_rec['seen'])} serii FRED/BCE cerute, toate în lista de preîncărcare: {not missing}")
+            if _net_rec["main_ok"]:
+                problems.append(f"[4. Piață Globală] calendar FRED / BNR cerute secvențial după preîncărcare: "
+                                f"{sorted(set(_net_rec['main_ok']))}")
+            print(f"Piață globală: calendar FRED / BNR — {_net_rec['prefetch_ok']} cereri reușite în preîncărcare, "
+                  f"{len(_net_rec['main_ok'])} pe firul principal")
         if section == "6. Rezumatul Zilei":
             # data ședinței, BET proxy, VIX/VIX3M, lățimea pe o zi; scorurile vechi (Fear & Greed, Pulsul BVB) au ieșit
             mets = {m.label: str(m.value) for m in at.metric}
