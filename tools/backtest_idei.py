@@ -24,7 +24,6 @@ proxy (DGS3MO ÷ 12 pe lună); fără impozite și fără efect valutar (totul �
 """
 import argparse
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from analytics import ideas  # noqa: E402
+from data import fred_api  # noqa: E402
 from analytics.backtest import month_end_dates  # noqa: E402
 from tools.backtest_scor import CACHE, download  # noqa: E402
 
@@ -44,22 +44,21 @@ BENCH = "SPY"
 
 
 def download_cash(refresh=False):
-    """FRED DGS3MO (procente, zilnic), din cache dacă există. Serie goală la eșec."""
+    """FRED DGS3MO (procente, zilnic), din cache dacă există, altfel prin API-ul oficial (data/fred_api.py, cu o
+    reîncercare la 5xx/rețea; fredgraph.csv e blocat din dec. 2026). Cheia: FRED_API_KEY din mediu sau din
+    .streamlit/secrets.toml. Serie goală la eșec."""
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / "fred_DGS3MO.csv"
     if path.exists() and not refresh:
         return pd.read_csv(path, index_col=0, parse_dates=True).iloc[:, 0].dropna()
-    for attempt in (1, 2):
-        try:
-            import pandas_datareader.data as web
-            ser = web.DataReader("DGS3MO", "fred", "1995-01-01", pd.Timestamp.today()).iloc[:, 0].dropna()
-            ser.to_frame("DGS3MO").to_csv(path)
-            return ser
-        except Exception as e:  # noqa: BLE001 — pandas_datareader aruncă tipuri diferite
-            print(f"  FRED DGS3MO: eroare ({type(e).__name__}: {e})")
-            if attempt == 2:
-                return pd.Series(dtype=float)
-            time.sleep(5)
+    key = fred_api.key_from_env_or_secrets(ROOT / ".streamlit" / "secrets.toml")
+    try:
+        ser = fred_api.fetch_series("DGS3MO", "1995-01-01", pd.Timestamp.today(), key)
+    except fred_api.FredApiError as e:   # mesajul nu conține cheia
+        print(f"  {e}")
+        return pd.Series(dtype=float)
+    ser.to_frame("DGS3MO").to_csv(path)
+    return ser
 
 
 def _at(close, day):
