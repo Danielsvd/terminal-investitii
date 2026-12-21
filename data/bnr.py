@@ -122,6 +122,12 @@ def fx_table(history, currencies=FX_CURRENCIES):
     return pd.DataFrame(rows)
 
 
+def fx_history_paths(year):
+    """Fișierele BNR pentru istoricul cursurilor: anul trecut, anul curent, ultimele 10 zile (în această ordine).
+    Aceeași listă o folosesc get_bnr_fx_history() și preîncărcarea Pieței globale, ca să ceară exact aceleași fișiere."""
+    return [BNR_YEAR_PATH.format(year=year - 1), BNR_YEAR_PATH.format(year=year), BNR_10DAYS_PATH]
+
+
 def bnr_urls(path):
     """URL-urile unui fișier BNR, în ordinea încercărilor (curs.bnr.ro, apoi www.bnr.ro)."""
     return [host + path for host in BNR_HOSTS]

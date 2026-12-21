@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from data.bnr import FX_CURRENCIES, fx_table, merge_histories, parse_bnr_xml
+from data.bnr import FX_CURRENCIES, fx_history_paths, fx_table, merge_histories, parse_bnr_xml
 
 
 def _rate(c, v, m):
@@ -95,3 +95,8 @@ def test_ordinea_serverelor_si_motivul_scurt():
     assert short_error(err) == "HTTP 404"
     assert short_error(ValueError("BNR: fișier fără cursuri (u)")).startswith("răspuns fără cursuri")
     assert short_error(requests.Timeout("t")) == "Timeout"
+
+
+def test_fx_history_paths_ordinea_anul_trecut_curent_10_zile():
+    assert fx_history_paths(2026) == ["/files/xml/years/nbrfxrates2025.xml", "/files/xml/years/nbrfxrates2026.xml",
+                                      "/nbrfxrates10days.xml"]
