@@ -100,6 +100,20 @@ def test_fara_pret_si_registru_gol():
     assert rows0.empty and tot0["pnl_ron"] is None
 
 
+def test_simbol_lipsa_din_preturi_cu_sedinta_cunoscuta():
+    """Simbol deținut, absent din tabelul de prețuri, dar cu ședința pieței cunoscută (din alte simboluri sau dată
+    din afară): rând „fără preț”, fără excepție (pe 21.12 Rezumatul cădea cu TypeError la Yahoo indisponibil)."""
+    holdings, close = _setup()
+    holdings = pd.concat([holdings, pd.DataFrame({"Symbol": ["ZZZ.RO", "YYY"], "Currency": ["RON", "USD"],
+                                                  "Quantity": [7, 2]})], ignore_index=True)
+    rows, tot = pdy.portfolio_day(holdings, close, FX, trade_dates={"CCC.DE": SESSION})
+    r = rows.set_index("Symbol")
+    assert r.loc["ZZZ.RO", "Status"] == pdy.STATUS_NO_PRICE and r.loc["YYY", "Status"] == pdy.STATUS_NO_PRICE
+    assert tot["pnl_ron"] == pytest.approx(125.0)      # restul calculului neschimbat
+    rows2, tot2 = pdy.portfolio_day(holdings, pd.DataFrame(), FX, sessions={"bvb": SESSION, "us": SESSION})
+    assert (rows2["Status"] == pdy.STATUS_NO_PRICE).all() and tot2["pnl_ron"] is None
+
+
 def test_held_positions_fara_obligatiuni_si_inchise():
     pos = pd.DataFrame({"Symbol": ["A.RO", "R2501A", "B"], "Class": ["Actiuni RO", "Obligatiuni", "Actiuni SUA"],
                         "Currency": ["RON", "RON", "USD"], "Quantity": [10.0, 5.0, 0.0]})

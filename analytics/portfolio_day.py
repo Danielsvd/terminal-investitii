@@ -133,7 +133,8 @@ def portfolio_day(holdings, close, fx, sessions=None, trade_dates=None):
         row = {c: None for c in COLUMNS}
         row.update({"Symbol": sym, "Market": mkt, "Currency": cur, "Quantity": qty, "Session": session,
                     "Status": STATUS_OK, "Approx": False})
-        s = _clean_series(close[sym]) if sym in close.columns else pd.Series(dtype="float64")
+        # lipsă din tabel → serie goală cu index de date (un index numeric nu se compară cu data ședinței)
+        s = _clean_series(close[sym]) if sym in close.columns else pd.Series(dtype="float64", index=pd.DatetimeIndex([]))
         if session is not None:
             s = s[s.index <= session]
         if s.empty or session is None:
