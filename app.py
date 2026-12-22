@@ -4008,8 +4008,16 @@ ECB_DATA_URL = "https://data-api.ecb.europa.eu/service/data/{key}"
 @timed_source
 def _ecb_rate_series_net(key, n_obs):
     """O serie BCE (procente) ca serie indexată pe perioadă, citită din rețea. Eroare sau serie goală → excepție
-    (nu se salvează în cache). La succes, seria se salvează ca ultimă copie bună (data/series_store.py)."""
-    resp = requests.get(ECB_DATA_URL.format(key=key), params={"lastNObservations": n_obs, "format": "csvdata"}, timeout=15)
+    (nu se salvează în cache). La succes, seria se salvează ca ultimă copie bună (data/series_store.py).
+    O eroare 5xx (504 intermitent, 22.12.2026) se reîncearcă o singură dată, după 3 s; un timeout nu, ca așteptarea
+    să nu se dubleze."""
+    for attempt in (1, 2):
+        resp = requests.get(ECB_DATA_URL.format(key=key), params={"lastNObservations": n_obs, "format": "csvdata"}, timeout=15)
+        if attempt == 1 and resp.status_code >= 500:
+            logger.warning("BCE %s: HTTP %s, reîncerc o dată", key, resp.status_code)
+            time.sleep(3)
+            continue
+        break
     resp.raise_for_status()
     ser = parse_ecb_series(resp.text)
     if ser.empty:
@@ -4081,12 +4089,13 @@ def get_rates_dashboard():
     dfr = load(_ecb_rate_series, "FM/B.U2.EUR.4F.KR.DFR.LEV", 600)
     bund = load(_ecb_rate_series, "IRS/M.DE.L.L40.CI.0000.EUR.N.Z", 30)
     # BCE a închis setul ICP pe 04.02.2026 (ultima lună: 12.2025) și l-a înlocuit cu setul HICP (ECOICOP v2,
-    # furnizor Eurostat = „4D0”). Se citesc ambele chei și se păstrează seria cu luna cea mai recentă.
-    de_hicp = rates_calc.freshest(load(_ecb_rate_series, "HICP/M.DE.N.000000.4D0.ANR", 30),
-                                  load(_ecb_rate_series, "ICP/M.DE.N.000000.4.ANR", 30))
+    # furnizor Eurostat = „4D0”). Cheia veche se cere doar dacă cea nouă lipsește, fără nicio copie (22.12.2026).
+    def hicp(country):
+        new = load(_ecb_rate_series, f"HICP/M.{country}.N.000000.4D0.ANR", 30)
+        return new if new is not None else load(_ecb_rate_series, f"ICP/M.{country}.N.000000.4.ANR", 30)
+    de_hicp = hicp("DE")
     ro10 = load(_ecb_rate_series, "IRS/M.RO.L.L40.CI.0000.RON.N.Z", 30)
-    ro_hicp = rates_calc.freshest(load(_ecb_rate_series, "HICP/M.RO.N.000000.4D0.ANR", 30),
-                                  load(_ecb_rate_series, "ICP/M.RO.N.000000.4.ANR", 30))
+    ro_hicp = hicp("RO")
     robor = load(_robor3m_series)
 
     def row(market, label, ser, source, inputs):
@@ -5241,6 +5250,7 @@ def get_dollar_data():
             saved = series_store.load_series(key)
             reason = f"{type(exc).__name__}: {str(exc)[:60]}"
             if saved is not None:
+                source_guard.record_copy(f"BCE {key}", saved)
                 fx[name] = saved
                 notes.append(f"BCE {key} indisponibil acum ({reason}); se folosesc cursurile salvate la ultima citire "
                              f"reușită, până la {saved.index[-1]:%d.%m.%Y}.")
@@ -11753,11 +11763,9 @@ def main():
                        + (" ⚠️ Yahoo a dat prețuri pentru mai puțin de 80% din listă: topul poate fi incomplet." if gm[f"{key_}_partial"] else ""))
             st.markdown("---")
         logging.getLogger(TIMING_LOGGER).info("Piață globală: pagina a rulat în %.1f s", time.perf_counter() - _pg_t0)
-        _pg_copies = source_guard.copies_in_use()
-        if _pg_copies:
-            _pg_sources.warning("⚠️ Surse indisponibile acum; se afișează ultima copie bună salvată din aceeași sursă: "
-                                + "; ".join(f"{k} — date până la {u} ({r})" for k, u, r in _pg_copies)
-                                + ". Fiecare sursă se reîncearcă automat după 15 minute.")
+        _pg_note = source_guard.notice()
+        if _pg_note:
+            _pg_sources.warning(_pg_note)
         _pg_timer.caption(f"⏱️ Pagina a rulat complet în {format_ro(time.perf_counter() - _pg_t0, 1)} s, la {now_ro():%H:%M:%S}.")
         # Ultimul lucru din pagină: totul e deja afișat și cronometrat când se cheamă modelul.
         if pg_shown is not None:

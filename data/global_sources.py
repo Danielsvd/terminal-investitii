@@ -60,12 +60,11 @@ GLOBAL_FRED = (
     ("WTREGEN", 4400),
 )
 
+# Cheile vechi ICP (set închis de BCE) nu se preîncarcă: se cer doar când seria HICP lipsește cu totul (22.12.2026).
 GLOBAL_ECB = (
     ("FM/B.U2.EUR.4F.KR.DFR.LEV", 600),
     ("HICP/M.DE.N.000000.4D0.ANR", 30),
     ("HICP/M.RO.N.000000.4D0.ANR", 30),
-    ("ICP/M.DE.N.000000.4.ANR", 30),
-    ("ICP/M.RO.N.000000.4.ANR", 30),
     ("IRS/M.DE.L.L40.CI.0000.EUR.N.Z", 30),
     ("IRS/M.RO.L.L40.CI.0000.RON.N.Z", 30),
 )

@@ -11,6 +11,7 @@ Reguli:
 - Fără copie: excepție (SourceUnavailable), deci interfața afișează N/A cu motivul. Nicio valoare presupusă.
 - Starea e comună tuturor sesiunilor procesului (un singur utilizator; serverul rulează un singur proces).
 """
+import re
 import threading
 import time
 from datetime import datetime
@@ -22,6 +23,18 @@ TZ = ZoneInfo("Europe/Bucharest")
 _lock = threading.Lock()
 _failures = {}      # cheie → (momentul eșecului, motiv)
 _copies = {}        # cheie → {"until": ultima dată din copie, "reason": motiv}
+
+
+# Numele afișate în avertisment; o cheie necunoscută apare ca atare.
+LABELS = {
+    "BCE FM/B.U2.EUR.4F.KR.DFR.LEV": "dobânda de depozit BCE",
+    "BCE HICP/M.DE.N.000000.4D0.ANR": "inflația HICP Germania",
+    "BCE HICP/M.RO.N.000000.4D0.ANR": "inflația HICP România",
+    "BCE ICP/M.DE.N.000000.4.ANR": "inflația Germania (setul vechi)",
+    "BCE ICP/M.RO.N.000000.4.ANR": "inflația România (setul vechi)",
+    "BCE IRS/M.DE.L.L40.CI.0000.EUR.N.Z": "Bund 10 ani (BCE)",
+    "BCE IRS/M.RO.L.L40.CI.0000.RON.N.Z": "titluri RO 10 ani (BCE)",
+}
 
 
 class SourceUnavailable(Exception):
@@ -59,6 +72,12 @@ def record_success(key):
     with _lock:
         _failures.pop(key, None)
         _copies.pop(key, None)
+
+
+def record_copy(key, saved):
+    """Notează că pentru `key` se afișează o copie salvată (pentru codul care nu trece prin `fetch_with_fallback`)."""
+    with _lock:
+        _copies[key] = {"until": str(saved.index[-1])[:10], "reason": _failures.get(key, (0, "eroare"))[1]}
 
 
 def retry_at(key, now=None):
@@ -108,3 +127,38 @@ def copies_in_use():
     """[(cheie, ultima dată din copie, motiv)], sortat după cheie: ce se afișează acum din copia salvată."""
     with _lock:
         return sorted((k, v["until"], v["reason"]) for k, v in _copies.items())
+
+
+def failed_without_copy(now=None):
+    """[(cheie, motiv)] pentru sursele picate în ultimele 15 minute, fără copie salvată: valorile lor apar N/A."""
+    t = _clock(now)
+    with _lock:
+        return sorted((k, r) for k, (at, r) in _failures.items() if k not in _copies and t < at + COOLDOWN_S)
+
+
+def short_reason(reason):
+    """Motivul pe scurt: „eroare 504”, „fără răspuns la timp”, „conexiune eșuată”, altfel tipul erorii."""
+    m = re.search(r"\b([45]\d\d)\b(?: \w+)? Error", reason) or re.search(r"HTTP (\d{3})", reason)
+    if m:
+        return f"eroare {m.group(1)}"
+    if re.search(r"time(?:d )?-?out", reason, re.I):
+        return "fără răspuns la timp"
+    if "ConnectionError" in reason:
+        return "conexiune eșuată"
+    return reason.split(":", 1)[0]
+
+
+def notice(now=None):
+    """Avertismentul paginii sau None. Spune separat ce se afișează din copie și ce lipsește cu totul (N/A): fără a
+    doua parte, o sursă picată fără copie (test1 după Reboot) trecea neobservată (22.12.2026)."""
+    copies, missing = copies_in_use(), failed_without_copy(now)
+    parts = []
+    if copies:
+        parts.append("Din ultima copie bună: " + "; ".join(
+            f"{LABELS.get(k, k)} (date până la {u}, {short_reason(r)})" for k, u, r in copies) + ".")
+    if missing:
+        parts.append("Fără copie, apar N/A: " + "; ".join(
+            f"{LABELS.get(k, k)} ({short_reason(r)})" for k, r in missing) + ".")
+    if not parts:
+        return None
+    return "⚠️ Surse care nu răspund acum. " + " ".join(parts) + " Se reîncearcă automat după 15 minute."
