@@ -161,15 +161,15 @@ def test_peste_patru_chei_in_fapte(snap):
     assert v.badge() == "⚠️ 2 puncte cu peste 4 chei"
 
 
-# ---------- J4 (22.12.2026): verificarea față de cheile citate la fiecare punct ----------
+# ---------- J4 (22.12.2026): verificarea față de secțiunile citate la fiecare punct ----------
 
-def test_numar_de_pe_pagina_dar_nu_din_cheile_citate(snap):
+def test_numar_de_pe_pagina_dar_nu_din_sectiunile_citate(snap):
     a = good_answer()
-    a["puncte"][0]["text"] = "RSP/SPY la −6,8 pp pe 12 luni, cu VIX la 15,20."   # 15,20 există, dar azi.vix nu e citat
+    a["puncte"][0]["text"] = "RSP/SPY la −6,8 pp pe 12 luni, cu VIX la 15,20."   # 15,20 există, dar secțiunea azi nu e citată
     v = validate_answer(a, snap)
     assert v.ok and v.badge().startswith("✅")                                   # nu schimbă insigna
     assert [(i.where, [t.text for t in i.tokens]) for i in v.uncited_issues] == [("puncte[0].text", ["15,20"])]
-    assert v.uncited_note() == "1 numere există pe pagină, dar nu în faptele citate la punctul lor"
+    assert v.uncited_note() == "1 numere există pe pagină, dar nu în secțiunile citate la punctul lor"
 
 
 def test_cheia_citata_acopera(snap):
@@ -178,6 +178,14 @@ def test_cheia_citata_acopera(snap):
     a["puncte"][0]["fapte"].append("azi.vix")
     v = validate_answer(a, snap)
     assert v.uncited_issues == [] and v.uncited_note() is None
+
+
+def test_alt_rand_din_sectiunea_citata_acopera_si_cu_cheie_gresita(snap):
+    snap.add_metrics("azi", "Azi", {"VIX ieri": "16,45"})
+    a = good_answer()
+    a["puncte"][0] = {"tema": "VIX", "text": "VIX la 15,20, față de 16,45.", "fapte": ["azi.vix_valoare", "azi.vix"]}
+    v = validate_answer(a, snap)
+    assert v.uncited_issues == [] and v.bad_fact_keys == [("puncte[0]", "azi.vix_valoare")]
 
 
 def test_numarul_inventat_nu_se_numara_de_doua_ori(snap):
