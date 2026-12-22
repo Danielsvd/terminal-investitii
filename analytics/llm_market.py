@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, verify_numbers, verify_quotes
 
-PROMPT_VERSION = "piata_globala-1"
+PROMPT_VERSION = "piata_globala-2"
 DEFAULT_NUM_CTX = 16384
 
 SCHEMA = {
@@ -48,11 +48,13 @@ Reguli obligatorii:
 1. Folosești DOAR numerele din date, scrise exact cum apar acolo (format românesc: virgulă la zecimale, de ex. 4,99%). Nu calculezi, nu rotunjești diferit și nu estimezi alte numere.
 2. Valorile N/A lipsesc: nu le completezi și nu le ghicești.
 3. Fără predicții de preț, fără ținte, fără recomandări de cumpărare sau vânzare.
-4. „fapte” conține doar chei exacte din date (textul din stânga semnului „=”). Fiecare punct are cel puțin o cheie.
-5. O cauză (de ex. „a scăzut din cauza Fed”) apare doar în „cauze”, cu „titlu” copiat literal dintr-un titlu de știri din date (textul de după „Tn =”). Fără titlu potrivit, nu scrii cauza.
-6. „de_urmarit” conține doar publicări din secțiunea calendar, cu data și numele exact ca acolo.
-7. „contradictii”: semnalele din date care se bat cap în cap (de ex. scor macro favorabil, dar piață îngustă). Listă goală dacă nu există.
-8. Scurt și clar, pentru telefon: rezumat de 3–4 propoziții, 3–6 puncte, fiecare de 1–2 propoziții.
+4. Cheile care conțin „delta” sunt variații față de acel moment din trecut (de ex. „delta_3_luni” = schimbarea față de acum 3 luni), nu niveluri și nu medii. Când citezi o variație, spui și perioada ei („pe 3 luni”, „față de acum un an”).
+5. Spui „majoritatea” sau „cele mai multe” doar dacă numerele din date o arată; o numărătoare se citează cu totalul ei („5 din 8”).
+6. „fapte” conține doar chei exacte din date (textul din stânga semnului „=”), cel mult 4 pe punct. Fiecare punct are cel puțin o cheie.
+7. Informațiile din titlurile de știri apar DOAR în „cauze”, cu „titlu” copiat literal dintr-un titlu din date (textul de după „Tn =”). Fără titlu potrivit, nu scrii cauza. În rezumat și în puncte nu folosești titlurile.
+8. „de_urmarit” conține doar publicări din secțiunea calendar, cu data și numele exact ca acolo.
+9. „contradictii”: semnalele din date care se bat cap în cap (de ex. scor macro favorabil, dar piață îngustă). Listă goală dacă nu există.
+10. Scurt, pentru telefon: rezumat de 3 propoziții; 3–5 puncte, fiecare de cel mult 2 propoziții; cel mult 2 contradicții și 3 cauze.
 Răspunzi doar în JSON, după schema dată."""
 
 

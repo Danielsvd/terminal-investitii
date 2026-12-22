@@ -8,7 +8,8 @@ from analytics.market_snapshot import ALLOWED_CONTEXT, MAX_HEADLINES, PageSnapsh
 
 def test_slug():
     assert slug("Titluri SUA 10 ani") == "titluri_sua_10_ani"
-    assert slug("Δ 3 luni (pp)") == "3_luni_pp"
+    assert slug("Δ 3 luni (pp)") == "delta_3_luni_pp"
+    assert slug("Δ4s") == "delta_4s"
     assert slug("Piața de credit (HYG/IEF)") == "piata_de_credit_hyg_ief"
     assert slug("—") == "x"
 
@@ -36,8 +37,8 @@ def test_metrice_si_tabel_cu_chei_plate():
     ], ["Piață", "Indicator"], ["Valoare (%)", "Δ 3 luni (pp)"])
     assert s.facts() == {
         "azi.vix": "15,20", "azi.fear_greed": None,
-        "dobanzi.sua_titluri_10_ani_valoare": "4,99", "dobanzi.sua_titluri_10_ani_3_luni_pp": "+0,21",
-        "dobanzi.romania_titluri_10_ani_valoare": "6,95", "dobanzi.romania_titluri_10_ani_3_luni_pp": None,
+        "dobanzi.sua_titluri_10_ani_valoare": "4,99", "dobanzi.sua_titluri_10_ani_delta_3_luni_pp": "+0,21",
+        "dobanzi.romania_titluri_10_ani_valoare": "6,95", "dobanzi.romania_titluri_10_ani_delta_3_luni_pp": None,
     }
 
 

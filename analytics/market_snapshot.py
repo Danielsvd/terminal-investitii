@@ -28,7 +28,9 @@ NA_TOKENS = {"", "n/a", "na", "—", "-", "–", "none", "nan"}
 
 
 def slug(text):
-    """Cheie ASCII scurtă: fără diacritice, litere mici, „_” între cuvinte. „Titluri SUA 10 ani” → „titluri_sua_10_ani”."""
+    """Cheie ASCII scurtă: fără diacritice, litere mici, „_” între cuvinte. „Titluri SUA 10 ani” → „titluri_sua_10_ani”.
+    „Δ” devine „delta”, ca variațiile să nu arate ca niveluri („Δ 3 luni (pp)” → „delta_3_luni_pp”; proba 22.12)."""
+    text = str(text).replace("Δ", " delta ").replace("∆", " delta ")
     text = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode("ascii").lower()
     text = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
     return text or "x"

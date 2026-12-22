@@ -118,8 +118,9 @@ def example_snapshot():
             ("Dolarul larg (indicele Fed)", "121,4", "−1,9", "−3,6", "—"),
             ("Lichiditatea netă a Fed (bilanț − TGA − RRP)", "5.820 mld. $", "−95 mld. $", "−210 mld. $", "nefavorabil"))],
         ["Indicator"], ["Valoare", "Δ 3 luni", "Δ 6 luni", "Efect"])
-    s.add_metrics("directia_sumar", "Direcția — numărătoarea", {
-        "Se imbunatatesc": "1", "Se deterioreaza": "5", "Stabile": "2", "Cu date": "14"})
+    s.add_metrics("directia_sumar", "Direcția — numărătoarea pe rândurile colorate", {
+        "Randuri colorate cu date": "8", "Se imbunatatesc": "1", "Se deterioreaza": "5", "Stabile": "2",
+        "Randuri in total": "14"})
     s.add_metrics("ciclul", "Ciclul economic SUA", {
         "CFNAI-MA3": "−0,12", "CFNAI-MA3 stare": "sub trend", "Regula Sahm": "0,30 pp", "Regula Sahm stare": "sub prag",
         "Panta": "+0,59 pp", "Recesiune acum (NBER)": "nu"})

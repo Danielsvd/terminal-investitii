@@ -119,14 +119,19 @@ def test_highlight_uncovered_scapa_html():
 
 def test_schema_si_prompt():
     assert SCHEMA["required"] == ["rezumat", "puncte", "contradictii", "de_urmarit", "cauze"]
-    assert PROMPT_VERSION == "piata_globala-1"
-    assert "format românesc" in SYSTEM_PROMPT and "cumpărare sau vânzare" in SYSTEM_PROMPT
+    assert PROMPT_VERSION == "piata_globala-2"
+    for rule in ("format românesc", "cumpărare sau vânzare", "delta", "„5 din 8”", "cel mult 4 pe punct",
+                 "DOAR în „cauze”"):
+        assert rule in SYSTEM_PROMPT
 
 
 def test_exemplul_sintetic():
     s = example_snapshot()
     facts = s.facts()
     assert len(s.sections) == 19 and len(facts) > 200 and len(s.headlines) == 10
+    assert "directia.cereri_initiale_de_somaj_media_pe_4_saptamani_mii_delta_3_luni" in facts
+    d = {k.split(".")[1]: int(v) for k, v in facts.items() if k.startswith("directia_sumar.")}
+    assert d["se_imbunatatesc"] + d["se_deterioreaza"] + d["stabile"] == d["randuri_colorate_cu_date"]
     assert all(v is None or isinstance(v, str) for v in facts.values())
     user = build_user_prompt(s)
     # Mărimea promptului: sub ~16.000 de caractere → încape în num_ctx 16.384 cu loc pentru răspuns
