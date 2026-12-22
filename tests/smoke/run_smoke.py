@@ -1588,6 +1588,60 @@ def main():
     check(at, "9. Glosar Economic (căutare „aur”)")
     assert 0 < len(at.expander) < 20, len(at.expander)
 
+    # Etapa 6, Faza 3b: fără LLM_URL / LLM_MODEL pagina nu are caseta; cu ele, pe un Ollama fals, are și răspunsul
+    import json as _json
+    import tempfile
+    llm_labels = lambda t: [b.label for b in t.button if b.key == "llm_market_btn"]
+    radio().set_value("4. Piață Globală").run()
+    assert not llm_labels(at) and not any("LLM" in str(e.value) for e in at.subheader), "caseta LLM apare fără chei"
+
+    _get_prev, _post_prev, posts = requests.get, requests.post, []
+
+    def _get_llm(url, *a, **k):
+        if url.endswith("/api/tags"):
+            return types.SimpleNamespace(status_code=200, json=lambda: {"models": [{"name": "fals:1"}]})
+        return _get_prev(url, *a, **k)
+
+    def _post_llm(url, json=None, **k):
+        posts.append(json)
+        user = json["messages"][1]["content"]
+        score = re.search(r"^macro\.scor = (.+)$", user, re.M).group(1)
+        title = re.search(r"^T1 = (.+)$", user, re.M).group(1)
+        ans = {"rezumat": f"Scorul macro este {score}.", "contradictii": [], "de_urmarit": [],
+               "puncte": [{"tema": "Scor", "text": f"Scorul e {score}, nu 987,65.", "fapte": ["macro.scor"]}],
+               "cauze": [{"text": "O cauză.", "titlu": title}]}
+        return types.SimpleNamespace(status_code=200, json=lambda: {
+            "model": "fals:1", "message": {"content": _json.dumps(ans)}, "eval_count": 5, "eval_duration": 10**8})
+    requests.get, requests.post = _get_llm, _post_llm
+    with tempfile.TemporaryDirectory() as snap_dir:
+        at2 = AppTest.from_file(os.path.join(APP_DIR, "app.py"), default_timeout=300)
+        for k_, v_ in {"gcp_service_account": {"type": "service_account"}, "FRED_API_KEY": FAKE_FRED_KEY,
+                       "sec_user_agent": "Terminal Investitii test@exemplu.ro", "LLM_URL": "http://127.0.0.1:11434",
+                       "LLM_MODEL": "fals:1", "LLM_SNAPSHOT_DIR": snap_dir}.items():
+            at2.secrets[k_] = v_
+        at2.run()
+        at2.sidebar.radio[0].set_value("4. Piață Globală").run()
+        check(at2, "4. Piață Globală cu LLM, înainte de generare")
+        assert llm_labels(at2) == ["Generează"] and not posts, "modelul nu se cheamă fără buton"
+        for want in (1, 2):                      # a doua apăsare: eticheta butonului s-a schimbat între timp
+            at2.button(key="llm_market_btn").click().run()
+            check(at2, f"4. Piață Globală cu LLM, generarea {want}")
+            assert len(posts) == want, (want, len(posts))
+        box_html = [str(e.value) for e in at2.markdown if 'class="llm-answer"' in str(e.value)]
+        assert len(box_html) == 1 and "<mark>987,65</mark>" in box_html[0] and "Titlul original:" in box_html[0], box_html
+        files = [f for f in os.listdir(snap_dir) if f.endswith(".json")]
+        assert files, "instantaneul nu s-a salvat"
+        rec = _json.load(open(os.path.join(snap_dir, files[0]), encoding="utf-8"))
+        secs = rec["instantaneu"]["sectiuni"]
+        from analytics.market_page import ORDER
+        assert set(ORDER) == set(secs), f"secțiuni lipsă din instantaneu: {set(ORDER) - set(secs)}"
+        print(f"LLM fals: {len(secs)} secțiuni, {sum(len(x['valori']) for x in secs.values())} fapte, "
+              f"{len(posts[0]['messages'][0]['content']) + len(posts[0]['messages'][1]['content'])} caractere; {rec['insigna']}")
+        at2.radio(key="mk_horizon").set_value("1 lună").run()
+        assert any("Datele paginii s-au schimbat" in str(c.value) for c in at2.caption), "lipsește nota de date schimbate"
+        assert len(posts) == 2, "schimbarea orizontului a chemat modelul"
+    requests.get, requests.post = _get_prev, _post_prev
+
     for w in sorted(set(app_warnings)):
         problems.append(f"[avertisment în codul aplicației] {w}")
     print(f"Director testat: {APP_DIR}")
