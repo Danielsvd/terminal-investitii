@@ -24,7 +24,7 @@ PROMPT_VERSION = "llm_guard-1"
 
 NA_TEXT = "N/A"
 
-_UNIT = r"(?:%|pp|p\.p\.|mld\.?|mil\.?|tril\.?|mii)"
+_UNIT = r"(?:%|pp|p\.p\.|mld\.?|mil\.?|tril\.?|mii|K)"      # „K” = mii (J3): „+412K” la NFP, ADP, JOLTS
 _ISO_DATE = re.compile(r"(?<![\w.,])(\d{4})-(\d{2})(?:-(\d{2}))?(?![\w.,]?\d)")
 _RO_DATE = re.compile(r"(?<![\w.,])(\d{1,2})\.(\d{1,2})\.(\d{4})(?![\w]|[.,]\d)")
 _NUMBER = re.compile(
@@ -170,7 +170,7 @@ def parse_number_candidates(num):
 def extract_numbers(text):
     """Toate numerele din `text`, cu citirile lor posibile. Datele (21.12.2026, 2026-12-21, 2026-11) și anii
     (1900–2100 fără separatori și fără unitate) au tip separat. Cifrele lipite de litere (Q3, DGS10, 10Y) nu
-    sunt numere de verificat."""
+    sunt numere de verificat; excepție „K” (mii), ca în „+412K”."""
     tokens = []
     taken = []
 

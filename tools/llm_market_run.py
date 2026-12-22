@@ -7,7 +7,9 @@ modelului din `LLM_URL` / `LLM_MODEL`, verifică răspunsul și tipărește timp
 Utilizare (din rădăcina repo-ului):
     python3 tools/llm_market_run.py --exemplu
     python3 tools/llm_market_run.py --exemplu --doar-prompt        # fără model: mărimea și textul promptului
-    python3 tools/llm_market_run.py cale/instantaneu.json --salveaza rezultat.json
+    python3 tools/llm_market_run.py cale/fisier_salvat.json --salveaza rezultat.json
+
+Fișierul poate fi un instantaneu simplu sau o înregistrare completă (pachet + răspuns); se recitește doar instantaneul.
 
 Coduri de ieșire: 0 = verificare ✅; 1 = LLM neconfigurat; 2 = Ollama indisponibil sau model lipsă;
 3 = cererea a eșuat (timeout, HTTP, JSON invalid); 4 = verificare ⚠️.
@@ -23,9 +25,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from analytics.llm_market import (  # noqa: E402
-    DEFAULT_NUM_CTX, PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT, build_user_prompt, validate_answer,
+    DEFAULT_NUM_CTX, PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT, build_record, build_user_prompt, snapshot_from_json,
+    validate_answer,
 )
 from analytics.market_snapshot import PageSnapshot  # noqa: E402
+from data.helpers import now_ro  # noqa: E402
 from data.llm_client import LlmError, chat, load_config, ping  # noqa: E402
 
 
@@ -171,7 +175,7 @@ def main(argv=None):
     if args.exemplu:
         snap = example_snapshot()
     elif args.instantaneu:
-        snap = PageSnapshot.from_json(Path(args.instantaneu).read_text(encoding="utf-8"))
+        snap = snapshot_from_json(Path(args.instantaneu).read_text(encoding="utf-8"))
     else:
         ap.error("dă un fișier JSON sau --exemplu")
     user = build_user_prompt(snap)
@@ -209,6 +213,10 @@ def main(argv=None):
     print("\nVerificare: " + ver.badge())
     for issue in ver.number_issues:
         print(f"  {issue.where}: " + ", ".join(t.text for t in issue.tokens))
+    if ver.uncited_note():
+        print("Notă (nu schimbă verificarea): " + ver.uncited_note())
+        for issue in ver.uncited_issues:
+            print(f"  {issue.where}: " + ", ".join(t.text for t in issue.tokens))
     for where, key in ver.bad_fact_keys:
         print(f"  {where}: cheie inexistentă {key!r}")
     for where, n in ver.too_many_facts:
@@ -221,10 +229,9 @@ def main(argv=None):
         print(f"  format greșit: {w}")
 
     if args.salveaza:
-        out = {"prompt_version": PROMPT_VERSION, "model": res.model, "ceas_s": round(wall, 2), "total_s": res.total_s,
-               "tokeni_intrare": res.prompt_tokens, "tokeni_iesire": res.output_tokens, "token_s": res.tokens_per_s,
-               "raspuns_brut": res.data, "raspuns_afisat": ver.answer, "insigna": ver.badge(),
-               "instantaneu": snap.to_dict()}
+        out = build_record(snap, res.data, ver, model=res.model, wall_s=wall, total_s=res.total_s,
+                           prompt_tokens=res.prompt_tokens, output_tokens=res.output_tokens,
+                           tokens_per_s=res.tokens_per_s, generated=now_ro().isoformat(timespec="seconds"))
         Path(args.salveaza).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"\nSalvat: {args.salveaza}")
     return 0 if ver.ok else 4
