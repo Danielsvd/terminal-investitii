@@ -608,7 +608,7 @@ XTB_BULLET_CSS = """<style>
 </style>"""
 
 
-def render_bullet_box(bullets, footer_text):
+def render_bullet_box(bullets, footer_text, engine="⚡ Quant-AI Engine"):
     """Caseta cu bulleturi (stil XTB) într-un singur st.markdown.
 
     Înainte, deschiderea <div>, fiecare rând și închiderea erau trimise în apeluri st.markdown separate:
@@ -618,7 +618,7 @@ def render_bullet_box(bullets, footer_text):
         f'<div class="xtb-row"><div class="xtb-icon" style="color:{b["color"]};">{b["icon"]}</div>'
         f'<div class="xtb-text">{b["text"]}</div></div>' for b in bullets)
     footer = (f'<div class="xtb-footer"><span>{footer_text}</span>'
-              '<span style="color:#A371F7; font-weight:bold;">⚡ Quant-AI Engine</span></div>')
+              f'<span style="color:#A371F7; font-weight:bold;">{engine}</span></div>')
     st.markdown(compact_html(XTB_BULLET_CSS + f'<div class="xtb-bullet-container">{rows}{footer}</div>'),
                 unsafe_allow_html=True)
 
@@ -10548,7 +10548,7 @@ def main():
         llm_cfg, llm_dir = llm_settings()
         pg_shown = None if llm_cfg is None else {"titluri_sectiuni": {}}
 
-        with st.spinner("Motorul Macro AI descarcă și corelează indicatorii globali..."):
+        with st.spinner("Se descarcă și se corelează indicatorii globali..."):
             # --- 0. PREÎNCĂRCARE ÎN PARALEL (FRED, BCE): așteptarea = cea mai lentă serie, nu suma (21.12.2026) ---
             prefetch_global_sources()
             # --- 1. DESCĂRCĂM ABSOLUT TOATE DATELE LA ÎNCEPUT ---
@@ -10657,7 +10657,7 @@ def main():
             llm_panel = llm_box.open_panel(llm_market_box())
 
         # --- 3b. SINTEZA AI (mutată aici de jos, 06.11) ---
-        st.subheader("✨ Sinteza Inteligenței Artificiale")
+        st.subheader("✨ Sinteza pe reguli")
         with st.spinner("Sintetizăm intersecțiile de metale, valute, dobânzi și opțiuni..."):
             from ai_engine import generate_macro_ai_summary
             macro_bullets = generate_macro_ai_summary(
@@ -10665,7 +10665,7 @@ def main():
             )
             if macro_bullets:
                 render_bullet_box(macro_bullets, "Informații derivate algoritmic din confluența dobânzilor, prețurilor de mărfuri "
-                                  "(Aur, Petrol, Cupru), sentimentului și pieței de credit.")
+                                  "(Aur, Petrol, Cupru), sentimentului și pieței de credit.", engine="⚙️ Reguli fixe, netestate")
             else:
                 st.info("Așteptăm date suficiente pentru generarea sintezei.")
 
@@ -11367,7 +11367,7 @@ def main():
                 
                 # --- INTERPRETAREA AI (RISK-ON vs RISK-OFF) ---
                 with c_heat2:
-                    st.markdown("#### 🧠 Analiza AI a Fluxului")
+                    st.markdown("#### 🧠 Analiza Fluxului")
                     
                     # Extragem extremele
                     top_3 = df_sectors.tail(3).iloc[::-1] # Cele mai mari 3, liderii
