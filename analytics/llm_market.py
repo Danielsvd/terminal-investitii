@@ -5,7 +5,7 @@ Propunerea: `claude/propunere_llm_local_2026-12-18.md` §4. Deciziile H1–H6 (2
 Verificarea răspunsului (`validate_answer`):
 - numerele din toate câmpurile de text trebuie să existe în pachet (`llm_guard.verify_numbers`, G1–G3) sau în
   `snapshot.allowed`; la `cauze`, și în titlul citat;
-- `fapte` trebuie să fie chei existente; fiecare punct are cel puțin o cheie existentă;
+- `fapte` trebuie să fie chei existente; fiecare punct are cel puțin o cheie existentă și cel mult `MAX_FACTS`;
 - o cauză apare doar cu titlul citat literal dintr-un titlu de știri al paginii; altfel NU se afișează (H4);
 - `de_urmarit` doar cu publicări din calendar; altfel intrarea e marcată ⚠️ (H4).
 Interpretarea e „descriptiv, netestat” și nu intră în niciun scor.
@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 
 from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, verify_numbers, verify_quotes
 
-PROMPT_VERSION = "piata_globala-3"
+PROMPT_VERSION = "piata_globala-4"
+MAX_FACTS = 4                     # regula 6 din prompt; verificată în cod (proba 22.12)
 DEFAULT_NUM_CTX = 16384
 
 SCHEMA = {
@@ -54,8 +55,9 @@ Reguli obligatorii:
 7. Informațiile din titlurile de știri apar DOAR în „cauze”, cu „titlu” copiat literal dintr-un titlu din date (textul de după „Tn =”). Textul cauzei spune doar ce spune titlul, fără să adauge sectoare, active sau legături care nu sunt în titlu. Fără titlu potrivit, nu scrii cauza. În rezumat și în puncte nu folosești titlurile.
 8. Numele piețelor, indicilor, indicatorilor și sectoarelor le scrii exact ca în date (de ex. „BET (prin ETF TVBETETF)”, „Nasdaq Composite”), fără prescurtări inventate.
 9. „de_urmarit” conține doar publicări din secțiunea calendar, cu data și numele exact ca acolo.
-10. „contradictii”: semnalele din date care se bat cap în cap (de ex. scor macro favorabil, dar piață îngustă). Listă goală dacă nu există.
-11. Scurt, pentru telefon: rezumat de 3 propoziții; 3–5 puncte, fiecare de cel mult 2 propoziții; cel mult 2 contradicții și 3 cauze.
+10. Randamentul și prețul unei obligațiuni merg invers. Scrii „randamentele cresc” sau „randamentele scad”, nu „titlurile de stat urcă” când randamentele cresc.
+11. „contradictii”: semnalele din date care se bat cap în cap (de ex. scor macro favorabil, dar piață îngustă). Listă goală dacă nu există.
+12. Scurt, pentru telefon: rezumat de 3 propoziții; 3–5 puncte, fiecare de cel mult 2 propoziții; cel mult 2 contradicții și 3 cauze.
 Răspunzi doar în JSON, după schema dată."""
 
 
@@ -81,6 +83,7 @@ class Verification:
     number_issues: list = field(default_factory=list)  # FieldIssue
     bad_fact_keys: list = field(default_factory=list)  # (unde, cheie)
     points_without_facts: list = field(default_factory=list)  # indicii punctelor fără nicio cheie validă
+    too_many_facts: list = field(default_factory=list)  # (unde, câte chei) peste MAX_FACTS
     causes_dropped: list = field(default_factory=list)  # cauzele scoase (titlu necitat literal)
     watch_flagged: list = field(default_factory=list)  # indicii din de_urmarit care nu sunt în calendar
     shape_errors: list = field(default_factory=list)   # câmpuri cu tip greșit
@@ -91,7 +94,7 @@ class Verification:
 
     @property
     def ok(self):
-        return not (self.number_issues or self.bad_fact_keys or self.points_without_facts
+        return not (self.number_issues or self.bad_fact_keys or self.points_without_facts or self.too_many_facts
                     or self.causes_dropped or self.watch_flagged or self.shape_errors)
 
     def badge(self):
@@ -105,6 +108,8 @@ class Verification:
             parts.append(f"{len(self.bad_fact_keys)} chei inexistente")
         if self.points_without_facts:
             parts.append(f"{len(self.points_without_facts)} puncte fără fapte")
+        if self.too_many_facts:
+            parts.append(f"{len(self.too_many_facts)} puncte cu peste {MAX_FACTS} chei")
         if self.causes_dropped:
             parts.append(f"{len(self.causes_dropped)} cauze fără titlu verificat (ascunse)")
         if self.watch_flagged:
@@ -184,6 +189,8 @@ def validate_answer(data, snapshot):
         v.bad_fact_keys += [(f"puncte[{i}]", k) for k in facts if k not in pack]
         if not good:
             v.points_without_facts.append(i)
+        if len(facts) > MAX_FACTS:
+            v.too_many_facts.append((f"puncte[{i}]", len(facts)))
         points.append({"tema": tema, "text": text, "fapte": facts})
     v.answer["puncte"] = points
 
@@ -196,6 +203,8 @@ def validate_answer(data, snapshot):
         facts = [str(k) for k in _as_list(c.get("fapte"), f"contradictii[{i}].fapte", errors)]
         check(f"contradictii[{i}].text", text)
         v.bad_fact_keys += [(f"contradictii[{i}]", k) for k in facts if k not in pack]
+        if len(facts) > MAX_FACTS:
+            v.too_many_facts.append((f"contradictii[{i}]", len(facts)))
         contra.append({"text": text, "fapte": facts})
     v.answer["contradictii"] = contra
 

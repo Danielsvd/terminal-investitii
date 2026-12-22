@@ -119,10 +119,11 @@ def test_highlight_uncovered_scapa_html():
 
 def test_schema_si_prompt():
     assert SCHEMA["required"] == ["rezumat", "puncte", "contradictii", "de_urmarit", "cauze"]
-    assert PROMPT_VERSION == "piata_globala-3"
+    assert PROMPT_VERSION == "piata_globala-4"
     for rule in ("format românesc", "cumpărare sau vânzare", "delta", "„5 din 8”", "Cel mult 4 chei pe punct",
                  "DOAR în „cauze”", 'FĂRĂ „=”', '"fapte": ["macro.scor", "azi.vix"]',
-                 "„Diferență N luni”", "BET (prin ETF TVBETETF)", "fără să adauge"):
+                 "„Diferență N luni”", "BET (prin ETF TVBETETF)", "fără să adauge",
+                 "Randamentul și prețul unei obligațiuni merg invers"):
         assert rule in SYSTEM_PROMPT
 
 
@@ -135,8 +136,9 @@ def test_exemplul_sintetic():
     assert d["se_imbunatatesc"] + d["se_deterioreaza"] + d["stabile"] == d["randuri_colorate_cu_date"]
     assert all(v is None or isinstance(v, str) for v in facts.values())
     user = build_user_prompt(s)
-    # Mărimea promptului: sub ~16.000 de caractere → încape în num_ctx 16.384 cu loc pentru răspuns
-    assert len(SYSTEM_PROMPT) + len(user) < 16000
+    # Mărimea promptului. Măsurat pe Mac (22.12, v3): 15.887 caractere = 6.674 tokeni (~2,38 caractere/token).
+    # 20.000 de caractere ≈ 8.400 tokeni + ~2.000 la ieșire ≈ 10.400 < num_ctx 16.384.
+    assert len(SYSTEM_PROMPT) + len(user) < 20000
     # Exemplul trece prin JSON fără pierderi
     assert PageSnapshot.from_json(json.dumps(s.to_dict())).to_dict() == s.to_dict()
     # Valorile din exemplu se acoperă singure (ex. scorul și o dobândă)
@@ -144,3 +146,15 @@ def test_exemplul_sintetic():
                          "puncte": [{"tema": "x", "text": "y", "fapte": ["macro.scor"]}],
                          "contradictii": [], "de_urmarit": [], "cauze": []}, s)
     assert v.ok, v.badge()
+
+
+def test_peste_patru_chei_in_fapte(snap):
+    a = good_answer()
+    keys = ["macro.scor", "macro.eticheta", "azi.vix", "latime.rsp_spy_diferenta_12_luni"]
+    a["puncte"][0]["fapte"] = keys                      # exact 4: în regulă
+    assert validate_answer(a, snap).ok
+    a["puncte"][0]["fapte"] = keys + ["calendar.1"]     # 5: semnalat
+    a["contradictii"][0]["fapte"] = keys + ["azi.fear_greed"]
+    v = validate_answer(a, snap)
+    assert v.too_many_facts == [("puncte[0]", 5), ("contradictii[0]", 5)]
+    assert v.badge() == "⚠️ 2 puncte cu peste 4 chei"

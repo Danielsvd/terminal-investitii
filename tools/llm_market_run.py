@@ -211,6 +211,8 @@ def main(argv=None):
         print(f"  {issue.where}: " + ", ".join(t.text for t in issue.tokens))
     for where, key in ver.bad_fact_keys:
         print(f"  {where}: cheie inexistentă {key!r}")
+    for where, n in ver.too_many_facts:
+        print(f"  {where}: {n} chei în fapte (maximum 4)")
     for c in ver.causes_dropped:
         print(f"  cauză ascunsă (titlu necitat literal): {c['titlu']!r}")
     for i in ver.watch_flagged:
