@@ -122,3 +122,72 @@ def test_app_paza_aplicata_pe_fred_si_bce():
     assert 'source_guard.check(f"BCE {key}")' in src
     assert "@st.cache_data(ttl=86400)\r\ndef get_fred_macro_data" not in src
     assert "_pg_sources.warning" in src
+
+
+def test_notice_separa_copia_de_lipsa():
+    assert sg.notice(T0) is None
+    err = RuntimeError("504 Server Error: Gateway Time-out for url: https://exemplu/x")
+    sg.fetch_with_fallback("BCE HICP/M.RO.N.000000.4D0.ANR", Fetcher(err), lambda: COPY, now=T0)
+    with pytest.raises(sg.SourceUnavailable):
+        sg.fetch_with_fallback("BCE IRS/M.DE.L.L40.CI.0000.EUR.N.Z", Fetcher(TimeoutError("read timed out")),
+                               lambda: None, now=T0)
+    assert sg.notice(T0 + 1) == (
+        "⚠️ Surse care nu răspund acum. Din ultima copie bună: inflația HICP România (date până la 2026-11-01, eroare 504). "
+        "Fără copie, apar N/A: Bund 10 ani (BCE) (fără răspuns la timp). Se reîncearcă automat după 15 minute.")
+    assert sg.failed_without_copy(T0 + sg.COOLDOWN_S) == []          # după pauză nu se mai afirmă nimic despre ea
+
+
+def test_short_reason():
+    assert sg.short_reason("HTTPError: 504 Server Error: Gateway Time-out for url: x") == "eroare 504"
+    assert sg.short_reason("ReadTimeout: HTTPSConnectionPool(...): Read timed out.") == "fără răspuns la timp"
+    assert sg.short_reason("ConnectionError: x") == "conexiune eșuată"
+    assert sg.short_reason("ValueError: BCE K: fără observații") == "ValueError"
+
+
+def test_record_copy_scoate_seria_din_lipsa():
+    sg.record_failure("BCE EXR/X", RuntimeError("503 Server Error"), now=T0)
+    assert [k for k, _ in sg.failed_without_copy(T0 + 1)] == ["BCE EXR/X"]
+    sg.record_copy("BCE EXR/X", COPY)
+    assert sg.failed_without_copy(T0 + 1) == [] and sg.copies_in_use()[0][:2] == ("BCE EXR/X", "2026-11-01")
+
+
+# ---------- app._ecb_rate_series_net: o singură reîncercare, doar la 5xx ----------
+
+def _load_ecb_net(statuses, calls, sleeps):
+    """Funcția din app.py, extrasă cu ast (app.py nu se poate importa fără Streamlit), cu rețea falsă."""
+    import ast
+    import logging
+    import types
+    from pathlib import Path
+    tree = ast.parse(Path(__file__).resolve().parents[1].joinpath("app.py").read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_ecb_rate_series_net")
+    fn.decorator_list = []
+
+    def get(url, params, timeout):
+        calls.append(url)
+        code = statuses.pop(0)
+        if isinstance(code, Exception):
+            raise code
+
+        def raise_for_status():
+            if code >= 400:
+                raise RuntimeError(f"{code} Server Error")
+        return types.SimpleNamespace(status_code=code, text="x", raise_for_status=raise_for_status)
+    ns = {"requests": types.SimpleNamespace(get=get), "ECB_DATA_URL": "u/{key}", "logger": logging.getLogger("t"),
+          "time": types.SimpleNamespace(sleep=sleeps.append), "parse_ecb_series": lambda t: SER,
+          "series_store": types.SimpleNamespace(save_series=lambda *a: True)}
+    exec(compile(ast.Module([fn], []), "app.py", "exec"), ns)
+    return ns["_ecb_rate_series_net"]
+
+
+@pytest.mark.parametrize("statuses,n_calls,ok", [
+    ([200], 1, True), ([504, 200], 2, True), ([504, 504], 2, False), ([404], 1, False), ([TimeoutError("t")], 1, False)])
+def test_bce_reincearca_o_data_doar_la_5xx(statuses, n_calls, ok):
+    calls, sleeps = [], []
+    fn = _load_ecb_net(list(statuses), calls, sleeps)
+    if ok:
+        assert fn("K", 30) is SER
+    else:
+        with pytest.raises((RuntimeError, TimeoutError)):
+            fn("K", 30)
+    assert len(calls) == n_calls and sleeps == [3] * (n_calls - 1)

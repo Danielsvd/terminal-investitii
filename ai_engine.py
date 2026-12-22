@@ -14,7 +14,7 @@ from datetime import date, datetime
 
 from analytics import options as opt_calc
 from analytics.options import max_pain
-from analytics.macro import period_return, pillar_credit, credit_sentence
+from analytics.macro import period_return, pillar_credit, credit_sentence, VIX_PANIC
 from analytics.decision import SENT_EXTREME, finbert_contribution
 from data.helpers import num, now_ro, ro
 from analytics.technical import regime_hit_rates
@@ -590,7 +590,7 @@ def _ownership_cached(ticker_sym):
     except Exception as e:  # yfinance: rețea, JSON, 429 — nu se păstrează în cache
         raise _OwnershipUnavailable(f"{type(e).__name__}: {e}") from e
 
-def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sectors, corr_matrix, macro_data, df_fred):
+def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sectors, corr_matrix, macro_data, df_fred, fed_target=None):
     """
     Sinteză Macro de nivel Instituțional Suprem (Comprehensive). 
     Corelează datele și raportează statusul pentru ABSOLUT TOȚI parametrii vitali (Piață + Economie Reală).
@@ -635,7 +635,7 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
     unrate_change = fv('UNRATE')
     nfp_change = fv('PAYEMS')
     retail_change = fv('RSAFS')
-    fed_change = fv('FEDFUNDS')
+    fed_change = None if fed_target is None else fed_target['change']   # intervalul țintă zilnic, pe 3 luni
     indpro_change = fv('INDPRO')
     ok = lambda *v: all(x is not None for x in v)
 
@@ -653,7 +653,12 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
         cross_asset_flags += 1
 
     if ok(gold_trend, dxy_trend) and gold_trend > 0.03 and dxy_trend > 0.015:
-        bullets.append({"icon": "🥇", "color": "#FFAB00", "text": f"PARADOXUL FRICII: Aurul (+{ro(gold_trend*100):.1f}%) și Dolarul (+{ro(dxy_trend*100):.1f}%) cresc simultan. Marile fonduri acumulează orice activ de siguranță, semn de panică sistemică."})
+        both = f"Aurul (+{ro(gold_trend*100):.1f}%) și Dolarul (+{ro(dxy_trend*100):.1f}%) cresc simultan într-o lună"
+        if vix_val is not None and vix_val >= VIX_PANIC:   # „panică” doar când o arată și volatilitatea
+            bullets.append({"icon": "🥇", "color": "#F85149", "text": f"PANICĂ: {both}, iar VIX e la {ro(vix_val):.1f} (peste pragul de {VIX_PANIC:.0f}). Capitalul se mută în active de refugiu."})
+        else:
+            vix_note = f"VIX ({ro(vix_val):.1f}) nu arată panică" if vix_val is not None else "VIX indisponibil, deci panica nu se poate confirma"
+            bullets.append({"icon": "🥇", "color": "#FFAB00", "text": f"CERERE DE REFUGIU: {both}, de obicei semn de prudență. {vix_note}."})
         cross_asset_flags += 1
 
     if ok(copper_trend, indpro_change) and copper_trend < -0.04 and indpro_change < -0.5:
@@ -676,8 +681,11 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
     # Piața Muncii
     if not ok(unrate_curr, unrate_change, nfp_change):
         pass  # șomaj sau NFP indisponibil: fără bullet (înainte NFP lipsă = 0 < 50 → „se răcește”)
+    elif unrate_change > 0 and nfp_change < 50:
+        bullets.append({"icon": "⚠️", "color": "#D29922", "text": f"PIAȚA MUNCII: Se răcește. Șomajul a crescut la {ro(unrate_curr):.1f}% ({ro(unrate_change):+.2f} pp), iar joburile noi sunt puține ({ro(nfp_change):+.0f}K). Risc de recesiune dacă trendul continuă."})
     elif unrate_change > 0 or nfp_change < 50:
-        bullets.append({"icon": "⚠️", "color": "#D29922", "text": f"PIAȚA MUNCII: Se răcește. Șomajul e la {ro(unrate_curr):.1f}%, iar joburile noi scârțâie ({ro(nfp_change):+.0f}K). Risc de recesiune dacă trendul continuă."})
+        som = "a crescut" if unrate_change > 0 else "a scăzut" if unrate_change < 0 else "a stagnat"
+        bullets.append({"icon": "⚖️", "color": "#D29922", "text": f"PIAȚA MUNCII: Semnale mixte. Șomajul {som} la {ro(unrate_curr):.1f}% ({ro(unrate_change):+.2f} pp), iar joburile noi sunt la {ro(nfp_change):+.0f}K."})
     elif nfp_change > 150:
         bullets.append({"icon": "💪", "color": "#3FB950", "text": f"PIAȚA MUNCII: Robustă (Soft Landing). Crearea a {ro(nfp_change):+.0f}K joburi arată o economie de fier care ignoră dobânzile mari."})
     else:
@@ -693,15 +701,16 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
     else:
         bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"CONSUM: Stabil. Vânzările de retail sunt constante ({ro(retail_change):+.2f} pct). Fără anomalii în comportamentul de cumpărare."})
 
-    # Decizia FED
+    # Decizia FED (intervalul țintă zilnic, nu media lunară FEDFUNDS)
+    fed_rng = "N/A" if fed_target is None else f"{ro(fed_target['low']):.2f}–{ro(fed_target['high']):.2f}%"
     if fed_change is None:
         pass
     elif fed_change < -0.1:
-        bullets.append({"icon": "💸", "color": "#3FB950", "text": f"POLITICA FED: Ciclu de relaxare (Tăieri de {ro(fed_change):+.2f} pct). Banii mai ieftini acționează ca un stimulent major pentru bursa de acțiuni."})
+        bullets.append({"icon": "💸", "color": "#3FB950", "text": f"POLITICA FED: Ciclu de relaxare. Intervalul țintă a scăzut cu {ro(abs(fed_change)):.2f} pp în {fed_target['months']} luni, la {fed_rng}. Banii mai ieftini sunt de obicei un sprijin pentru acțiuni."})
     elif fed_change > 0.1:
-        bullets.append({"icon": "🏦", "color": "#F85149", "text": f"POLITICA FED: Restrictivă (Creșteri de {ro(fed_change):+.2f} pct). Dobânzile mari atrag capitalul dinspre acțiuni spre depozite și obligațiuni."})
+        bullets.append({"icon": "🏦", "color": "#F85149", "text": f"POLITICA FED: Restrictivă. Intervalul țintă a crescut cu {ro(fed_change):.2f} pp în {fed_target['months']} luni, la {fed_rng}. Dobânzile mari atrag capitalul dinspre acțiuni spre depozite și obligațiuni."})
     else:
-        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": "POLITICA FED: Dobânda menținută. Banca Centrală este în faza de așteptare ('Wait and See')."})
+        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"POLITICA FED: Dobânda menținută. Intervalul țintă e neschimbat de {fed_target['months']} luni, la {fed_rng}."})
 
     # =========================================================
     # STRATUL 3: PIAȚA FINANCIARĂ (Dolar, Petrol, Cupru, Opțiuni)
@@ -709,7 +718,7 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
     
     if dxy_trend is None:
         pass
-    elif dxy_trend > 0.015 and cross_asset_flags == 0:
+    elif dxy_trend > 0.015:   # și când regula aur + dolar s-a declanșat: înainte cădea pe „Consolidare … neutru”
         bullets.append({"icon": "💵", "color": "#F85149", "text": f"DOLAR: Puternic (+{ro(dxy_trend*100):.1f}% într-o lună). Moneda americană acționează ca un obstacol major pentru S&P 500."})
     elif dxy_trend < -0.015:
         bullets.append({"icon": "💸", "color": "#3FB950", "text": f"DOLAR: Slab (-{ro(abs(dxy_trend)*100):.1f}%). Oferă o fereastră de oportunitate masivă pentru piețele globale și cripto."})
@@ -781,7 +790,7 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
                               ("curba 10Y-3M", yield_spread), ("VIX", vix_val)) if v is None]
     if bullets or missing:
         bullets.append({"icon": "ℹ️", "color": "#8B949E", "text": "Reguli orientative, netestate; mărfurile și dolarul pe o lună calendaristică, "
-                        "datele FRED pe ultima lună publicată." + (f" Fără date: {', '.join(missing)} (regulile lor nu s-au evaluat)." if missing else "")})
+                        "datele FRED pe ultima lună publicată, dobânda Fed zilnic, pe 3 luni." + (f" Fără date: {', '.join(missing)} (regulile lor nu s-au evaluat)." if missing else "")})
     return bullets
 
 @st.cache_data(ttl=86400, show_spinner=False)
