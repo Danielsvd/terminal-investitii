@@ -9,7 +9,9 @@ Verificarea răspunsului (`validate_answer`):
 - o cauză apare doar cu titlul citat literal dintr-un titlu de știri al paginii; altfel NU se afișează (H4);
 - `de_urmarit` doar cu publicări din calendar; altfel intrarea e marcată ⚠️ (H4);
 - J4 (22.12.2026): pagina are ~350 de valori, deci un număr greșit poate coincide cu altul. La puncte și la
-  contradicții, numerele care există pe pagină, dar nu în cheile citate acolo, se notează în `uncited_issues`.
+  contradicții, numerele care există pe pagină, dar nu în secțiunile citate acolo, se notează în `uncited_issues`.
+  Secțiuni, nu chei exacte: promptul admite cel mult 4 chei la un punct cu 5–10 numere (proba reală din 22.12:
+  23 de alarme false pe chei, 0 pe secțiuni).
   Doar informativ: nu schimbă insigna, până la evaluarea pe instantanee reale.
 Interpretarea e „descriptiv, netestat” și nu intră în niciun scor.
 """
@@ -92,7 +94,7 @@ class Verification:
     causes_dropped: list = field(default_factory=list)  # cauzele scoase (titlu necitat literal)
     watch_flagged: list = field(default_factory=list)  # indicii din de_urmarit care nu sunt în calendar
     shape_errors: list = field(default_factory=list)   # câmpuri cu tip greșit
-    uncited_issues: list = field(default_factory=list)  # FieldIssue: pe pagină, dar nu în cheile citate (J4)
+    uncited_issues: list = field(default_factory=list)  # FieldIssue: pe pagină, dar nu în secțiunile citate (J4)
 
     @property
     def n_uncovered(self):
@@ -106,7 +108,7 @@ class Verification:
     def uncited_note(self):
         """Nota informativă J4 sau None. Nu intră în insignă."""
         n = sum(len(i.tokens) for i in self.uncited_issues)
-        return f"{n} numere există pe pagină, dar nu în faptele citate la punctul lor" if n else None
+        return f"{n} numere există pe pagină, dar nu în secțiunile citate la punctul lor" if n else None
 
     def badge(self):
         """Textul insignei: „✅ ...” sau „⚠️ ...” cu fiecare problemă numărată."""
@@ -183,7 +185,8 @@ def validate_answer(data, snapshot):
             v.number_issues.append(FieldIssue(where, text, missing))
 
     def check_cited(where, text, keys):
-        cited = {k: pack[k] for k in keys if k in pack}
+        sections = {k.split(".", 1)[0] for k in keys}     # și o cheie greșită arată secțiunea potrivită
+        cited = {k: x for k, x in pack.items() if k.split(".", 1)[0] in sections}
         on_page = {t.start for t in verify_numbers(text, pack, allowed=allowed)}   # deja în number_issues
         loose = [t for t in verify_numbers(text, cited, allowed=allowed) if t.start not in on_page]
         if loose:
