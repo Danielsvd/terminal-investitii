@@ -7,13 +7,18 @@ Verificarea răspunsului (`validate_answer`):
   `snapshot.allowed`; la `cauze`, și în titlul citat;
 - `fapte` trebuie să fie chei existente; fiecare punct are cel puțin o cheie existentă și cel mult `MAX_FACTS`;
 - o cauză apare doar cu titlul citat literal dintr-un titlu de știri al paginii; altfel NU se afișează (H4);
-- `de_urmarit` doar cu publicări din calendar; altfel intrarea e marcată ⚠️ (H4).
+- `de_urmarit` doar cu publicări din calendar; altfel intrarea e marcată ⚠️ (H4);
+- J4 (22.12.2026): pagina are ~350 de valori, deci un număr greșit poate coincide cu altul. La puncte și la
+  contradicții, numerele care există pe pagină, dar nu în cheile citate acolo, se notează în `uncited_issues`.
+  Doar informativ: nu schimbă insigna, până la evaluarea pe instantanee reale.
 Interpretarea e „descriptiv, netestat” și nu intră în niciun scor.
 """
 import html
+import json
 from dataclasses import dataclass, field
 
 from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, verify_numbers, verify_quotes
+from analytics.market_snapshot import PageSnapshot
 
 PROMPT_VERSION = "piata_globala-4"
 MAX_FACTS = 4                     # regula 6 din prompt; verificată în cod (proba 22.12)
@@ -87,6 +92,7 @@ class Verification:
     causes_dropped: list = field(default_factory=list)  # cauzele scoase (titlu necitat literal)
     watch_flagged: list = field(default_factory=list)  # indicii din de_urmarit care nu sunt în calendar
     shape_errors: list = field(default_factory=list)   # câmpuri cu tip greșit
+    uncited_issues: list = field(default_factory=list)  # FieldIssue: pe pagină, dar nu în cheile citate (J4)
 
     @property
     def n_uncovered(self):
@@ -96,6 +102,11 @@ class Verification:
     def ok(self):
         return not (self.number_issues or self.bad_fact_keys or self.points_without_facts or self.too_many_facts
                     or self.causes_dropped or self.watch_flagged or self.shape_errors)
+
+    def uncited_note(self):
+        """Nota informativă J4 sau None. Nu intră în insignă."""
+        n = sum(len(i.tokens) for i in self.uncited_issues)
+        return f"{n} numere există pe pagină, dar nu în faptele citate la punctul lor" if n else None
 
     def badge(self):
         """Textul insignei: „✅ ...” sau „⚠️ ...” cu fiecare problemă numărată."""
@@ -171,6 +182,13 @@ def validate_answer(data, snapshot):
         if missing:
             v.number_issues.append(FieldIssue(where, text, missing))
 
+    def check_cited(where, text, keys):
+        cited = {k: pack[k] for k in keys if k in pack}
+        on_page = {t.start for t in verify_numbers(text, pack, allowed=allowed)}   # deja în number_issues
+        loose = [t for t in verify_numbers(text, cited, allowed=allowed) if t.start not in on_page]
+        if loose:
+            v.uncited_issues.append(FieldIssue(where, text, loose))
+
     rezumat = _as_str(data.get("rezumat"), "rezumat", errors)
     check("rezumat", rezumat)
     v.answer["rezumat"] = rezumat
@@ -185,6 +203,7 @@ def validate_answer(data, snapshot):
         facts = [str(k) for k in _as_list(p.get("fapte"), f"puncte[{i}].fapte", errors)]
         check(f"puncte[{i}].tema", tema)
         check(f"puncte[{i}].text", text)
+        check_cited(f"puncte[{i}].text", text, facts)
         good = [k for k in facts if k in pack]
         v.bad_fact_keys += [(f"puncte[{i}]", k) for k in facts if k not in pack]
         if not good:
@@ -202,6 +221,7 @@ def validate_answer(data, snapshot):
         text = _as_str(c.get("text"), f"contradictii[{i}].text", errors)
         facts = [str(k) for k in _as_list(c.get("fapte"), f"contradictii[{i}].fapte", errors)]
         check(f"contradictii[{i}].text", text)
+        check_cited(f"contradictii[{i}].text", text, facts)
         v.bad_fact_keys += [(f"contradictii[{i}]", k) for k in facts if k not in pack]
         if len(facts) > MAX_FACTS:
             v.too_many_facts.append((f"contradictii[{i}]", len(facts)))
@@ -237,6 +257,30 @@ def validate_answer(data, snapshot):
         causes.append({"text": text, "titlu": title})
     v.answer["cauze"] = causes
     return v
+
+
+def _issues_dict(issues):
+    return [{"unde": i.where, "numere": [t.text for t in i.tokens]} for i in issues]
+
+
+def build_record(snapshot, raw_answer, verification, model, wall_s=None, total_s=None, prompt_tokens=None,
+                 output_tokens=None, tokens_per_s=None, generated=None):
+    """Înregistrarea unei generări (H5), gata de `json.dumps`. Aceeași formă din aplicație și din unealtă."""
+    return {"prompt_version": PROMPT_VERSION, "model": model, "generat": generated,
+            "ceas_s": None if wall_s is None else round(wall_s, 2), "total_s": total_s,
+            "tokeni_intrare": prompt_tokens, "tokeni_iesire": output_tokens, "token_s": tokens_per_s,
+            "raspuns_brut": raw_answer, "raspuns_afisat": verification.answer, "insigna": verification.badge(),
+            "verificare": {"ok": verification.ok, "fara_acoperire": _issues_dict(verification.number_issues),
+                           "necitate": _issues_dict(verification.uncited_issues)},
+            "instantaneu": snapshot.to_dict()}
+
+
+def snapshot_from_json(text):
+    """Instantaneul dintr-un fișier salvat: fie `PageSnapshot.to_json`, fie o înregistrare `build_record`."""
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("fișierul nu conține un instantaneu")
+    return PageSnapshot.from_dict(data["instantaneu"] if isinstance(data.get("instantaneu"), dict) else data)
 
 
 def highlight_uncovered(text, tokens):

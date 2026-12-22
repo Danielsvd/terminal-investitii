@@ -214,3 +214,17 @@ def test_citat_modificat_e_respins():
 def test_normalize_quote_nfc():
     decomposed = "Pie\u0163ele".replace("\u0163", "t\u0327")   # ţ descompus
     assert normalize_quote(decomposed) == normalize_quote("Pie\u0163ele")
+
+
+# ---------- „K” = mii (J3, 22.12.2026): NFP, ADP, JOLTS se afișează „+412K” ----------
+
+def test_k_e_unitate_de_mii():
+    toks = extract_numbers("NFP +412K, ADP −19K, dar nu DGS10, Q3 sau 10-K.")
+    assert [(t.text, t.unit) for t in toks if t.unit] == [("+412K", "K"), ("−19K", "K")]
+    assert [t.candidates[0][0] for t in toks if t.unit] == [412.0, -19.0]
+
+
+def test_k_inventat_e_prins_si_forma_cu_mii_e_acoperita():
+    pack = fact_pack({"barometru.nfp": "+412K"})
+    assert [t.text for t in verify_numbers("NFP a crescut cu 999K", pack)] == ["999K"]
+    assert verify_numbers("NFP a crescut cu 412K, adică 412 mii", pack) == []

@@ -6,7 +6,8 @@ import pytest
 
 from analytics.llm_guard import extract_numbers
 from analytics.llm_market import (
-    PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT, build_user_prompt, highlight_uncovered, validate_answer,
+    PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT, build_record, build_user_prompt, highlight_uncovered, snapshot_from_json,
+    validate_answer,
 )
 from analytics.market_snapshot import PageSnapshot
 from tools.llm_market_run import example_snapshot
@@ -158,3 +159,52 @@ def test_peste_patru_chei_in_fapte(snap):
     v = validate_answer(a, snap)
     assert v.too_many_facts == [("puncte[0]", 5), ("contradictii[0]", 5)]
     assert v.badge() == "⚠️ 2 puncte cu peste 4 chei"
+
+
+# ---------- J4 (22.12.2026): verificarea față de cheile citate la fiecare punct ----------
+
+def test_numar_de_pe_pagina_dar_nu_din_cheile_citate(snap):
+    a = good_answer()
+    a["puncte"][0]["text"] = "RSP/SPY la −6,8 pp pe 12 luni, cu VIX la 15,20."   # 15,20 există, dar azi.vix nu e citat
+    v = validate_answer(a, snap)
+    assert v.ok and v.badge().startswith("✅")                                   # nu schimbă insigna
+    assert [(i.where, [t.text for t in i.tokens]) for i in v.uncited_issues] == [("puncte[0].text", ["15,20"])]
+    assert v.uncited_note() == "1 numere există pe pagină, dar nu în faptele citate la punctul lor"
+
+
+def test_cheia_citata_acopera(snap):
+    a = good_answer()
+    a["puncte"][0]["text"] = "RSP/SPY la −6,8 pp pe 12 luni, cu VIX la 15,20."
+    a["puncte"][0]["fapte"].append("azi.vix")
+    v = validate_answer(a, snap)
+    assert v.uncited_issues == [] and v.uncited_note() is None
+
+
+def test_numarul_inventat_nu_se_numara_de_doua_ori(snap):
+    a = good_answer()
+    a["contradictii"][0]["text"] = "Scor 77,7 și VIX 15,20."
+    v = validate_answer(a, snap)
+    assert [t.text for i in v.number_issues for t in i.tokens] == ["77,7"]
+    assert [(i.where, [t.text for t in i.tokens]) for i in v.uncited_issues] == [("contradictii[0].text", ["15,20"])]
+
+
+# ---------- înregistrarea salvată (H5) și recitirea ei ----------
+
+def test_inregistrarea_se_reciteste(snap):
+    a = good_answer()
+    v = validate_answer(a, snap)
+    rec = build_record(snap, a, v, model="m", wall_s=1.234, total_s=1.1, prompt_tokens=10, output_tokens=5,
+                       tokens_per_s=50.0, generated="2026-12-22T17:30:00+02:00")
+    back = snapshot_from_json(json.dumps(rec, ensure_ascii=False))
+    assert back.to_dict() == snap.to_dict()
+    assert (rec["prompt_version"], rec["model"], rec["ceas_s"], rec["generat"]) == (
+        PROMPT_VERSION, "m", 1.23, "2026-12-22T17:30:00+02:00")
+    assert rec["verificare"] == {"ok": True, "fara_acoperire": [], "necitate": []}
+    assert snapshot_from_json(snap.to_json()).to_dict() == snap.to_dict()        # și instantaneul simplu
+
+
+def test_inregistrare_fara_instantaneu_e_respinsa():
+    with pytest.raises(ValueError):
+        snapshot_from_json('{"model": "m"}')
+    with pytest.raises(ValueError):
+        snapshot_from_json("[1, 2]")
