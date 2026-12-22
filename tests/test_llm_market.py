@@ -1,0 +1,140 @@
+"""analytics/llm_market.py: verificarea răspunsului (numere, chei, cauze, calendar, format), insigna, evidențierea.
+Plus exemplul sintetic din tools/llm_market_run.py. Valori sintetice."""
+import json
+
+import pytest
+
+from analytics.llm_guard import extract_numbers
+from analytics.llm_market import (
+    PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT, build_user_prompt, highlight_uncovered, validate_answer,
+)
+from analytics.market_snapshot import PageSnapshot
+from tools.llm_market_run import example_snapshot
+
+
+@pytest.fixture
+def snap():
+    s = PageSnapshot(date="18.12.2026")
+    s.add_metrics("macro", "Scor", {"Scor": "62,4", "Eticheta": "FAVORABIL"})
+    s.add_metrics("azi", "Azi", {"VIX": "15,20", "Fear & Greed": None})
+    s.add_table("latime", "Lățime", [{"Pereche": "RSP / SPY", "Diferență 12 luni": "−6,8 pp"}],
+                ["Pereche"], ["Diferență 12 luni"])
+    s.add_calendar([{"data": "23.12.2026", "eveniment": "Cereri inițiale de șomaj"}])
+    s.add_headlines(["Fed officials signal patience on further rate cuts",
+                     "Oil slides 5% for third week on supply glut worries"])
+    return s
+
+
+def good_answer():
+    return {
+        "rezumat": "Scorul macro e 62,4, FAVORABIL, cu VIX la 15,20.",
+        "puncte": [{"tema": "Lățime", "text": "RSP/SPY la −6,8 pp pe 12 luni: piață îngustă.",
+                    "fapte": ["latime.rsp_spy_diferenta_12_luni"]}],
+        "contradictii": [{"text": "Scor FAVORABIL, dar piață îngustă.",
+                          "fapte": ["macro.eticheta", "latime.rsp_spy_diferenta_12_luni"]}],
+        "de_urmarit": [{"data": "23.12.2026", "eveniment": "Cereri inițiale de șomaj"}],
+        "cauze": [{"text": "Petrolul a scăzut cu 5%.", "titlu": "Oil slides 5% for third week"}],
+    }
+
+
+def test_raspuns_corect_ok(snap):
+    v = validate_answer(good_answer(), snap)
+    assert v.ok, v.badge()
+    assert v.badge().startswith("✅")
+    assert v.answer["cauze"] == [{"text": "Petrolul a scăzut cu 5%.", "titlu": "Oil slides 5% for third week"}]
+    assert v.answer["de_urmarit"][0]["in_calendar"] is True
+
+
+def test_numar_inventat(snap):
+    a = good_answer()
+    a["rezumat"] = "Scorul macro e 64,1."
+    v = validate_answer(a, snap)
+    assert [(i.where, [t.text for t in i.tokens]) for i in v.number_issues] == [("rezumat", ["64,1"])]
+    assert v.badge() == "⚠️ 1 numere fără acoperire"
+
+
+def test_na_nu_se_completeaza(snap):
+    a = good_answer()
+    a["puncte"][0]["text"] = "Fear & Greed e 58."
+    v = validate_answer(a, snap)
+    assert [t.text for t in v.number_issues[0].tokens] == ["58"]
+
+
+def test_chei_inexistente_si_punct_fara_fapte(snap):
+    a = good_answer()
+    a["puncte"].append({"tema": "VIX", "text": "VIX 15,20.", "fapte": ["azi.vixx"]})
+    a["contradictii"][0]["fapte"].append("nu.exista")
+    v = validate_answer(a, snap)
+    assert v.bad_fact_keys == [("puncte[1]", "azi.vixx"), ("contradictii[0]", "nu.exista")]
+    assert v.points_without_facts == [1]
+
+
+def test_cauza_fara_titlu_literal_e_ascunsa(snap):
+    a = good_answer()
+    a["cauze"] = [{"text": "Piața a scăzut din cauza Fed.", "titlu": "Fed signals patience"},   # parafrazat
+                  {"text": "Fed rămâne prudent.", "titlu": "Fed officials signal patience"}]  # literal
+    v = validate_answer(a, snap)
+    assert v.answer["cauze"] == [{"text": "Fed rămâne prudent.", "titlu": "Fed officials signal patience"}]
+    assert v.causes_dropped == [{"text": "Piața a scăzut din cauza Fed.", "titlu": "Fed signals patience"}]
+    assert "1 cauze fără titlu verificat (ascunse)" in v.badge()
+
+
+def test_numerele_din_titlu_acopera_doar_cauza(snap):
+    a = good_answer()
+    a["rezumat"] = "Petrolul a scăzut 5%."            # 5 nu e în date: acoperit doar în cauză
+    v = validate_answer(a, snap)
+    assert [t.text for t in v.number_issues[0].tokens] == ["5%"]
+
+
+def test_fara_titluri_nicio_cauza():
+    s = PageSnapshot()
+    s.add_metrics("a", "A", {"X": "1,5"})
+    v = validate_answer({"rezumat": "", "puncte": [], "contradictii": [], "de_urmarit": [],
+                         "cauze": [{"text": "t", "titlu": ""}]}, s)
+    assert v.answer["cauze"] == [] and len(v.causes_dropped) == 1
+
+
+def test_de_urmarit_in_afara_calendarului(snap):
+    a = good_answer()
+    a["de_urmarit"].append({"data": "24.12.2026", "eveniment": "Decizia BCE"})
+    a["de_urmarit"].append({"data": "22.12.2026", "eveniment": "Cereri inițiale de șomaj"})  # dată greșită
+    v = validate_answer(a, snap)
+    assert v.watch_flagged == [1, 2]
+    assert [t.text for i in v.number_issues for t in i.tokens] == ["24.12.2026", "22.12.2026"]
+
+
+def test_format_gresit_nu_crapa(snap):
+    bad = {"rezumat": 5, "puncte": "text", "contradictii": [3], "de_urmarit": None, "cauze": [{"text": 1, "titlu": 2}]}
+    v = validate_answer(bad, snap)
+    assert set(v.shape_errors) >= {"rezumat", "puncte", "contradictii[0]", "cauze[0].text", "cauze[0].titlu"}
+    assert not v.ok
+
+
+def test_highlight_uncovered_scapa_html():
+    text = "VIX <b>15,20</b> și 64,1%."
+    toks = [t for t in extract_numbers(text) if t.text == "64,1%"]
+    assert highlight_uncovered(text, toks) == "VIX &lt;b&gt;15,20&lt;/b&gt; și <mark>64,1%</mark>."
+    assert highlight_uncovered("a & b", []) == "a &amp; b"
+
+
+def test_schema_si_prompt():
+    assert SCHEMA["required"] == ["rezumat", "puncte", "contradictii", "de_urmarit", "cauze"]
+    assert PROMPT_VERSION == "piata_globala-1"
+    assert "format românesc" in SYSTEM_PROMPT and "cumpărare sau vânzare" in SYSTEM_PROMPT
+
+
+def test_exemplul_sintetic():
+    s = example_snapshot()
+    facts = s.facts()
+    assert len(s.sections) == 19 and len(facts) > 200 and len(s.headlines) == 10
+    assert all(v is None or isinstance(v, str) for v in facts.values())
+    user = build_user_prompt(s)
+    # Mărimea promptului: sub ~16.000 de caractere → încape în num_ctx 16.384 cu loc pentru răspuns
+    assert len(SYSTEM_PROMPT) + len(user) < 16000
+    # Exemplul trece prin JSON fără pierderi
+    assert PageSnapshot.from_json(json.dumps(s.to_dict())).to_dict() == s.to_dict()
+    # Valorile din exemplu se acoperă singure (ex. scorul și o dobândă)
+    v = validate_answer({"rezumat": "Scor 62,4; DGS10 4,99; spread HY 2,98 pp; S&P 500 6.812,40.",
+                         "puncte": [{"tema": "x", "text": "y", "fapte": ["macro.scor"]}],
+                         "contradictii": [], "de_urmarit": [], "cauze": []}, s)
+    assert v.ok, v.badge()

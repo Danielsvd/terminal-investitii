@@ -1,0 +1,243 @@
+"""Interpretarea LLM a paginii „4. Piață Globală”: promptul, schema răspunsului și verificarea. Pur. Etapa 6, Faza 3a.
+
+Propunerea: `claude/propunere_llm_local_2026-12-18.md` §4. Deciziile H1–H6 (22.12.2026).
+
+Verificarea răspunsului (`validate_answer`):
+- numerele din toate câmpurile de text trebuie să existe în pachet (`llm_guard.verify_numbers`, G1–G3) sau în
+  `snapshot.allowed`; la `cauze`, și în titlul citat;
+- `fapte` trebuie să fie chei existente; fiecare punct are cel puțin o cheie existentă;
+- o cauză apare doar cu titlul citat literal dintr-un titlu de știri al paginii; altfel NU se afișează (H4);
+- `de_urmarit` doar cu publicări din calendar; altfel intrarea e marcată ⚠️ (H4).
+Interpretarea e „descriptiv, netestat” și nu intră în niciun scor.
+"""
+import html
+from dataclasses import dataclass, field
+
+from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, verify_numbers, verify_quotes
+
+PROMPT_VERSION = "piata_globala-1"
+DEFAULT_NUM_CTX = 16384
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rezumat": {"type": "string"},
+        "puncte": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"tema": {"type": "string"}, "text": {"type": "string"},
+                           "fapte": {"type": "array", "items": {"type": "string"}}},
+            "required": ["tema", "text", "fapte"]}},
+        "contradictii": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}, "fapte": {"type": "array", "items": {"type": "string"}}},
+            "required": ["text", "fapte"]}},
+        "de_urmarit": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"data": {"type": "string"}, "eveniment": {"type": "string"}},
+            "required": ["data", "eveniment"]}},
+        "cauze": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}, "titlu": {"type": "string"}},
+            "required": ["text", "titlu"]}},
+    },
+    "required": ["rezumat", "puncte", "contradictii", "de_urmarit", "cauze"],
+}
+
+SYSTEM_PROMPT = """Ești un analist macro care explică pe scurt, în limba română, starea piețelor din datele unei pagini.
+Reguli obligatorii:
+1. Folosești DOAR numerele din date, scrise exact cum apar acolo (format românesc: virgulă la zecimale, de ex. 4,99%). Nu calculezi, nu rotunjești diferit și nu estimezi alte numere.
+2. Valorile N/A lipsesc: nu le completezi și nu le ghicești.
+3. Fără predicții de preț, fără ținte, fără recomandări de cumpărare sau vânzare.
+4. „fapte” conține doar chei exacte din date (textul din stânga semnului „=”). Fiecare punct are cel puțin o cheie.
+5. O cauză (de ex. „a scăzut din cauza Fed”) apare doar în „cauze”, cu „titlu” copiat literal dintr-un titlu de știri din date (textul de după „Tn =”). Fără titlu potrivit, nu scrii cauza.
+6. „de_urmarit” conține doar publicări din secțiunea calendar, cu data și numele exact ca acolo.
+7. „contradictii”: semnalele din date care se bat cap în cap (de ex. scor macro favorabil, dar piață îngustă). Listă goală dacă nu există.
+8. Scurt și clar, pentru telefon: rezumat de 3–4 propoziții, 3–6 puncte, fiecare de 1–2 propoziții.
+Răspunzi doar în JSON, după schema dată."""
+
+
+def build_user_prompt(snapshot):
+    """Mesajul utilizatorului: data, apoi datele paginii (secțiuni, calendar, titluri)."""
+    head = f"Datele paginii Piață globală din {snapshot.date or 'N/A'}:" + "\n\n"
+    return head + snapshot.to_prompt_text() + (
+        "\n\nScrie interpretarea după reguli: rezumat, puncte (cu fapte), contradicții, de urmărit (din calendar), "
+        "cauze (doar cu titlu citat).")
+
+
+@dataclass
+class FieldIssue:
+    """Numerele fără acoperire dintr-un câmp: `where` (de ex. „puncte[2].text”), textul câmpului, tokenii."""
+    where: str
+    text: str
+    tokens: list
+
+
+@dataclass
+class Verification:
+    answer: dict                                      # răspunsul de afișat (cauzele neverificate scoase)
+    number_issues: list = field(default_factory=list)  # FieldIssue
+    bad_fact_keys: list = field(default_factory=list)  # (unde, cheie)
+    points_without_facts: list = field(default_factory=list)  # indicii punctelor fără nicio cheie validă
+    causes_dropped: list = field(default_factory=list)  # cauzele scoase (titlu necitat literal)
+    watch_flagged: list = field(default_factory=list)  # indicii din de_urmarit care nu sunt în calendar
+    shape_errors: list = field(default_factory=list)   # câmpuri cu tip greșit
+
+    @property
+    def n_uncovered(self):
+        return sum(len(i.tokens) for i in self.number_issues)
+
+    @property
+    def ok(self):
+        return not (self.number_issues or self.bad_fact_keys or self.points_without_facts
+                    or self.causes_dropped or self.watch_flagged or self.shape_errors)
+
+    def badge(self):
+        """Textul insignei: „✅ ...” sau „⚠️ ...” cu fiecare problemă numărată."""
+        if self.ok:
+            return "✅ toate numerele verificate în datele paginii"
+        parts = []
+        if self.number_issues:
+            parts.append(f"{self.n_uncovered} numere fără acoperire")
+        if self.bad_fact_keys:
+            parts.append(f"{len(self.bad_fact_keys)} chei inexistente")
+        if self.points_without_facts:
+            parts.append(f"{len(self.points_without_facts)} puncte fără fapte")
+        if self.causes_dropped:
+            parts.append(f"{len(self.causes_dropped)} cauze fără titlu verificat (ascunse)")
+        if self.watch_flagged:
+            parts.append(f"{len(self.watch_flagged)} evenimente care nu sunt în calendar")
+        if self.shape_errors:
+            parts.append(f"{len(self.shape_errors)} câmpuri cu format greșit")
+        return "⚠️ " + " · ".join(parts)
+
+
+def _as_list(value, where, errors):
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        errors.append(where)
+        return []
+    return value
+
+
+def _as_dict(value, where, errors):
+    if not isinstance(value, dict):
+        errors.append(where)
+        return None
+    return value
+
+
+def _as_str(value, where, errors):
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        errors.append(where)
+        return ""
+    return value
+
+
+def _headline_numbers(title):
+    """Numerele dintr-un titlu citat: acoperă doar textul cauzei care îl citează."""
+    return [c[0] for tok in extract_numbers(title) for c in tok.candidates]
+
+
+def _calendar_match(item, calendar):
+    ev = normalize_quote(item.get("eveniment", "")).lower()
+    when = normalize_quote(item.get("data", ""))
+    for c in calendar:
+        name = normalize_quote(c["eveniment"]).lower()
+        if name and ev and (name in ev or ev in name) and (not when or when == normalize_quote(c["data"])):
+            return True
+    return False
+
+
+def validate_answer(data, snapshot):
+    """Verificarea răspunsului JSON față de instantaneu. Întoarce `Verification` cu răspunsul de afișat."""
+    pack = fact_pack(snapshot.facts())
+    allowed = tuple(snapshot.allowed)
+    errors = []
+    v = Verification(answer={}, shape_errors=errors)
+
+    def check(where, text, extra=()):
+        missing = verify_numbers(text, pack, allowed=allowed + tuple(extra))
+        if missing:
+            v.number_issues.append(FieldIssue(where, text, missing))
+
+    rezumat = _as_str(data.get("rezumat"), "rezumat", errors)
+    check("rezumat", rezumat)
+    v.answer["rezumat"] = rezumat
+
+    points = []
+    for i, p in enumerate(_as_list(data.get("puncte"), "puncte", errors)):
+        p = _as_dict(p, f"puncte[{i}]", errors)
+        if p is None:
+            continue
+        tema = _as_str(p.get("tema"), f"puncte[{i}].tema", errors)
+        text = _as_str(p.get("text"), f"puncte[{i}].text", errors)
+        facts = [str(k) for k in _as_list(p.get("fapte"), f"puncte[{i}].fapte", errors)]
+        check(f"puncte[{i}].tema", tema)
+        check(f"puncte[{i}].text", text)
+        good = [k for k in facts if k in pack]
+        v.bad_fact_keys += [(f"puncte[{i}]", k) for k in facts if k not in pack]
+        if not good:
+            v.points_without_facts.append(i)
+        points.append({"tema": tema, "text": text, "fapte": facts})
+    v.answer["puncte"] = points
+
+    contra = []
+    for i, c in enumerate(_as_list(data.get("contradictii"), "contradictii", errors)):
+        c = _as_dict(c, f"contradictii[{i}]", errors)
+        if c is None:
+            continue
+        text = _as_str(c.get("text"), f"contradictii[{i}].text", errors)
+        facts = [str(k) for k in _as_list(c.get("fapte"), f"contradictii[{i}].fapte", errors)]
+        check(f"contradictii[{i}].text", text)
+        v.bad_fact_keys += [(f"contradictii[{i}]", k) for k in facts if k not in pack]
+        contra.append({"text": text, "fapte": facts})
+    v.answer["contradictii"] = contra
+
+    watch = []
+    for i, w in enumerate(_as_list(data.get("de_urmarit"), "de_urmarit", errors)):
+        w = _as_dict(w, f"de_urmarit[{i}]", errors)
+        if w is None:
+            continue
+        item = {"data": _as_str(w.get("data"), f"de_urmarit[{i}].data", errors),
+                "eveniment": _as_str(w.get("eveniment"), f"de_urmarit[{i}].eveniment", errors)}
+        check(f"de_urmarit[{i}]", f"{item['data']} {item['eveniment']}")
+        item["in_calendar"] = _calendar_match(item, snapshot.calendar)
+        if not item["in_calendar"]:
+            v.watch_flagged.append(i)
+        watch.append(item)
+    v.answer["de_urmarit"] = watch
+
+    causes = []
+    source = "\n".join(snapshot.headlines)
+    for i, c in enumerate(_as_list(data.get("cauze"), "cauze", errors)):
+        c = _as_dict(c, f"cauze[{i}]", errors)
+        if c is None:
+            continue
+        text = _as_str(c.get("text"), f"cauze[{i}].text", errors)
+        title = _as_str(c.get("titlu"), f"cauze[{i}].titlu", errors)
+        if not snapshot.headlines or verify_quotes([title], source):
+            v.causes_dropped.append({"text": text, "titlu": title})
+            continue
+        check(f"cauze[{i}].text", text, extra=_headline_numbers(title))
+        causes.append({"text": text, "titlu": title})
+    v.answer["cauze"] = causes
+    return v
+
+
+def highlight_uncovered(text, tokens):
+    """Textul, scăpat pentru HTML, cu numerele fără acoperire în `<mark>`. Pentru afișarea cu `unsafe_allow_html`."""
+    out, pos = [], 0
+    for tok in sorted(tokens, key=lambda t: t.start):
+        if tok.start < pos:
+            continue
+        end = text.find(tok.text, tok.start)
+        if end != tok.start:          # tokenul nu e exact la poziție (text modificat): nu se marchează
+            continue
+        out.append(html.escape(text[pos:tok.start]))
+        out.append(f"<mark>{html.escape(tok.text)}</mark>")
+        pos = tok.start + len(tok.text)
+    out.append(html.escape(text[pos:]))
+    return "".join(out)
