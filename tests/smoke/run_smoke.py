@@ -1204,7 +1204,11 @@ def main():
             i_expl = next((i for i, v in enumerate(md_vals) if "Cum s-a ajuns la scorul macro" in v), None)
             i_pil = next((i for i, v in enumerate(md_vals) if "Pilonii verdictului" in v), None)
             assert i_expl is not None and i_pil is not None and i_expl < i_pil, "explicația scorului nu e deasupra pilonilor"
-            assert any("Sinteza Inteligenței Artificiale" in h for h in heads), "lipsește Sinteza AI"
+            assert any("Sinteza pe reguli" in h for h in heads), "lipsește Sinteza pe reguli"
+            # Faza 5 (D7, 22.12): blocurile pe reguli din Piață globală nu mai poartă eticheta „AI”
+            assert any("Analiza Fluxului" in v for v in md_vals), "lipsește Analiza Fluxului"
+            wrong = [w for w in ("Inteligenței Artificiale", "Analiza AI", "Quant-AI") if any(w in h for h in heads)]
+            assert not wrong, f"etichete AI pe blocuri cu reguli: {wrong}"
             expl = md_vals[i_expl + 1]
             print("Explicație scor:", expl)
             assert ("Pornind de la neutru (50)" in expl) or expl.startswith("Fără scor"), expl
