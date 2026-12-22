@@ -374,6 +374,28 @@ def change_over(close, months):
     return float(s.iloc[-1] - before.iloc[-1])
 
 
+FED_TARGET_MONTHS = 3        # ca „Δ 3 luni” din tabelul dobânzilor; ședințele FOMC sunt la ~6 săptămâni
+
+
+def fed_target_change(lower, upper, months=FED_TARGET_MONTHS):
+    """Intervalul țintă al Fed acum și schimbarea lui față de acum `months` luni: {"low", "high", "change", "months"}
+    sau None. Zilnic, nu media lunară FEDFUNDS: aceasta vine cu o lună întârziere și nu vedea o decizie din luna în
+    curs („Dobânda menținută” după majorarea din dec. 2026)."""
+    def dated(s):
+        if s is None or len(s) == 0:
+            return None
+        s = pd.Series(s).copy()
+        s.index = pd.to_datetime(s.index)
+        return s.dropna().sort_index()
+    lo, hi = dated(lower), dated(upper)
+    if lo is None or hi is None or lo.empty or hi.empty:
+        return None
+    change = change_over(hi, months)
+    if change is None:
+        return None
+    return {"low": float(lo.iloc[-1]), "high": float(hi.iloc[-1]), "change": change, "months": months}
+
+
 def yield_trend(month_change_pp):
     """'creste' / 'scade' / 'stabil' după variația randamentului pe 10 ani într-o lună (± 0,25 pp), sau None."""
     v = _finite(month_change_pp)
