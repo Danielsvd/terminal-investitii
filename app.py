@@ -4479,6 +4479,16 @@ def get_cross_asset_correlation():
 
 import pandas_datareader.data as web
 
+def get_fed_target_change():
+    """Intervalul țintă al Fed (DFEDTARL / DFEDTARU, zilnic) și schimbarea lui pe 3 luni, pentru Sinteza pe reguli.
+    Aceleași serii ca în „Dobânzi și risc de țară” (deja în cache). None dacă una lipsește."""
+    try:
+        return macro_calc.fed_target_change(_fred_rate_series("DFEDTARL"), _fred_rate_series("DFEDTARU"))
+    except Exception as exc:  # rețea / FRED: regula nu se evaluează, iar Sinteza scrie „fără date”
+        logger.warning("intervalul țintă Fed: %s", exc)
+        return None
+
+
 def get_fred_macro_data():
     """Descărcare individuală pentru reziliență maximă. Dacă un simbol e picat, restul merg.
     Fără cache propriu (21.12.2026): fiecare serie vine din _fred_rate_series (cache 6 h, pauză după eșec, copie
@@ -10661,7 +10671,8 @@ def main():
         with st.spinner("Sintetizăm intersecțiile de metale, valute, dobânzi și opțiuni..."):
             from ai_engine import generate_macro_ai_summary
             macro_bullets = generate_macro_ai_summary(
-                vix_val, curr_yield_spread, macro_risk_ratio, macro_sectors, macro_corr, macro_data, df_fred
+                vix_val, curr_yield_spread, macro_risk_ratio, macro_sectors, macro_corr, macro_data, df_fred,
+                fed_target=get_fed_target_change(),
             )
             if macro_bullets:
                 render_bullet_box(macro_bullets, "Informații derivate algoritmic din confluența dobânzilor, prețurilor de mărfuri "

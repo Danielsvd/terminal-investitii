@@ -1387,6 +1387,7 @@ def main():
             # sinteza AI: fără zerouri inventate, nota „netestate” la final
             md_all = " ".join(str(e.value) for e in at.markdown)
             assert "Reguli orientative, netestate; mărfurile și dolarul pe o lună" in md_all, "sinteza macro fără nota de bază"
+            assert "POLITICA FED: Dobânda menținută. Intervalul țintă" in md_all, "Sinteza: dobânda Fed nu vine din intervalul țintă"
             # stresul pieței: VIX/VIX3M și spread-urile de credit, cu valori (nu N/A) pe datele false
             stress_m = {m.label: str(m.value) for m in at.metric if m.label in ("VIX / VIX3M", "Spread high yield SUA", "Spread investment grade SUA")}
             print("Stres:", stress_m)
