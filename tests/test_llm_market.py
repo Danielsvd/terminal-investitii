@@ -119,9 +119,10 @@ def test_highlight_uncovered_scapa_html():
 
 def test_schema_si_prompt():
     assert SCHEMA["required"] == ["rezumat", "puncte", "contradictii", "de_urmarit", "cauze"]
-    assert PROMPT_VERSION == "piata_globala-2"
+    assert PROMPT_VERSION == "piata_globala-3"
     for rule in ("format românesc", "cumpărare sau vânzare", "delta", "„5 din 8”", "cel mult 4 pe punct",
-                 "DOAR în „cauze”"):
+                 "DOAR în „cauze”", 'FĂRĂ „=”', '"fapte": ["macro.scor", "azi.vix"]',
+                 "„Diferență N luni”", "BET (prin ETF TVBETETF)", "fără să adauge"):
         assert rule in SYSTEM_PROMPT
 
 
