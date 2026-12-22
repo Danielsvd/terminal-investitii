@@ -75,3 +75,9 @@ def test_fed_lipsa_nu_devine_mentinuta():
     assert fed_target_change(_target(4, 4).iloc[-5:], _target(4, 4).iloc[-5:]) is None      # istoric sub 3 luni
     t = texts(fed=None)
     assert "POLITICA FED" not in t and "Fără date:" in t and "dobânda Fed" in t.split("Fără date:")[1]
+
+
+def test_dolarul_puternic_ramane_puternic_langa_cererea_de_refugiu():
+    t = texts(gold=0.032, dxy=0.022)
+    assert "CERERE DE REFUGIU" in t and "DOLAR: Puternic (+2,2% într-o lună)" in t and "DOLAR: Consolidare" not in t
+    assert "DOLAR: Consolidare (+1,0%)" in texts(dxy=0.010) and "DOLAR: Slab (-2,0%)" in texts(dxy=-0.020)

@@ -718,7 +718,7 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
     
     if dxy_trend is None:
         pass
-    elif dxy_trend > 0.015 and cross_asset_flags == 0:
+    elif dxy_trend > 0.015:   # și când regula aur + dolar s-a declanșat: înainte cădea pe „Consolidare … neutru”
         bullets.append({"icon": "💵", "color": "#F85149", "text": f"DOLAR: Puternic (+{ro(dxy_trend*100):.1f}% într-o lună). Moneda americană acționează ca un obstacol major pentru S&P 500."})
     elif dxy_trend < -0.015:
         bullets.append({"icon": "💸", "color": "#3FB950", "text": f"DOLAR: Slab (-{ro(abs(dxy_trend)*100):.1f}%). Oferă o fereastră de oportunitate masivă pentru piețele globale și cripto."})
