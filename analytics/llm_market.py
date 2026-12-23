@@ -6,23 +6,28 @@ Verificarea răspunsului (`validate_answer`):
 - numerele din toate câmpurile de text trebuie să existe în pachet (`llm_guard.verify_numbers`, G1–G3) sau în
   `snapshot.allowed`; la `cauze`, și în titlul citat;
 - `fapte` trebuie să fie chei existente; fiecare punct are cel puțin o cheie existentă și cel mult `MAX_FACTS`;
-- o cauză apare doar cu titlul citat literal dintr-un titlu de știri al paginii; altfel NU se afișează (H4);
+- o cauză apare doar cu titlul citat literal dintr-un titlu de știri al paginii; altfel NU se afișează (H4).
+  Eticheta „Tn =” din prompt, copiată de model în fața titlului, se scoate înainte de comparație (23.12.2026);
 - `de_urmarit` doar cu publicări din calendar; altfel intrarea e marcată ⚠️ (H4);
 - J4 (22.12.2026): pagina are ~350 de valori, deci un număr greșit poate coincide cu altul. La puncte și la
   contradicții, numerele care există pe pagină, dar nu în secțiunile citate acolo, se notează în `uncited_issues`.
   Secțiuni, nu chei exacte: promptul admite cel mult 4 chei la un punct cu 5–10 numere (proba reală din 22.12:
   23 de alarme false pe chei, 0 pe secțiuni).
-  Doar informativ: nu schimbă insigna, până la evaluarea pe instantanee reale.
+  Doar informativ: nu schimbă insigna, până la evaluarea pe instantanee reale;
+- sensul lățimii pieței (RSP și IWM față de SPY) nu poate contrazice semnul din date (`llm_sense`, 23.12.2026);
+  afirmația rămâne afișată, cu ⚠️ și valoarea din date.
 Interpretarea e „descriptiv, netestat” și nu intră în niciun scor.
 """
 import html
 import json
+import re
 from dataclasses import dataclass, field
 
 from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, verify_numbers, verify_quotes
+from analytics.llm_sense import width_sense_issues
 from analytics.market_snapshot import PageSnapshot
 
-PROMPT_VERSION = "piata_globala-4"
+PROMPT_VERSION = "piata_globala-6"
 MAX_FACTS = 4                     # regula 6 din prompt; verificată în cod (proba 22.12)
 DEFAULT_NUM_CTX = 16384
 
@@ -56,7 +61,7 @@ Reguli obligatorii:
 1. Folosești DOAR numerele din date, scrise exact cum apar acolo (format românesc: virgulă la zecimale, de ex. 4,99%). Nu calculezi, nu rotunjești diferit și nu estimezi alte numere.
 2. Valorile N/A lipsesc: nu le completezi și nu le ghicești.
 3. Fără predicții de preț, fără ținte, fără recomandări de cumpărare sau vânzare.
-4. Cheile care conțin „delta” sunt variații față de acel moment din trecut (de ex. „delta_3_luni” = schimbarea față de acum 3 luni), nu niveluri și nu medii. Când citezi o variație, spui și perioada ei („pe 3 luni”, „față de acum un an”). „Diferență N luni” (lățimea pieței) NU e o variație: e diferența de randament dintre cele două ETF-uri pe ultimele N luni („RSP a rămas în urma SPY cu 6,8 pp pe 12 luni”).
+4. Cheile care conțin „delta” sunt variații față de acel moment din trecut (de ex. „delta_3_luni” = schimbarea față de acum 3 luni), nu niveluri și nu medii. Când citezi o variație, spui și perioada ei („pe 3 luni”, „față de acum un an”). „Diferență N luni” (lățimea pieței) NU e o variație: e diferența de randament dintre cele două ETF-uri pe ultimele N luni. O diferență pozitivă înseamnă că primul ETF din pereche a mers mai bine decât al doilea, iar una negativă că a mers mai slab.
 5. Spui „majoritatea” sau „cele mai multe” doar dacă numerele din date o arată; o numărătoare se citează cu totalul ei („5 din 8”).
 6. „fapte” conține doar cheile exacte din date, adică textul din stânga semnului „=”, FĂRĂ „=” și FĂRĂ valoare. Corect: "fapte": ["macro.scor", "azi.vix"]. Greșit: "fapte": ["macro.scor = 62,4"]. Cel mult 4 chei pe punct; fiecare punct are cel puțin o cheie.
 7. Informațiile din titlurile de știri apar DOAR în „cauze”, cu „titlu” copiat literal dintr-un titlu din date (textul de după „Tn =”). Textul cauzei spune doar ce spune titlul, fără să adauge sectoare, active sau legături care nu sunt în titlu. Fără titlu potrivit, nu scrii cauza. În rezumat și în puncte nu folosești titlurile.
@@ -85,6 +90,13 @@ class FieldIssue:
 
 
 @dataclass
+class SenseIssue:
+    """O afirmație cu sensul contrazis de date: unde și valorile din date."""
+    where: str
+    details: list
+
+
+@dataclass
 class Verification:
     answer: dict                                      # răspunsul de afișat (cauzele neverificate scoase)
     number_issues: list = field(default_factory=list)  # FieldIssue
@@ -95,6 +107,7 @@ class Verification:
     watch_flagged: list = field(default_factory=list)  # indicii din de_urmarit care nu sunt în calendar
     shape_errors: list = field(default_factory=list)   # câmpuri cu tip greșit
     uncited_issues: list = field(default_factory=list)  # FieldIssue: pe pagină, dar nu în secțiunile citate (J4)
+    sense_issues: list = field(default_factory=list)   # SenseIssue: sensul lățimii contrazice semnul din date
 
     @property
     def n_uncovered(self):
@@ -103,7 +116,7 @@ class Verification:
     @property
     def ok(self):
         return not (self.number_issues or self.bad_fact_keys or self.points_without_facts or self.too_many_facts
-                    or self.causes_dropped or self.watch_flagged or self.shape_errors)
+                    or self.causes_dropped or self.watch_flagged or self.shape_errors or self.sense_issues)
 
     def uncited_note(self):
         """Nota informativă J4 sau None. Nu intră în insignă."""
@@ -117,6 +130,8 @@ class Verification:
         parts = []
         if self.number_issues:
             parts.append(f"{self.n_uncovered} numere fără acoperire")
+        if self.sense_issues:
+            parts.append(f"{len(self.sense_issues)} afirmații cu sensul contrazis de date")
         if self.bad_fact_keys:
             parts.append(f"{len(self.bad_fact_keys)} chei inexistente")
         if self.points_without_facts:
@@ -162,6 +177,9 @@ def _headline_numbers(title):
     return [c[0] for tok in extract_numbers(title) for c in tok.candidates]
 
 
+_TITLE_LABEL = re.compile(r"^\s*T\d{1,2}\s*=\s*")     # „T2 = titlul”, cum apar titlurile în prompt
+
+
 def _calendar_match(item, calendar):
     ev = normalize_quote(item.get("eveniment", "")).lower()
     when = normalize_quote(item.get("data", ""))
@@ -174,7 +192,8 @@ def _calendar_match(item, calendar):
 
 def validate_answer(data, snapshot):
     """Verificarea răspunsului JSON față de instantaneu. Întoarce `Verification` cu răspunsul de afișat."""
-    pack = fact_pack(snapshot.facts())
+    facts_shown = snapshot.facts()
+    pack = fact_pack(facts_shown)
     allowed = tuple(snapshot.allowed)
     errors = []
     v = Verification(answer={}, shape_errors=errors)
@@ -183,6 +202,9 @@ def validate_answer(data, snapshot):
         missing = verify_numbers(text, pack, allowed=allowed + tuple(extra))
         if missing:
             v.number_issues.append(FieldIssue(where, text, missing))
+        wrong = width_sense_issues(text, facts_shown)
+        if wrong:
+            v.sense_issues.append(SenseIssue(where, wrong))
 
     def check_cited(where, text, keys):
         sections = {k.split(".", 1)[0] for k in keys}     # și o cheie greșită arată secțiunea potrivită
@@ -252,7 +274,7 @@ def validate_answer(data, snapshot):
         if c is None:
             continue
         text = _as_str(c.get("text"), f"cauze[{i}].text", errors)
-        title = _as_str(c.get("titlu"), f"cauze[{i}].titlu", errors)
+        title = _TITLE_LABEL.sub("", _as_str(c.get("titlu"), f"cauze[{i}].titlu", errors))
         if not snapshot.headlines or verify_quotes([title], source):
             v.causes_dropped.append({"text": text, "titlu": title})
             continue
@@ -274,7 +296,9 @@ def build_record(snapshot, raw_answer, verification, model, wall_s=None, total_s
             "tokeni_intrare": prompt_tokens, "tokeni_iesire": output_tokens, "token_s": tokens_per_s,
             "raspuns_brut": raw_answer, "raspuns_afisat": verification.answer, "insigna": verification.badge(),
             "verificare": {"ok": verification.ok, "fara_acoperire": _issues_dict(verification.number_issues),
-                           "necitate": _issues_dict(verification.uncited_issues)},
+                           "necitate": _issues_dict(verification.uncited_issues),
+                           "sens_contrazis": [{"unde": i.where, "in_date": i.details}
+                                              for i in verification.sense_issues]},
             "instantaneu": snapshot.to_dict()}
 
 

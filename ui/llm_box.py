@@ -25,8 +25,13 @@ def answer_html(interp):
     ans = v.answer
     tokens = {i.where: i.tokens for i in v.number_issues}
 
+    senses = {i.where: i.details for i in v.sense_issues}
+
     def txt(where, text):
-        return highlight_uncovered(text, tokens.get(where, [])).replace("$", "&#36;")
+        out = highlight_uncovered(text, tokens.get(where, [])).replace("$", "&#36;")
+        if where in senses:
+            out += f'<br><span {_NOTE}>⚠️ Sens contrazis de date: {_safe("; ".join(senses[where]))}</span>'
+        return out
 
     def items(rows):
         return '<ul style="margin:4px 0 12px 0; padding-left:20px;">' + "".join(
