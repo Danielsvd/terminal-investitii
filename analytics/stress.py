@@ -36,14 +36,14 @@ def percentile_rank(series, value=None):
 
 
 def spread_stats(series):
-    """Spread de credit (procente): ultima valoare, data, Δ 1 lună și Δ 1 an (puncte procentuale, față de ultima
-    observație de la sau înainte de aceeași zi), percentila în istoricul disponibil și câte zile are istoricul."""
+    """Spread de credit (procente): ultima valoare, data, Δ 1 lună, Δ 3 luni și Δ 1 an (puncte procentuale, față de
+    ultima observație de la sau înainte de aceeași zi), percentila în istoricul disponibil și câte zile are istoricul."""
     s = to_daily(series)
-    out = {"value": None, "date": None, "d1m": None, "d1y": None, "pctile": None, "n": int(len(s)), "start": None}
+    out = {"value": None, "date": None, "d1m": None, "d3m": None, "d1y": None, "pctile": None, "n": int(len(s)), "start": None}
     if s.empty:
         return out
     out["value"], out["date"], out["start"] = float(s.iloc[-1]), s.index[-1], s.index[0]
-    for key, months in (("d1m", 1), ("d1y", 12)):
+    for key, months in (("d1m", 1), ("d3m", 3), ("d1y", 12)):
         cutoff = s.index[-1] - pd.DateOffset(months=months)
         if s.index[0] <= cutoff:
             out[key] = float(s.iloc[-1] - s[s.index <= cutoff].iloc[-1])
