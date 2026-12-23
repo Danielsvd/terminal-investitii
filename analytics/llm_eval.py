@@ -108,7 +108,7 @@ def _median(values):
 def summarize(runs):
     """Un dicționar cu totalurile unui model pe toate răspunsurile lui (`runs` nevid)."""
     out = {"model": runs[0].model, "raspunsuri": len(runs), "sedinte": len({session_of(r.snapshot) for r in runs}),
-           "valide": 0, "format_ok": 0, "cu_numere_fara_acoperire": 0, "numere_fara_acoperire": 0,
+           "valide": 0, "format_ok": 0, "cu_numere_fara_acoperire": 0, "numere_fara_acoperire": 0, "sens_contrazis": 0,
            "chei_inexistente": 0, "puncte_fara_fapte": 0, "puncte_prea_multe_chei": 0, "cauze_ascunse": 0,
            "evenimente_straine": 0, "numere_necitate": 0, "hy": Counter(), "semnale": {}, "erori": []}
     present, cited = Counter(), Counter()
@@ -121,6 +121,7 @@ def summarize(runs):
         out["format_ok"] += not v.shape_errors
         out["cu_numere_fara_acoperire"] += bool(v.number_issues)
         out["numere_fara_acoperire"] += v.n_uncovered
+        out["sens_contrazis"] += len(v.sense_issues)
         out["chei_inexistente"] += len(v.bad_fact_keys)
         out["puncte_fara_fapte"] += len(v.points_without_facts)
         out["puncte_prea_multe_chei"] += len(v.too_many_facts)
@@ -151,6 +152,7 @@ ROWS = (
     ("Răspunsuri JSON valide", lambda s: f"{s['valide']} din {s['raspunsuri']}"),
     ("Schema respectată", lambda s: f"{s['format_ok']} din {s['raspunsuri']}"),
     ("Numere fără acoperire", lambda s: f"{s['numere_fara_acoperire']} (în {s['cu_numere_fara_acoperire']} răspunsuri)"),
+    ("Afirmații cu sens contrazis (lățimea pieței)", lambda s: str(s["sens_contrazis"])),
     ("Chei inexistente", lambda s: str(s["chei_inexistente"])),
     ("Puncte fără fapte", lambda s: str(s["puncte_fara_fapte"])),
     ("Puncte cu prea multe chei", lambda s: str(s["puncte_prea_multe_chei"])),

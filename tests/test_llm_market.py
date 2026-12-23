@@ -120,7 +120,7 @@ def test_highlight_uncovered_scapa_html():
 
 def test_schema_si_prompt():
     assert SCHEMA["required"] == ["rezumat", "puncte", "contradictii", "de_urmarit", "cauze"]
-    assert PROMPT_VERSION == "piata_globala-4"
+    assert PROMPT_VERSION == "piata_globala-5"
     for rule in ("format românesc", "cumpărare sau vânzare", "delta", "„5 din 8”", "Cel mult 4 chei pe punct",
                  "DOAR în „cauze”", 'FĂRĂ „=”', '"fapte": ["macro.scor", "azi.vix"]',
                  "„Diferență N luni”", "BET (prin ETF TVBETETF)", "fără să adauge",
@@ -207,7 +207,7 @@ def test_inregistrarea_se_reciteste(snap):
     assert back.to_dict() == snap.to_dict()
     assert (rec["prompt_version"], rec["model"], rec["ceas_s"], rec["generat"]) == (
         PROMPT_VERSION, "m", 1.23, "2026-12-22T17:30:00+02:00")
-    assert rec["verificare"] == {"ok": True, "fara_acoperire": [], "necitate": []}
+    assert rec["verificare"] == {"ok": True, "fara_acoperire": [], "necitate": [], "sens_contrazis": []}
     assert snapshot_from_json(snap.to_json()).to_dict() == snap.to_dict()        # și instantaneul simplu
 
 
