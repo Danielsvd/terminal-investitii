@@ -37,6 +37,23 @@ def test_spread_credit():
     assert spread_stats(None)["value"] is None
 
 
+def test_spread_delta_3_luni():
+    # manual: ultima zi 04.11.2026, capătul ferestrei 04.08.2026 → 3,90 − 2,99 = +0,91; o lună: 3,90 − 4,09 = −0,19
+    s = pd.Series([2.50, 2.99, 3.40, 4.09, 3.90],
+                  index=pd.to_datetime(["2026-08-01", "2026-08-04", "2026-08-05", "2026-10-02", "2026-11-04"]))
+    st = spread_stats(s)
+    assert st["d3m"] == pytest.approx(0.91) and st["d1m"] == pytest.approx(-0.19)
+    assert spread_stats(s.iloc[2:])["d3m"] is None                  # istoric sub 3 luni: N/A, nu 0
+    assert spread_stats(None)["d3m"] is None
+
+
+def test_spread_delta_3_luni_egala_cu_directia():
+    from analytics.direction import change
+    idx = pd.bdate_range("2025-10-01", "2026-11-04")
+    s = pd.Series(3.0 + np.sin(np.arange(len(idx)) / 17.0), index=idx)
+    assert spread_stats(s)["d3m"] == pytest.approx(change(s, 3))
+
+
 def test_vix_si_fear_greed():
     from analytics import stress as S
     assert [S.vix_state(v) for v in (12, 15, 19.9, 20, 29.9, 30, None)] == \

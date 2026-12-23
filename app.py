@@ -10939,6 +10939,7 @@ def main():
                 pg_shown["stres"].update({
                     name: None if cs["value"] is None else f"{ro(cs['value']):.2f} pp",
                     f"{name} Δ o lună": None if cs["d1m"] is None else f"{ro(cs['d1m']):+.2f} pp",
+                    f"{name} Δ 3 luni": None if cs["d3m"] is None else f"{ro(cs['d3m']):+.2f} pp",
                     f"{name} percentila în ~3 ani": None if cs["value"] is None else f"{ro(cs['pctile']):.0f}%"})
         c_st1.metric("VIX / VIX3M", "N/A" if vterm is None else f"{ro(vterm['ratio']):.2f}",
                      None if vterm is None else state_txt[vterm["state"]], delta_color="off",
@@ -10954,6 +10955,7 @@ def main():
                                f"({cs['start']:%m.%Y}–{cs['date']:%m.%Y}, {cs['n']} zile): {ro(cs['pctile']):.0f}% "
                                "(100% = cel mai larg spread din perioadă). FRED publică doar ultimii ~3 ani din seriile ICE.")
                             + ("" if cs["d1y"] is None else f" Față de acum un an: {ro(cs['d1y']):+.2f} pp."))
+            col.caption("Pe 3 luni: " + ("N/A" if cs["d3m"] is None else f"{ro(cs['d3m']):+.2f} pp"))
         if vterm is not None and len(vterm["series"]) > 1:
             fig_vt = go.Figure(go.Scatter(x=vterm["series"].index, y=vterm["series"].values, mode="lines",
                                           line=dict(color="#3987e5", width=2), name="VIX / VIX3M",
