@@ -78,3 +78,4 @@ def test_verificarea_si_caseta():
 
 def test_promptul_nu_mai_da_exemplu_cu_sens():
     assert "în urma SPY" not in SYSTEM_PROMPT and "primul ETF din pereche" in SYSTEM_PROMPT
+    assert "+" not in SYSTEM_PROMPT        # „semnul +” ajungea lipit în cuvinte: „a+bătut” (proba din 23.12)

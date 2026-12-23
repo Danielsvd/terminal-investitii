@@ -6,7 +6,8 @@ Verificarea răspunsului (`validate_answer`):
 - numerele din toate câmpurile de text trebuie să existe în pachet (`llm_guard.verify_numbers`, G1–G3) sau în
   `snapshot.allowed`; la `cauze`, și în titlul citat;
 - `fapte` trebuie să fie chei existente; fiecare punct are cel puțin o cheie existentă și cel mult `MAX_FACTS`;
-- o cauză apare doar cu titlul citat literal dintr-un titlu de știri al paginii; altfel NU se afișează (H4);
+- o cauză apare doar cu titlul citat literal dintr-un titlu de știri al paginii; altfel NU se afișează (H4).
+  Eticheta „Tn =” din prompt, copiată de model în fața titlului, se scoate înainte de comparație (23.12.2026);
 - `de_urmarit` doar cu publicări din calendar; altfel intrarea e marcată ⚠️ (H4);
 - J4 (22.12.2026): pagina are ~350 de valori, deci un număr greșit poate coincide cu altul. La puncte și la
   contradicții, numerele care există pe pagină, dar nu în secțiunile citate acolo, se notează în `uncited_issues`.
@@ -19,13 +20,14 @@ Interpretarea e „descriptiv, netestat” și nu intră în niciun scor.
 """
 import html
 import json
+import re
 from dataclasses import dataclass, field
 
 from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, verify_numbers, verify_quotes
 from analytics.llm_sense import width_sense_issues
 from analytics.market_snapshot import PageSnapshot
 
-PROMPT_VERSION = "piata_globala-5"
+PROMPT_VERSION = "piata_globala-6"
 MAX_FACTS = 4                     # regula 6 din prompt; verificată în cod (proba 22.12)
 DEFAULT_NUM_CTX = 16384
 
@@ -59,7 +61,7 @@ Reguli obligatorii:
 1. Folosești DOAR numerele din date, scrise exact cum apar acolo (format românesc: virgulă la zecimale, de ex. 4,99%). Nu calculezi, nu rotunjești diferit și nu estimezi alte numere.
 2. Valorile N/A lipsesc: nu le completezi și nu le ghicești.
 3. Fără predicții de preț, fără ținte, fără recomandări de cumpărare sau vânzare.
-4. Cheile care conțin „delta” sunt variații față de acel moment din trecut (de ex. „delta_3_luni” = schimbarea față de acum 3 luni), nu niveluri și nu medii. Când citezi o variație, spui și perioada ei („pe 3 luni”, „față de acum un an”). „Diferență N luni” (lățimea pieței) NU e o variație: e diferența de randament dintre cele două ETF-uri pe ultimele N luni. Semnul + înseamnă că primul ETF din pereche a mers mai bine decât al doilea, semnul - că a mers mai slab; verifici semnul înainte să scrii.
+4. Cheile care conțin „delta” sunt variații față de acel moment din trecut (de ex. „delta_3_luni” = schimbarea față de acum 3 luni), nu niveluri și nu medii. Când citezi o variație, spui și perioada ei („pe 3 luni”, „față de acum un an”). „Diferență N luni” (lățimea pieței) NU e o variație: e diferența de randament dintre cele două ETF-uri pe ultimele N luni. O diferență pozitivă înseamnă că primul ETF din pereche a mers mai bine decât al doilea, iar una negativă că a mers mai slab.
 5. Spui „majoritatea” sau „cele mai multe” doar dacă numerele din date o arată; o numărătoare se citează cu totalul ei („5 din 8”).
 6. „fapte” conține doar cheile exacte din date, adică textul din stânga semnului „=”, FĂRĂ „=” și FĂRĂ valoare. Corect: "fapte": ["macro.scor", "azi.vix"]. Greșit: "fapte": ["macro.scor = 62,4"]. Cel mult 4 chei pe punct; fiecare punct are cel puțin o cheie.
 7. Informațiile din titlurile de știri apar DOAR în „cauze”, cu „titlu” copiat literal dintr-un titlu din date (textul de după „Tn =”). Textul cauzei spune doar ce spune titlul, fără să adauge sectoare, active sau legături care nu sunt în titlu. Fără titlu potrivit, nu scrii cauza. În rezumat și în puncte nu folosești titlurile.
@@ -175,6 +177,9 @@ def _headline_numbers(title):
     return [c[0] for tok in extract_numbers(title) for c in tok.candidates]
 
 
+_TITLE_LABEL = re.compile(r"^\s*T\d{1,2}\s*=\s*")     # „T2 = titlul”, cum apar titlurile în prompt
+
+
 def _calendar_match(item, calendar):
     ev = normalize_quote(item.get("eveniment", "")).lower()
     when = normalize_quote(item.get("data", ""))
@@ -269,7 +274,7 @@ def validate_answer(data, snapshot):
         if c is None:
             continue
         text = _as_str(c.get("text"), f"cauze[{i}].text", errors)
-        title = _as_str(c.get("titlu"), f"cauze[{i}].titlu", errors)
+        title = _TITLE_LABEL.sub("", _as_str(c.get("titlu"), f"cauze[{i}].titlu", errors))
         if not snapshot.headlines or verify_quotes([title], source):
             v.causes_dropped.append({"text": text, "titlu": title})
             continue

@@ -80,6 +80,16 @@ def test_cauza_fara_titlu_literal_e_ascunsa(snap):
     assert "1 cauze fără titlu verificat (ascunse)" in v.badge()
 
 
+def test_eticheta_din_prompt_nu_ascunde_cauza(snap):
+    title = snap.headlines[0]
+    a = good_answer()
+    a["cauze"] = [{"text": "Un motiv.", "titlu": f"T1 = {title}"}, {"text": "Alt motiv.", "titlu": "T2 = Titlu inventat"},
+                  {"text": "Fără titlu.", "titlu": "T1 = "}]
+    v = validate_answer(a, snap)
+    assert v.answer["cauze"] == [{"text": "Un motiv.", "titlu": title}]        # afișat fără etichetă
+    assert [c["titlu"] for c in v.causes_dropped] == ["Titlu inventat", ""]    # protecția rămâne
+
+
 def test_numerele_din_titlu_acopera_doar_cauza(snap):
     a = good_answer()
     a["rezumat"] = "Petrolul a scăzut 5%."            # 5 nu e în date: acoperit doar în cauză
@@ -120,7 +130,7 @@ def test_highlight_uncovered_scapa_html():
 
 def test_schema_si_prompt():
     assert SCHEMA["required"] == ["rezumat", "puncte", "contradictii", "de_urmarit", "cauze"]
-    assert PROMPT_VERSION == "piata_globala-5"
+    assert PROMPT_VERSION == "piata_globala-6"
     for rule in ("format românesc", "cumpărare sau vânzare", "delta", "„5 din 8”", "Cel mult 4 chei pe punct",
                  "DOAR în „cauze”", 'FĂRĂ „=”', '"fapte": ["macro.scor", "azi.vix"]',
                  "„Diferență N luni”", "BET (prin ETF TVBETETF)", "fără să adauge",
