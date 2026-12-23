@@ -213,6 +213,8 @@ def main(argv=None):
     print("\nVerificare: " + ver.badge())
     for issue in ver.number_issues:
         print(f"  {issue.where}: " + ", ".join(t.text for t in issue.tokens))
+    for sense in ver.sense_issues:
+        print(f"  {sense.where}: sens contrazis de date ({'; '.join(sense.details)})")
     if ver.uncited_note():
         print("Notă (nu schimbă verificarea): " + ver.uncited_note())
         for issue in ver.uncited_issues:
