@@ -18,9 +18,11 @@ def test_vix_liniar_si_capete():
 
 def test_curba():
     assert m.pillar_curve(-0.2)["score"] == 0
-    assert m.pillar_curve(0.0)["score"] == 50
-    assert m.pillar_curve(0.49)["score"] == 50
+    assert m.pillar_curve(0.0)["score"] == 0
+    assert m.pillar_curve(0.2)["score"] == pytest.approx(40)      # 0,2 ÷ 0,5
+    assert m.pillar_curve(0.49)["score"] == pytest.approx(98)     # fără treaptă la 0,5 pp
     assert m.pillar_curve(0.5)["score"] == 100
+    assert m.pillar_curve(1.4)["score"] == 100
     assert m.pillar_curve(None)["score"] is None
 
 
@@ -46,20 +48,43 @@ def test_credit_fata_de_sma50():
     assert m.pillar_credit(up)["score"] == 100
     assert m.pillar_credit(up)["value"] == pytest.approx(1.03 / 1.0006 - 1)
     assert m.pillar_credit(down)["score"] == 0
-    assert m.pillar_credit(flat)["score"] == 50
+    # flat: sma50 = 50,005/50 = 1,0001 → abatere 0,48995% → 50 + 50 × 0,48995 = 74,50
+    assert m.pillar_credit(flat)["score"] == pytest.approx(74.4975, abs=1e-3)
+    assert m.pillar_credit(base)["score"] == pytest.approx(50)
     assert m.pillar_credit(pd.Series([1.0] * 49))["score"] is None
     assert m.pillar_credit(None)["score"] is None
 
 
-def test_sectoare():
-    rets = {"Tehnologie": 0.05, "Financiar": 0.04, "Energie": 0.03, "Utilități": -0.01,
-            "Sănătate": 0.0, "Industrial": 0.01, "Consum de Bază": -0.02}
-    assert m.pillar_sectors(rets)["score"] == 100        # 2 ciclice în top 3
-    rets2 = dict(rets, **{"Utilități": 0.10, "Financiar": -0.05})
-    assert m.pillar_sectors(rets2)["score"] == 0         # Utilități, Tehnologie, Energie
-    rets3 = dict(rets, **{"Financiar": -0.05, "Sănătate": 0.045})
-    assert m.pillar_sectors(rets3)["score"] == 50        # Tehnologie, Sănătate, Energie
-    assert m.pillar_sectors({"Tehnologie": 0.1})["score"] is None
+SECT = {"Tehnologie": 0.04, "Consum Discreționar": 0.02, "Financiar": 0.00, "Comunicații": 0.02,   # medie 2%
+        "Utilități": 0.00, "Consum de Bază": 0.02,                                                # medie 1%
+        "Energie": 0.30}                                                                          # nu contează
+
+
+def test_sectoare_diferenta_ciclice_defensive():
+    assert m.sector_gap(SECT) == pytest.approx(0.01)
+    p = m.pillar_sectors(SECT)
+    assert p["score"] == pytest.approx(62.5)             # 50 + 50 × 1 ÷ 4
+    assert p["value"] == pytest.approx(0.01)
+    assert p["detail"] == "ciclice +2,00% − defensive +1,00% pe o lună = +1,00 pp"
+    assert m.pillar_sectors(SECT, half_width=0.02)["score"] == pytest.approx(75)
+    assert m.pillar_sectors(dict(SECT, Tehnologie=0.40))["score"] == 100
+    assert m.pillar_sectors(dict(SECT, Tehnologie=-0.40))["score"] == 0
+
+
+def test_sectoare_lipsa_unuia_din_cele_6_da_na():
+    # o medie pe alte sectoare ar fi altă mărime: pilonul iese din scor, nu devine neutru
+    for bad in ({k: v for k, v in SECT.items() if k != "Utilități"}, dict(SECT, Financiar=np.nan), {}, None):
+        assert m.sector_gap(bad) is None
+        assert m.pillar_sectors(bad)["score"] is None
+    assert m.pillar_sectors({k: v for k, v in SECT.items() if k != "Energie"})["score"] == pytest.approx(62.5)
+
+
+def test_fara_salturi_la_pragurile_vechi():
+    # o mișcare infimă peste vechiul prag nu mai mută pilonul cu 50 de puncte
+    ratio = lambda x: pd.Series([1.0] * 59 + [x])
+    assert abs(m.pillar_credit(ratio(1.01022))["score"] - m.pillar_credit(ratio(1.01018))["score"]) < 0.5
+    assert abs(m.pillar_curve(0.501)["score"] - m.pillar_curve(0.499)["score"]) < 0.5
+    assert abs(m.pillar_curve(0.001)["score"] - m.pillar_curve(-0.001)["score"]) < 0.5
 
 
 def test_verdict_media_ponderata():

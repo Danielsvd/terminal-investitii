@@ -1,4 +1,4 @@
-"""Stabilitatea scorului macro: pilonii treptați, istoricul fără date din viitor și numărarea salturilor.
+"""Stabilitatea scorului macro: regulile vechi, istoricul fără date din viitor și numărarea salturilor.
 Valorile de referință sunt calculate de mână (în comentarii)."""
 import numpy as np
 import pandas as pd
@@ -12,54 +12,21 @@ SECTORS = {"XLK": "Tehnologie", "XLF": "Financiar", "XLE": "Energie", "XLV": "S�
            "XLB": "Materiale", "XLRE": "Imobiliare", "XLC": "Comunicații"}
 
 
-# --- Pilonii treptați -------------------------------------------------------------------------------------------
+# --- Regulile vechi, păstrate pentru comparație -------------------------------------------------------------------
 
-def _ratio(last):
-    return pd.Series([1.0] * 59 + [last])
-
-
-def test_credit_treptat_liniar_cu_capetele_de_azi():
-    # x = 1,0051: SMA50 = (49 + 1,0051)/50 = 1,000102 → abatere 0,4998% → 50 + 50·0,4998 = 74,99
-    p = ms.pillar_credit_graded(_ratio(1.0051))
-    dev = 1.0051 / ((49 + 1.0051) / 50) - 1
-    assert p["value"] == pytest.approx(dev)
-    assert p["score"] == pytest.approx(74.99, abs=0.01)
-    assert ms.pillar_credit_graded(_ratio(1.0))["score"] == pytest.approx(50)
-    assert ms.pillar_credit_graded(_ratio(1.03))["score"] == 100
-    assert ms.pillar_credit_graded(_ratio(0.97))["score"] == 0
-    assert ms.pillar_credit_graded(pd.Series([1.0] * 49))["score"] is None
-    assert ms.pillar_credit_graded(None)["score"] is None
-
-
-def test_curba_treptata():
-    assert ms.pillar_curve_graded(-0.3)["score"] == 0
-    assert ms.pillar_curve_graded(0.0)["score"] == 0
-    assert ms.pillar_curve_graded(0.2)["score"] == pytest.approx(40)
-    assert ms.pillar_curve_graded(0.5)["score"] == 100
-    assert ms.pillar_curve_graded(1.4)["score"] == 100
-    assert ms.pillar_curve_graded(None)["score"] is None
-    assert ms.pillar_curve_graded(np.nan)["score"] is None
-
-
-RETS = {"Tehnologie": 0.04, "Consum Discreționar": 0.02, "Financiar": 0.00, "Comunicații": 0.02,   # medie 2%
-        "Utilități": 0.00, "Consum de Bază": 0.02,                                                # medie 1%
-        "Energie": 0.30}                                                                          # nu contează
-
-
-def test_diferenta_ciclice_minus_defensive():
-    assert ms.sector_gap(RETS) == pytest.approx(0.01)
-    assert ms.sector_gap({k: v for k, v in RETS.items() if k != "Utilități"}) is None
-    assert ms.sector_gap(dict(RETS, Financiar=np.nan)) is None
-    assert ms.sector_gap({}) is None and ms.sector_gap(None) is None
-
-
-def test_sectoare_treptat():
-    # diferență +1 pp: la interval ±2 pp → 75; la ±4 pp → 62,5
-    assert ms.pillar_sectors_graded(RETS, 0.02)["score"] == pytest.approx(75)
-    assert ms.pillar_sectors_graded(RETS, 0.04)["score"] == pytest.approx(62.5)
-    assert ms.pillar_sectors_graded(dict(RETS, Tehnologie=0.40), 0.02)["score"] == 100
-    assert ms.pillar_sectors_graded(dict(RETS, Tehnologie=-0.40), 0.02)["score"] == 0
-    assert ms.pillar_sectors_graded({}, 0.02)["score"] is None
+def test_regulile_vechi_raman_in_trepte():
+    ratio = lambda x: pd.Series([1.0] * 59 + [x])                      # 1,005 → +0,49%; 1,03 → +2,94%
+    assert [ms.old_pillar_credit(ratio(x))["score"] for x in (0.97, 1.005, 1.03)] == [0, 50, 100]
+    assert ms.old_pillar_credit(None)["score"] is None
+    assert [ms.old_pillar_curve(x)["score"] for x in (-0.2, 0.0, 0.49, 0.5)] == [0, 50, 50, 100]
+    assert ms.old_pillar_curve(None)["score"] is None
+    rets = {"Tehnologie": 0.05, "Financiar": 0.04, "Energie": 0.03, "Utilități": -0.01,
+            "Sănătate": 0.0, "Industrial": 0.01, "Consum de Bază": -0.02}
+    assert ms.old_pillar_sectors(rets)["score"] == 100                 # 2 ciclice în primele 3
+    assert ms.old_pillar_sectors(dict(rets, **{"Utilități": 0.10, "Financiar": -0.05}))["score"] == 0
+    p = ms.old_pillar_sectors(dict(rets, **{"Financiar": -0.05, "Sănătate": 0.045}))
+    assert p["score"] == 50 and p["value"] == ["Tehnologie", "Sănătate", "Energie"]
+    assert ms.old_pillar_sectors({"Tehnologie": 0.1})["score"] is None
 
 
 # --- Istoricul zi de zi -----------------------------------------------------------------------------------------
@@ -78,17 +45,20 @@ def test_istoricul_foloseste_exact_functiile_aplicatiei():
     adj, raw = _market()
     day = adj.index[-1]
     row = ms.pillar_table(adj, raw, adj.index[-1:], SECTORS, (0.02,)).loc[day]
-    assert row["credit"] == m.pillar_credit((adj["HYG"] / adj["IEF"]))["score"]
+    assert row["credit"] == pytest.approx(m.pillar_credit(adj["HYG"] / adj["IEF"])["score"])
+    assert row["credit_v"] == ms.old_pillar_credit(adj["HYG"] / adj["IEF"])["score"]
     assert row["vix"] == pytest.approx(m.pillar_vix(raw["^VIX"].iloc[-1])["score"])
     # aplicația cere „3mo”: închiderile de la aceeași zi de acum 3 luni încoace
     w = adj.loc[adj.index >= day - pd.DateOffset(months=3), ["SPY", "UUP"]].pct_change().dropna()
     assert row["dolar"] == pytest.approx(m.pillar_dollar(w["SPY"].corr(w["UUP"]))["score"])
     rets = {name: m.period_return(adj[tk]) for tk, name in SECTORS.items()}
-    assert row["sectoare"] == m.pillar_sectors(rets)["score"]
-    assert row["sectoare_2pp"] == pytest.approx(ms.pillar_sectors_graded(rets, 0.02)["score"])
+    assert row["sectoare"] == pytest.approx(m.pillar_sectors(rets)["score"])
+    assert row["sectoare_v"] == ms.old_pillar_sectors(rets)["score"]
+    assert row["sectoare_2pp"] == pytest.approx(m.pillar_sectors(rets, 0.02)["score"])
     spread = raw["^TNX"].iloc[-1] - m.tbill_discount_to_bey(raw["^IRX"].iloc[-1])
     assert row["v_curba"] == pytest.approx(spread)
-    assert row["curba"] == m.pillar_curve(spread)["score"]
+    assert row["curba"] == pytest.approx(m.pillar_curve(spread)["score"])
+    assert row["curba_v"] == ms.old_pillar_curve(spread)["score"]
 
 
 def test_viitorul_nu_schimba_trecutul():
@@ -201,9 +171,10 @@ def test_zile_cu_eticheta_diferita():
 
 def test_variantele_schimba_doar_pilonii_anuntati():
     v = ms.variants((0.02, 0.03))
-    assert v["acum"] == BASE
-    assert v["credit"] == {**BASE, "credit": "credit_t"}
-    assert v["curba"] == {**BASE, "curba": "curba_t"}
-    assert v["sectoare_3pp"] == {**BASE, "sectoare": "sectoare_3pp"}
-    assert v["toate_2pp"] == {**BASE, "credit": "credit_t", "curba": "curba_t", "sectoare": "sectoare_2pp"}
-    assert len(v) == 7
+    old = {**BASE, "credit": "credit_v", "curba": "curba_v", "sectoare": "sectoare_v"}
+    assert v["acum"] == BASE and v["vechi"] == old
+    assert v["credit"] == {**old, "credit": "credit"}
+    assert v["curba"] == {**old, "curba": "curba"}
+    assert v["sectoare_3pp"] == {**old, "sectoare": "sectoare_3pp"}
+    assert v["toate_2pp"] == {**BASE, "sectoare": "sectoare_2pp"}
+    assert len(v) == 8

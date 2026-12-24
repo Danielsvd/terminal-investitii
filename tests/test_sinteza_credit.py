@@ -15,7 +15,8 @@ def test_credit_sentence_pe_banda():
     assert m.credit_sentence(m.pillar_credit(_ratio(0.97))) == (
         "Piața de credit: retragere din risc (HYG/IEF -2,94% față de media pe 50 de ședințe, sub banda de ±1%).")
     assert m.credit_sentence(m.pillar_credit(_ratio(1.03))).startswith("Piața de credit: apetit pentru risc (HYG/IEF +2,94%")
-    assert m.credit_sentence(m.pillar_credit(_ratio(1.005))).startswith("Piața de credit: neutră (HYG/IEF +0,49%")
+    assert m.credit_sentence(m.pillar_credit(_ratio(1.005))) == (
+        "Piața de credit: fără semnal clar (HYG/IEF +0,49% față de media pe 50 de ședințe, în interiorul benzii de ±1%).")
     assert m.credit_sentence(m.pillar_credit(pd.Series([1.0] * 10))) is None
     assert m.credit_sentence(None) is None
 

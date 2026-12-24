@@ -167,6 +167,11 @@ VIX_CALM, VIX_PANIC = 15.0, 25.0
 DOLLAR_CORR_SEVERE = -0.70
 SECTOR_CYCLICAL = ("Tehnologie", "Consum Discreționar", "Financiar", "Comunicații")
 SECTOR_DEFENSIVE = ("Utilități", "Consum de Bază")
+# Credit, sectoare și curbă sunt liniare din 24.12.2026 (înainte, în trepte de 50 de puncte): măsurat cu
+# tools/macro_salturi.py pe 23.12.2021–23.12.2026, salturile de ≥ 10 puncte de la o zi la alta scad de la 282 la 169.
+# ±4 pp: în ~20% din zile pilonul e la fiecare capăt. S-a măsurat stabilitatea, nu puterea de predicție.
+SECTOR_GAP_BAND = 0.04
+CURVE_FULL_PP = 0.5
 SENTIMENT_BAND = 0.15
 
 
@@ -183,18 +188,19 @@ def _pillar(score, value, detail):
 
 
 def pillar_credit(ratio):
-    """HYG/IEF față de media lui pe 50 de ședințe: > +1% = 100, < −1% = 0, între = 50."""
+    """HYG/IEF față de media lui pe 50 de ședințe, liniar: ≤ −1% = 0, 0% = 50, ≥ +1% = 100."""
     s = pd.to_numeric(pd.Series(ratio, dtype="float64"), errors="coerce").dropna() if ratio is not None else pd.Series(dtype="float64")
     if len(s) < CREDIT_SMA_DAYS:
         return _pillar(None, None, f"sub {CREDIT_SMA_DAYS} de ședințe de istoric HYG/IEF")
     sma = float(s.iloc[-CREDIT_SMA_DAYS:].mean())
     dev = float(s.iloc[-1]) / sma - 1.0
-    score = 100.0 if dev > CREDIT_BAND else 0.0 if dev < -CREDIT_BAND else 50.0
+    score = 50.0 + 50.0 * dev / CREDIT_BAND
     return _pillar(score, dev, f"HYG/IEF la {ro(dev * 100):+.2f}% față de media pe {CREDIT_SMA_DAYS} de ședințe")
 
 
 def credit_sentence(pillar):
-    """Propoziția despre piața de credit din Sinteza AI, din pilonul `pillar_credit` (aceeași regulă și bandă).
+    """Propoziția despre piața de credit din Sinteza AI, din pilonul `pillar_credit` (aceeași bandă): semnal numai la
+    capete (scor 0 sau 100), „fără semnal clar” în interiorul benzii, unde scorul e liniar.
     None dacă pilonul n-are date: Sinteza nu afirmă nimic despre credit."""
     if not pillar or pillar.get("score") is None or pillar.get("value") is None:
         return None
@@ -203,7 +209,7 @@ def credit_sentence(pillar):
         return f"Piața de credit: apetit pentru risc ({dev}, peste banda de ±{CREDIT_BAND * 100:.0f}%)."
     if pillar["score"] <= 0:
         return f"Piața de credit: retragere din risc ({dev}, sub banda de ±{CREDIT_BAND * 100:.0f}%)."
-    return f"Piața de credit: neutră ({dev}, în banda de ±{CREDIT_BAND * 100:.0f}%)."
+    return f"Piața de credit: fără semnal clar ({dev}, în interiorul benzii de ±{CREDIT_BAND * 100:.0f}%)."
 
 
 def credit_band_frame(ratio):
@@ -235,31 +241,40 @@ def pillar_dollar(corr):
     return _pillar(score, c, f"corelație {ro(c):+.2f}")
 
 
-def pillar_sectors(month_returns):
-    """Primele 3 sectoare SUA după randamentul pe o lună: ≥ 2 ciclice = 100; altfel, un defensiv
-    printre ele = 0; altfel 50. `month_returns`: dict sector -> randament (fracție)."""
+def _sector_means(month_returns):
+    """(media celor 4 sectoare ciclice, media celor 2 defensive) sau None dacă lipsește oricare dintre cele 6:
+    o medie pe alte sectoare ar fi altă mărime."""
     clean = {k: _finite(v) for k, v in (month_returns or {}).items()}
-    clean = {k: v for k, v in clean.items() if v is not None}
-    if len(clean) < 6:
-        return _pillar(None, None, "sub 6 sectoare cu randament pe o lună")
-    top = [k for k, _ in sorted(clean.items(), key=lambda kv: kv[1], reverse=True)[:3]]
-    n_cyc = sum(1 for k in top if k in SECTOR_CYCLICAL)
-    if n_cyc >= 2:
-        score = 100.0
-    elif any(k in SECTOR_DEFENSIVE for k in top):
-        score = 0.0
-    else:
-        score = 50.0
-    return _pillar(score, top, "primele 3 pe o lună: " + ", ".join(top))
+    cyc, dfn = [clean.get(k) for k in SECTOR_CYCLICAL], [clean.get(k) for k in SECTOR_DEFENSIVE]
+    if any(v is None for v in cyc + dfn):
+        return None
+    return sum(cyc) / len(cyc), sum(dfn) / len(dfn)
+
+
+def sector_gap(month_returns):
+    """Ciclice − defensive: diferența mediilor randamentelor pe o lună (fracție) sau None."""
+    means = _sector_means(month_returns)
+    return None if means is None else means[0] - means[1]
+
+
+def pillar_sectors(month_returns, half_width=SECTOR_GAP_BAND):
+    """Media sectoarelor ciclice − media celor defensive pe o lună, liniar: ≤ −4 pp = 0, 0 = 50, ≥ +4 pp = 100.
+    `month_returns`: dict sector -> randament (fracție); `half_width`: capătul intervalului (fracție)."""
+    means = _sector_means(month_returns)
+    if means is None:
+        return _pillar(None, None, "lipsește un sector ciclic sau defensiv cu randament pe o lună")
+    gap = means[0] - means[1]
+    return _pillar(50.0 + 50.0 * gap / half_width, gap,
+                   f"ciclice {ro(means[0] * 100):+.2f}% − defensive {ro(means[1] * 100):+.2f}% pe o lună "
+                   f"= {ro(gap * 100):+.2f} pp")
 
 
 def pillar_curve(spread):
-    """10A − 3L, aceeași zi: < 0 (inversată) = 0; 0–0,5 pp = 50; ≥ 0,5 pp = 100."""
+    """10A − 3L, aceeași zi, liniar: ≤ 0 pp (plată sau inversată) = 0, 0,25 pp = 50, ≥ 0,5 pp = 100."""
     s = _finite(spread)
     if s is None:
         return _pillar(None, None, "spread 10A − 3L indisponibil")
-    score = 0.0 if s < 0 else 50.0 if s < 0.5 else 100.0
-    return _pillar(score, s, f"spread {ro(s):+.2f} pp")
+    return _pillar(100.0 * s / CURVE_FULL_PP, s, f"spread {ro(s):+.2f} pp")
 
 
 def pillar_sentiment(sentiment):

@@ -1,10 +1,10 @@
 """Stabilitatea scorului macro din „4. Piață Globală”: cât sare de la o zi la alta și din cauza cărui pilon.
 Pur (fără `st.*`, fără rețea). Folosit doar de `tools/macro_salturi.py`; aplicația NU importă acest modul.
 
-Compară regulile de acum (`analytics/macro.py`) cu variante treptate ale celor trei piloni în trepte măsurabili pe
-istoric (credit, sectoare, curbă). Variantele sunt propuneri, netestate ca putere de predicție: aici se măsoară numai
-stabilitatea. Sentimentul nu are istoric, deci scorul istoric stă pe 90 din 100 de puncte de pondere, iar o treaptă
-cântărește aici de 100/90 ori mai mult decât în aplicație (sectoare 50 de puncte: 8,33 aici, 7,5 în aplicație).
+Compară regulile din aplicație (`analytics/macro.py`, liniare din 24.12.2026) cu regulile vechi, în trepte, păstrate
+aici doar pentru comparație. Se măsoară numai stabilitatea, nu puterea de predicție. Sentimentul nu are istoric, deci
+scorul istoric stă pe 90 din 100 de puncte de pondere, iar o mișcare a unui pilon cântărește aici de 100/90 ori mai
+mult decât în aplicație (sectoare 50 de puncte: 8,33 aici, 7,5 în aplicație).
 """
 import numpy as np
 import pandas as pd
@@ -13,7 +13,6 @@ from analytics import macro as m
 from analytics.risk import common_day_correlation
 
 PILLARS = ("credit", "vix", "dolar", "sectoare", "curba")     # fără sentiment: nu are istoric
-CURVE_FULL_PP = 0.5             # capetele de azi ale curbei: 0 și 0,5 pp
 JUMP_LEVELS = (5.0, 7.5, 10.0)  # puncte de scor, de la o ședință la următoarea
 CALM_MARKET = 0.005             # |S&P 500| sub 0,5% în ziua saltului
 REVERSAL_SESSIONS = 3
@@ -22,41 +21,36 @@ QUOTE_SESSIONS = 10             # aplicația cere „10d” la ^VIX, ^TNX, ^IRX
 _EPS = 1e-9                     # 5,00 calculat ca 4,9999999999 rămâne 5,00
 
 
-# --- Pilonii treptați (propuneri) -------------------------------------------------------------------------------
+# --- Regulile vechi, în trepte (în aplicație până la 24.12.2026) --------------------------------------------------
 
-def pillar_credit_graded(ratio):
-    """HYG/IEF față de SMA 50, liniar: −1% sau mai puțin = 0, 0% = 50, +1% sau mai mult = 100."""
+def old_pillar_credit(ratio):
+    """HYG/IEF față de SMA 50: > +1% = 100, < −1% = 0, între = 50."""
     base = m.pillar_credit(ratio)
     if base["score"] is None:
         return base
-    return m._pillar(50.0 + 50.0 * base["value"] / m.CREDIT_BAND, base["value"], base["detail"])
+    dev = base["value"]
+    return m._pillar(100.0 if dev > m.CREDIT_BAND else 0.0 if dev < -m.CREDIT_BAND else 50.0, dev, base["detail"])
 
 
-def pillar_curve_graded(spread):
-    """10A − 3L, liniar: 0 pp sau mai puțin = 0, 0,5 pp sau mai mult = 100."""
+def old_pillar_curve(spread):
+    """10A − 3L: < 0 = 0; 0–0,5 pp = 50; ≥ 0,5 pp = 100."""
     base = m.pillar_curve(spread)
     if base["score"] is None:
         return base
-    return m._pillar(100.0 * base["value"] / CURVE_FULL_PP, base["value"], base["detail"])
+    v = base["value"]
+    return m._pillar(0.0 if v < 0 else 50.0 if v < m.CURVE_FULL_PP else 100.0, v, base["detail"])
 
 
-def sector_gap(month_returns):
-    """Media randamentelor pe o lună ale celor 4 sectoare ciclice minus media celor 2 defensive (fracție).
-    None dacă lipsește oricare dintre cele 6: o medie pe alte sectoare ar fi altă mărime."""
+def old_pillar_sectors(month_returns):
+    """Primele 3 sectoare pe o lună: ≥ 2 ciclice = 100; altfel un defensiv = 0; altfel 50. `value` = primele 3."""
     clean = {k: m._finite(v) for k, v in (month_returns or {}).items()}
-    cyc = [clean.get(k) for k in m.SECTOR_CYCLICAL]
-    dfn = [clean.get(k) for k in m.SECTOR_DEFENSIVE]
-    if any(v is None for v in cyc + dfn):
-        return None
-    return sum(cyc) / len(cyc) - sum(dfn) / len(dfn)
-
-
-def pillar_sectors_graded(month_returns, half_width):
-    """Ciclice − defensive pe o lună, liniar: −`half_width` sau mai puțin = 0, 0 = 50, +`half_width` sau mai mult = 100."""
-    gap = sector_gap(month_returns)
-    if gap is None:
-        return m._pillar(None, None, "lipsește un sector ciclic sau defensiv")
-    return m._pillar(50.0 + 50.0 * gap / half_width, gap, f"ciclice − defensive {gap * 100:+.2f} pp")
+    clean = {k: v for k, v in clean.items() if v is not None}
+    if len(clean) < 6:
+        return m._pillar(None, None, "sub 6 sectoare cu randament pe o lună")
+    top = [k for k, _ in sorted(clean.items(), key=lambda kv: kv[1], reverse=True)[:3]]
+    cyc = sum(k in m.SECTOR_CYCLICAL for k in top)
+    score = 100.0 if cyc >= 2 else 0.0 if any(k in m.SECTOR_DEFENSIVE for k in top) else 50.0
+    return m._pillar(score, top, "primele 3 pe o lună: " + ", ".join(top))
 
 
 def _width_key(width):
@@ -64,14 +58,15 @@ def _width_key(width):
 
 
 def variants(widths):
-    """{variantă: {pilon: coloana din `pillar_table`}}: regulile de acum, fiecare schimbare singură, apoi toate trei."""
+    """{variantă: {pilon: coloana din `pillar_table`}}: „acum” = regulile din aplicație; „vechi” = cele în trepte;
+    credit / curba / sectoare_Npp = „vechi” cu un singur pilon liniar; toate_Npp = „acum” cu alt interval la sectoare."""
     now = {k: k for k in PILLARS}
-    out = {"acum": now, "credit": {**now, "credit": "credit_t"}, "curba": {**now, "curba": "curba_t"}}
+    old = {**now, "credit": "credit_v", "curba": "curba_v", "sectoare": "sectoare_v"}
+    out = {"acum": now, "vechi": old, "credit": {**old, "credit": "credit"}, "curba": {**old, "curba": "curba"}}
     for w in widths:
-        out[_width_key(w)] = {**now, "sectoare": _width_key(w)}
+        out[_width_key(w)] = {**old, "sectoare": _width_key(w)}
     for w in widths:
-        out[_width_key(w).replace("sectoare", "toate")] = {**now, "credit": "credit_t", "curba": "curba_t",
-                                                           "sectoare": _width_key(w)}
+        out[_width_key(w).replace("sectoare", "toate")] = {**now, "sectoare": _width_key(w)}
     return out
 
 
@@ -90,16 +85,16 @@ def _pillars_on(day, adj, raw, sector_names, widths):
     p = {"credit": m.pillar_credit(ratio), "vix": m.pillar_vix(None if vix.empty else vix.iloc[-1]),
          "dolar": m.pillar_dollar(None if corr.empty else corr.loc["SPY", "UUP"]),
          "sectoare": m.pillar_sectors(rets), "curba": m.pillar_curve(spread),
-         "credit_t": pillar_credit_graded(ratio), "curba_t": pillar_curve_graded(spread)}
-    p.update({_width_key(w): pillar_sectors_graded(rets, w) for w in widths})
+         "credit_v": old_pillar_credit(ratio), "curba_v": old_pillar_curve(spread), "sectoare_v": old_pillar_sectors(rets)}
+    p.update({_width_key(w): m.pillar_sectors(rets, w) for w in widths})
     row = {k: v["score"] for k, v in p.items()}
     row.update({"v_credit": p["credit"]["value"], "v_vix": p["vix"]["value"], "v_dolar": p["dolar"]["value"],
-                "v_curba": spread, "v_sectoare": sector_gap(rets)})
-    return row, ", ".join(p["sectoare"]["value"] or [])
+                "v_curba": spread, "v_sectoare": m.sector_gap(rets)})
+    return row, ", ".join(p["sectoare_v"]["value"] or [])
 
 
 def pillar_table(adj, raw, sessions, sector_names, widths):
-    """Scorurile pilonilor (regulile de acum și variantele treptate) la fiecare ședință, doar din datele de până atunci.
+    """Scorurile pilonilor (regulile din aplicație, cele vechi și alte intervale la sectoare) la fiecare ședință, doar din datele de până atunci.
 
     `adj`: închideri ajustate (HYG, IEF, SPY, UUP, sectoarele); `raw`: ^VIX, ^TNX, ^IRX. Ajustarea ulterioară pentru
     dividende nu aduce date din viitor: pilonii folosesc doar rapoarte între prețuri ale aceleiași serii.

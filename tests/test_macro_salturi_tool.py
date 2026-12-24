@@ -60,7 +60,7 @@ def test_rulare_completa(tmp_path, monkeypatch, capsys):
     assert all(c[3].endswith(f"{c[1]}_2026-12-23") for c in calls)
     text = (tmp_path / "macro_salturi_raport.txt").read_text(encoding="utf-8")
     assert text.strip() in capsys.readouterr().out
-    for part in ("acum", "toate_3pp", "Sentimentul", "netestat", "23.12.2026", "închideri"):
+    for part in ("acum", "vechi", "toate_3pp", "Sentimentul", "netestat", "23.12.2026", "închideri"):
         assert part in text, part
     # cifra din raport = numărată direct din CSV
     n5 = int((df["scor_acum"].diff().abs() >= 5 - 1e-9).sum())
