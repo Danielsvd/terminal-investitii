@@ -1215,7 +1215,7 @@ def main():
             assert i_expl is not None and i_pil is not None and i_expl < i_pil, "explicația scorului nu e deasupra pilonilor"
             assert any("Sinteza pe reguli" in h for h in heads), "lipsește Sinteza pe reguli"
             # Faza 5 (D7, 22.12): blocurile pe reguli din Piață globală nu mai poartă eticheta „AI”
-            assert any("Analiza Fluxului" in v for v in md_vals), "lipsește Analiza Fluxului"
+            assert any("Ce sectoare conduc" in v for v in md_vals), "lipsește Ce sectoare conduc"
             wrong = [w for w in ("Inteligenței Artificiale", "Analiza AI", "Quant-AI") if any(w in h for h in heads)]
             assert not wrong, f"etichete AI pe blocuri cu reguli: {wrong}"
             expl = md_vals[i_expl + 1]
