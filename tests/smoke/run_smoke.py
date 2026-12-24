@@ -97,7 +97,15 @@ LOSS_INFO = dict(RICH_INFO, longName="Pierderi Corp", sector="Financial Services
                  debtToEquity=900.0, payoutRatio=None, dividendRate=None)
 
 
+# contractul activ din spatele simbolului continuu; NG=F lipsește intenționat (variația zilei → N/A)
+FUTURE_CONTRACTS = {"GC=F": "GCG27.CMX", "SI=F": "SIH27.CMX", "CL=F": "CLG27.NYM", "BZ=F": "BZH27.NYM", "HG=F": "HGH27.CMX"}
+
+
 def _info_for(sym):
+    if sym in FUTURE_CONTRACTS:
+        return {"underlyingSymbol": FUTURE_CONTRACTS[sym]}
+    if sym == "NG=F":
+        return {}
     if sym == "EMPTY":   # ca pe Streamlit Cloud când Yahoo refuză endpoint-ul de fundamentale
         return {"trailingPegRatio": None}
     if sym.endswith(".RO") or sym.endswith(".DE"):
@@ -1410,6 +1418,11 @@ def main():
             assert len(qts) == 2 and [len(q) for q in qts] == [6, 6], [len(q) for q in qts]
             assert not any(q.isna().any().any() for q in qts), "celule nule în indici / mărfuri (se afișează „None”)"
             print("Indici:", qts[0][["Simbol", "Preț", "Variație %", "Data"]].values.tolist())
+            # 24.12.2026: variația mărfurilor e pe contractul activ, nu pe simbolul continuu
+            com = qts[1].set_index("Simbol")
+            want = fake_download(["BZH27.NYM"], period="1mo")["Close"]["BZH27.NYM"].pct_change().iloc[-1] * 100
+            assert abs(_ro_num(com.loc["BZ=F", "Variație %"].rstrip("%")) - want) < 0.011, (com.loc["BZ=F"].tolist(), want)
+            assert com.loc["NG=F", "Variație %"] == "N/A" and com.loc["NG=F", "Preț"] != "N/A", com.loc["NG=F"].tolist()
             tops = [getattr(d.value, "data", d.value) for d in at.dataframe if list(getattr(getattr(d.value, "data", d.value), "columns", []))
                     == ["Instrument", "Preț", "Monedă", "Variație %"]]
             assert len(tops) >= 2, f"topurile SUA / Europa lipsesc ({len(tops)} tabele)"
