@@ -681,6 +681,7 @@ def install_fakes():
 FAKE_FRED_KEY = "0" * 32
 
 EXPECTED_MESSAGES = (
+    "Date SUA întârziate",                        # scenariul cu ultimele ședințe lipsă (24.12.2026)
     "(prag absolut 45%, netestat)", "(prag absolut 20%, netestat)",   # nivelul IV la bani pe lanțul sintetic
     "(netestat):** call-urile", "DIVERGENȚĂ (netestat)", "PESIMISM ÎN OPȚIUNI (netestat)", "NEUTRU (netestat)",  # verdict put/call
     "Fără opțiuni listate în Yahoo", "Yahoo nu a trimis lista de expirări", "Nicio expirare cu 20–45", "Greeks N/A",   # simboluri fără opțiuni sau fără cotații
@@ -1646,6 +1647,32 @@ def main():
         assert any("Datele paginii s-au schimbat" in str(c.value) for c in at2.caption), "lipsește nota de date schimbate"
         assert len(posts) == 2, "schimbarea orizontului a chemat modelul"
     requests.get, requests.post = _get_prev, _post_prev
+
+    # 24.12.2026: Yahoo fără ultimele ședințe la seriile SUA (cazul din 23.12) → avertisment; date la zi → niciunul
+    import streamlit as _st
+    import yfinance as yf
+    lag_text = lambda t: [str(w.value) for w in t.warning if "Date SUA întârziate" in str(w.value)]
+    radio().set_value("4. Piață Globală").run()
+    assert not lag_text(at), f"avertisment fals de date întârziate: {lag_text(at)}"
+    late = {"^GSPC", "^IXIC", "RSP", "XLK", "HYG"}
+
+    def _late_download(tickers, *a, **k):
+        out = fake_download(tickers, *a, **k)
+        level = 0 if k.get("group_by") == "ticker" else 1
+        if len(out) > 20:
+            out.iloc[-6:, out.columns.get_level_values(level).isin(late)] = np.nan
+        return out
+    yf.download = _late_download
+    _st.cache_data.clear()
+    at.run()
+    check(at, "4. Piață Globală cu date SUA întârziate")
+    got = lag_text(at)
+    assert len(got) == 1 and all(x in got[0] for x in ("indici (^GSPC, ^IXIC)", "lățimea pieței (RSP)", "sectoare (XLK)",
+                                                       "credit HYG/IEF: ")), got
+    assert "SPY" not in got[0], got
+    print("Date SUA întârziate:", got[0])
+    yf.download = fake_download
+    _st.cache_data.clear()
 
     for w in sorted(set(app_warnings)):
         problems.append(f"[avertisment în codul aplicației] {w}")

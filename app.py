@@ -81,6 +81,7 @@ from data import sec_edgar, sec_funds, cusip_map, sec_insiders, sec_ownership
 from data import sec_xbrl
 from data import series_store
 from data import source_guard
+from analytics import us_sessions
 from data.log_setup import setup_logging, timed_source, TIMING_LOGGER
 from data import prefetch
 from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
@@ -4424,23 +4425,31 @@ def get_credit_risk_data(period="1y"):
         logger.warning(f"Eroare date bonduri: {e}")
         return pd.Series()
 
+SECTOR_ETFS = {
+    'XLK': 'Tehnologie', 'XLF': 'Financiar', 'XLE': 'Energie',
+    'XLV': 'Sănătate', 'XLY': 'Consum Discreționar',
+    'XLP': 'Consum de Bază', 'XLI': 'Industrial',
+    'XLU': 'Utilități', 'XLB': 'Materiale',
+    'XLRE': 'Imobiliare', 'XLC': 'Comunicații'
+}
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 @timed_source
+def get_sector_month_closes():
+    """Închiderile ajustate pe 3 luni ale celor 11 ETF-uri sectoriale SUA. O eroare de rețea nu se salvează în cache
+    (excepția iese din funcție)."""
+    _yf_limiter.wait_if_needed()
+    return close_frame(yf.download(list(SECTOR_ETFS), period="3mo", progress=False, auto_adjust=True), list(SECTOR_ETFS))
+
+
 def get_sector_month_returns():
     """Randamentul pe o lună calendaristică al celor 11 ETF-uri sectoriale SUA (XLK…XLC), pentru pilonul
     „Rotația sectorială” din verdictul macro. dict sector -> randament (fracție); sectoarele fără istoric lipsesc.
-    O eroare de rețea nu se salvează în cache (excepția iese din funcție)."""
-    sectors_map = {
-        'XLK': 'Tehnologie', 'XLF': 'Financiar', 'XLE': 'Energie',
-        'XLV': 'Sănătate', 'XLY': 'Consum Discreționar',
-        'XLP': 'Consum de Bază', 'XLI': 'Industrial',
-        'XLU': 'Utilități', 'XLB': 'Materiale',
-        'XLRE': 'Imobiliare', 'XLC': 'Comunicații'
-    }
-    _yf_limiter.wait_if_needed()
-    closes = close_frame(yf.download(list(sectors_map), period="3mo", progress=False, auto_adjust=True), list(sectors_map))
+    Prețurile vin din `get_sector_month_closes` (cache o oră)."""
+    closes = get_sector_month_closes()
     out = {}
-    for tk, name in sectors_map.items():
+    for tk, name in SECTOR_ETFS.items():
         if tk in closes.columns:
             r = macro_calc.period_return(closes[tk], months=1)
             if r is not None:
@@ -10563,6 +10572,7 @@ def main():
         _pg_t0 = time.perf_counter()
         _pg_timer = st.empty()
         _pg_sources = st.empty()   # sursele afișate din copia salvată (data/source_guard.py), scrise la final
+        _pg_lag = st.empty()       # seriile SUA rămase în urma ultimei ședințe încheiate (analytics/us_sessions.py)
         # Interpretarea LLM (Etapa 6): doar cu LLM_URL și LLM_MODEL în secrets. `pg_shown` adună textul afișat de
         # fiecare secțiune (analytics/market_page.py); None = funcția e oprită și nu se adună nimic.
         llm_cfg, llm_dir = llm_settings()
@@ -10588,10 +10598,10 @@ def main():
                 vix_val, vix_date = None, None
             curr_yield_spread, curve_desc = get_market_curve("US")
             try:
-                sector_month = get_sector_month_returns()
+                sector_month, sector_closes = get_sector_month_returns(), get_sector_month_closes()
             except Exception as exc:
                 logger.warning("Piață Globală sectoare 1 lună: %s", exc)
-                sector_month = {}
+                sector_month, sector_closes = {}, None
 
             news_spx, news_ndq = get_company_news_rss("^GSPC"), get_company_news_rss("^IXIC")
             news_samples = news_spx + news_ndq
@@ -11779,6 +11789,13 @@ def main():
         _pg_note = source_guard.notice()
         if _pg_note:
             _pg_sources.warning(_pg_note)
+        us_expected, us_stale = us_sessions.stale_series({
+            "indici": mk_closes[[s for s in ("^GSPC", "^IXIC") if s in mk_closes.columns]],
+            "lățimea pieței": br_closes, "sectoare": sector_closes, "credit HYG/IEF": macro_risk_ratio}, now_ro())
+        if us_stale:
+            logger.warning("date SUA întârziate: așteptat %s, primit %s", us_expected,
+                           "; ".join(f"{name_} {','.join(syms_)} {last_}" for name_, syms_, last_ in us_stale))
+            _pg_lag.warning(us_sessions.stale_notice(us_expected, us_stale))
         _pg_timer.caption(f"⏱️ Pagina a rulat complet în {format_ro(time.perf_counter() - _pg_t0, 1)} s, la {now_ro():%H:%M:%S}.")
         # Ultimul lucru din pagină: totul e deja afișat și cronometrat când se cheamă modelul.
         if pg_shown is not None:
