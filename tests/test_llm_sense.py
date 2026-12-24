@@ -4,7 +4,7 @@ from datetime import datetime
 import pytest
 
 from analytics.llm_market import SYSTEM_PROMPT, validate_answer
-from analytics.llm_sense import PAIRS, width_sense_issues
+from analytics.llm_sense import PAIRS, small_cap_issues, width_sense_issues
 from analytics.market_page import TABLES
 from analytics.market_snapshot import PageSnapshot
 from data.llm_job import Interpretation
@@ -79,3 +79,41 @@ def test_verificarea_si_caseta():
 def test_promptul_nu_mai_da_exemplu_cu_sens():
     assert "în urma SPY" not in SYSTEM_PROMPT and "primul ETF din pereche" in SYSTEM_PROMPT
     assert "+" not in SYSTEM_PROMPT        # „semnul +” ajungea lipit în cuvinte: „a+bătut” (proba din 23.12)
+
+
+SMALL_FACTS = {"latime.rsp_spy_diferenta_3_luni": "+5,4 pp", "latime.rsp_spy_diferenta_12_luni": "+4,2 pp",
+               "latime.iwm_spy_diferenta_3_luni": "-1,6 pp", "latime.iwm_spy_diferenta_12_luni": "-0,7 pp"}
+SMALL3, SMALL12 = "IWM (companii mici) / SPY pe 3 luni: -1,6 pp", "IWM (companii mici) / SPY pe 12 luni: -0,7 pp"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("RSP a depășit SPY cu +5,4 pp pe 3 luni și +4,2 pp pe 12 luni, sugerând că piețele mici sunt mai rezistente.",
+     [SMALL3, SMALL12]),
+    ("Lățimea pe 3 luni e favorabilă (RSP +5,4 pp peste SPY), sugerând că companiile mai mici susțin bursa.", [SMALL3]),
+    ("RSP a bătut SPY cu +5,4 pp, indicând că companiile mici și mijlocii au rezistat mai bine.", [SMALL3]),
+    ("RSP e înaintea SPY cu 5,4 pp: small caps conduc.", [SMALL3]),
+    # corecte sau neclare
+    ("RSP a depășit SPY cu +5,4 pp, indicând că companiile mai mici din S&P 500 au mers mai bine.", []),
+    ("RSP a depășit SPY cu +5,4 pp, dar IWM (companii mici) a rămas în urmă cu -1,6 pp.", []),
+    ("RSP a depășit SPY cu +5,4 pp. Companiile mici au rămas în urmă.", []),
+    ("RSP a depășit SPY cu +5,4 pp, dar nu companiile mici conduc.", []),
+    ("RSP a depășit SPY cu +5,4 pp, semn de participare largă.", []),
+    (None, []),
+])
+def test_rsp_nu_inseamna_companii_mici(text, expected):
+    assert small_cap_issues(text, SMALL_FACTS) == expected
+
+
+def test_companii_mici_fara_contradictie_in_date():
+    text = "RSP a depășit SPY cu +5,4 pp pe 3 luni, sugerând că companiile mici rezistă mai bine."
+    assert small_cap_issues(text, dict(SMALL_FACTS, **{"latime.iwm_spy_diferenta_3_luni": "+2,0 pp"})) == []
+    assert small_cap_issues(text, dict(SMALL_FACTS, **{"latime.iwm_spy_diferenta_3_luni": None})) == []
+    assert small_cap_issues(text, {}) == []
+
+
+def test_companii_mici_ajunge_in_insigna():
+    s = snapshot()
+    v = validate_answer({"rezumat": "RSP a depășit SPY cu 5,4 pp pe 3 luni, deci companiile mici conduc.", "puncte": [],
+                         "contradictii": [], "de_urmarit": [], "cauze": []}, s)
+    assert not v.ok and "1 afirmații cu sensul contrazis de date" in v.badge()
+    assert v.sense_issues[0].details == [SMALL3]
