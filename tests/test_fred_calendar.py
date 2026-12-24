@@ -1,8 +1,11 @@
 """Calendarul macro FRED: potrivirea publicărilor, intervalul de 14 zile, eroarea fără cheie."""
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import pytest
 
 from data.fred_calendar import (CALENDAR_DAYS, FOMC_DECISIONS, FOMC_LABEL, TRACKED, all_release_names, error_text,
-                                fomc_in_window, fomc_outdated, upcoming, window)
+                                RELEASE_TIMES, fomc_in_window, fomc_outdated, is_past, upcoming, window)
 
 TODAY = date(2026, 11, 5)   # joi
 
@@ -103,3 +106,25 @@ def test_near_azi_maine_si_urmatoarea():
     soon, nxt = near(rows[2:])
     assert soon == [] and nxt["label"] == "C"
     assert near([]) == ([], None)
+
+
+RO = ZoneInfo("Europe/Bucharest")
+
+
+@pytest.mark.parametrize("key,day,now,past", [
+    ("pce", date(2026, 12, 23), datetime(2026, 12, 23, 15, 29, tzinfo=RO), False),
+    ("pce", date(2026, 12, 23), datetime(2026, 12, 23, 15, 30, tzinfo=RO), True),    # 8:30 New York
+    ("gdp", date(2026, 12, 23), datetime(2026, 12, 23, 16, 43, tzinfo=RO), True),    # textul real din 23.12
+    ("umich", date(2026, 12, 23), datetime(2026, 12, 23, 16, 43, tzinfo=RO), False),
+    ("cpi", date(2026, 3, 11), datetime(2026, 3, 11, 14, 30, tzinfo=RO), True),      # SUA la ora de vară, România nu
+    ("fomc", date(2027, 1, 27), datetime(2027, 1, 27, 20, 59, tzinfo=RO), False),
+    ("pce", date(2026, 12, 24), datetime(2026, 12, 23, 23, 0, tzinfo=RO), False),
+    ("necunoscut", date(2026, 12, 23), datetime(2026, 12, 23, 23, 0, tzinfo=RO), False),
+    ("necunoscut", date(2026, 12, 23), datetime(2026, 12, 24, 8, 0, tzinfo=RO), True),
+])
+def test_publicarea_a_trecut(key, day, now, past):
+    assert is_past({"key": key, "date": day}, now) is past
+
+
+def test_fiecare_publicare_are_ora():
+    assert set(RELEASE_TIMES) == {t[0] for t in TRACKED} | {"fomc"}

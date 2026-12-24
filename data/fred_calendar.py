@@ -6,7 +6,8 @@ FRED dă doar ziua publicării, fără oră. Valorile publicate rămân în tabe
 Excepție: deciziile FOMC. Publicarea FRED „FOMC Press Release” conține seriile zilnice ale intervalului țintă
 (DFEDTARU/DFEDTARL), deci FRED o listează în fiecare zi; datele ședințelor se iau din calendarul oficial al Fed.
 """
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 FRED_RELEASE_DATES_URL = "https://api.stlouisfed.org/fred/releases/dates"
 CALENDAR_DAYS = 14
@@ -41,6 +42,14 @@ FOMC_DECISIONS = (
     date(2027, 1, 27), date(2027, 3, 17), date(2027, 4, 28), date(2027, 6, 9),
     date(2027, 7, 28), date(2027, 9, 15), date(2027, 10, 27), date(2027, 12, 8),
 )
+
+# Ora obișnuită a publicării, New York (BLS, BEA, Census, Fed, ADP, U. Mich; verificat 24.12.2026). FRED nu dă ora.
+NY_TZ = ZoneInfo("America/New_York")
+RELEASE_TIMES = {
+    "cpi": time(8, 30), "ppi": time(8, 30), "pce": time(8, 30), "nfp": time(8, 30), "gdp": time(8, 30),
+    "retail": time(8, 30), "houst": time(8, 30), "adp": time(8, 15), "indpro": time(9, 15), "jolts": time(10, 0),
+    "umich": time(10, 0), "fomc": time(14, 0),
+}
 
 
 def _norm(name):
@@ -100,6 +109,16 @@ def upcoming(release_dates, today, days=CALENDAR_DAYS):
     if "fomc" not in found:
         missing.append("Decizia de dobândă FOMC")
     return rows, missing
+
+
+def is_past(row, now):
+    """True dacă ora obișnuită a publicării `row` (din `upcoming`) a trecut la `now` (cu fus orar). O publicare fără oră
+    cunoscută trece abia când s-a încheiat ziua ei la New York. O amânare din ziua respectivă nu se vede de aici."""
+    local = now.astimezone(NY_TZ)
+    at = RELEASE_TIMES.get(row["key"])
+    if at is None:
+        return row["date"] < local.date()
+    return datetime.combine(row["date"], at, NY_TZ) <= local
 
 
 def all_release_names(release_dates):
