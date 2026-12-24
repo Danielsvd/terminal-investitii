@@ -11365,7 +11365,7 @@ def main():
                                 {ro(rot_change):+.2f}%
                             </div>
                             <div style="color: #8B949E; font-size: 13px;">
-                                Scor real: <span style="color: var(--tk-text); font-weight: bold; font-family: 'Courier New', monospace; font-size: 16px;">{ro(current_ratio):.4f}</span>
+                                Raport Nasdaq / Dow: <span style="color: var(--tk-text); font-weight: bold; font-family: 'Courier New', monospace; font-size: 16px;">{ro(current_ratio):.4f}</span>
                             </div>
                         </div>
                     </div>
@@ -11373,11 +11373,11 @@ def main():
                         
             with c_inf2:
                 if rot_change > 1.5:
-                    st.success("🔥 **DOMINANȚĂ TECH:** Banii intră agresiv în sectoarele de creștere. Piața caută profituri mari și are apetit pentru risc.")
+                    st.success("🔥 **DOMINANȚĂ TECH:** Într-o lună, Nasdaq a mers mai bine decât Dow Jones cu peste 1,5%: companiile de creștere au condus.")
                 elif rot_change < -1.5:
-                    st.warning("🛡️ **MOD DEFENSIV:** Investitorii fug în Industriale și Value. Se caută siguranța dividendelor și a companiilor stabile.")
+                    st.warning("🛡️ **MOD DEFENSIV:** Într-o lună, Nasdaq a mers mai slab decât Dow Jones cu peste 1,5%: companiile mature au condus.")
                 else:
-                    st.info("⚖️ **ECHILIBRU:** Rotația este neutră între 'Creștere' și 'Valoare'. Piața își caută o direcție clară.")
+                    st.info("⚖️ **ECHILIBRU:** Într-o lună, raportul Nasdaq / Dow s-a mișcat cu cel mult 1,5%: niciunul nu conduce clar.")
                 st.caption("Variația raportului Nasdaq Composite / Dow Jones într-o lună calendaristică. Prag ±1,5%, orientativ, netestat. "
                            "Dow Jones e ponderat cu prețul, deci e doar un proxy pentru „value”.")
                             
@@ -11392,14 +11392,14 @@ def main():
         # MODUL NOU: HARTA TERMICĂ A SECTOARELOR (MONEY FLOW)
         # =================================================================
         st.markdown("---")
-        st.subheader("🗺️ Harta Termică a Sectoarelor (Money Flow)")
-        st.markdown("Cele 11 ETF-uri sectoriale ale S&P 500 (XLK…XLC): în ce sectoare se mută capitalul.")
+        st.subheader("🗺️ Harta Termică a Sectoarelor (randamente)")
+        st.markdown("Cele 11 ETF-uri sectoriale ale S&P 500 (XLK…XLC): ce sectoare au urcat sau au scăzut cel mai mult. Sunt randamente, nu fluxuri de bani.")
         heat_hz = st.radio("Orizont", ["Azi", "1 lună"], index=1, horizontal=True, key="sec_heat_hz",
                            help="Azi = ultima ședință față de precedenta (zgomotos: o zi nu e o tendință). "
                                 "1 lună = randamentul pe o lună calendaristică, același folosit de pilonul „Rotația sectorială” din verdict.")
         heat_word = "zilei" if heat_hz == "Azi" else "lunii"
 
-        with st.spinner("Se calculează fluxul de capital pe sectoare..."):
+        with st.spinner("Se calculează randamentele pe sectoare..."):
             if heat_hz == "Azi":
                 df_sectors = get_sector_performance()
             else:
@@ -11440,7 +11440,7 @@ def main():
                 
                 # --- INTERPRETAREA AI (RISK-ON vs RISK-OFF) ---
                 with c_heat2:
-                    st.markdown("#### 🧠 Analiza Fluxului")
+                    st.markdown("#### 🧠 Ce sectoare conduc")
                     
                     # Extragem extremele
                     top_3 = df_sectors.tail(3).iloc[::-1] # Cele mai mari 3, liderii
@@ -11464,11 +11464,11 @@ def main():
                     
                     if len(sectoare_verzi) == 0:
                         # Dacă absolut totul e pe roșu
-                        st.markdown("<div style='background:rgba(248, 81, 73, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #F85149;'><b>🩸 SELL-OFF GENERAL:</b><br>Niciun sector nu este pe plus. Banii ies complet din piața de acțiuni, semn de panică macro.</div>", unsafe_allow_html=True)
+                        st.markdown("<div style='background:rgba(248, 81, 73, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #F85149;'><b>🩸 SELL-OFF GENERAL:</b><br>Niciun sector nu este pe plus în perioada aleasă.</div>", unsafe_allow_html=True)
                     
                     elif top_sector['Sector'] == 'Energie' and top_sector['Variație %'] > 1.0 and len(sectoare_verzi) <= 3:
                         # Dacă energia explodează, iar restul pieței sângerează (Șoc de inflație)
-                        st.markdown("<div style='background:rgba(210, 153, 34, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #D29922;'><b>🛢️ TRADE DE INFLAȚIE (Commodity Shock):</b><br>Capitalul se refugiază agresiv în Energie în timp ce restul pieței sângerează. Acesta este un tipar clasic de frică față de inflație sau șocuri geopolitice.</div>", unsafe_allow_html=True)
+                        st.markdown("<div style='background:rgba(210, 153, 34, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #D29922;'><b>🛢️ TRADE DE INFLAȚIE (Commodity Shock):</b><br>Energia conduce, cu peste +1%, iar cel mult 3 sectoare sunt pe plus. Tiparul apare uneori la șocuri de inflație sau geopolitice.</div>", unsafe_allow_html=True)
                     
                     else:
                         # --- AICI ESTE MODIFICAREA NOUĂ (FINE-TUNING) ---
@@ -11481,14 +11481,14 @@ def main():
                         
                         # Cine are mai mulți lideri în Top 3 câștigă direcția zilei
                         if agg_count > def_count:
-                            st.markdown("<div style='background:rgba(63, 185, 80, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #3FB950;'><b>🚀 RISK-ON (Atac):</b><br>Banii domină sectoarele de creștere/agresive. Apetit mare pentru risc.</div>", unsafe_allow_html=True)
+                            st.markdown("<div style='background:rgba(63, 185, 80, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #3FB950;'><b>🚀 RISK-ON (Atac):</b><br>Printre primele 3 sectoare, cele agresive sunt mai multe decât cele defensive.</div>", unsafe_allow_html=True)
                         
                         elif def_count > agg_count:
-                            st.markdown("<div style='background:rgba(248, 81, 73, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #F85149;'><b>🛡️ RISK-OFF (Apărare):</b><br>Capitalul migrează spre dividende sigure și bunuri de necesitate. Instituțiile se protejează de o posibilă scădere.</div>", unsafe_allow_html=True)
+                            st.markdown("<div style='background:rgba(248, 81, 73, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #F85149;'><b>🛡️ RISK-OFF (Apărare):</b><br>Printre primele 3 sectoare, cele defensive sunt mai multe decât cele agresive.</div>", unsafe_allow_html=True)
                         
                         else:
                             # Dacă e 1 la 1 sau 0 la 0
-                            st.markdown("<div style='background:#21262D; padding:15px; border-radius:10px; border-left: 5px solid #8B949E;'><b>🔄 ROTAȚIE MIXTĂ / TRANZIȚIE:</b><br>Fără o direcție macro clară. Se fac reglaje fine de portofoliu la nivel individual.</div>", unsafe_allow_html=True)
+                            st.markdown("<div style='background:#21262D; padding:15px; border-radius:10px; border-left: 5px solid #8B949E;'><b>🔄 ROTAȚIE MIXTĂ / TRANZIȚIE:</b><br>Printre primele 3 sectoare, cele agresive și cele defensive sunt la egalitate.</div>", unsafe_allow_html=True)
                     
                     st.markdown("---")
                     
