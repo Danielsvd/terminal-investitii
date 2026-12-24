@@ -193,9 +193,31 @@ def test_cheia_citata_acopera(snap):
 def test_alt_rand_din_sectiunea_citata_acopera_si_cu_cheie_gresita(snap):
     snap.add_metrics("azi", "Azi", {"VIX ieri": "16,45"})
     a = good_answer()
-    a["puncte"][0] = {"tema": "VIX", "text": "VIX la 15,20, față de 16,45.", "fapte": ["azi.vix_valoare", "azi.vix"]}
+    a["puncte"][0] = {"tema": "VIX", "text": "VIX la 15,20, față de 16,45.", "fapte": ["azi.vixx", "azi.vix"]}
     v = validate_answer(a, snap)
-    assert v.uncited_issues == [] and v.bad_fact_keys == [("puncte[0]", "azi.vix_valoare")]
+    assert v.uncited_issues == [] and v.bad_fact_keys == [("puncte[0]", "azi.vixx")]
+
+
+def test_sufixul_valoare_se_citeste_drept_cheia_de_baza(snap):
+    a = good_answer()
+    a["puncte"][0] = {"tema": "VIX", "text": "VIX la 15,20.", "fapte": ["azi.vix_valoare"]}
+    a["contradictii"] = [{"text": "Scor 62,4.", "fapte": ["macro.scor_valoare"]}]
+    v = validate_answer(a, snap)
+    assert v.bad_fact_keys == [] and v.points_without_facts == []
+    assert v.answer["puncte"][0]["fapte"] == ["azi.vix"] and v.answer["contradictii"][0]["fapte"] == ["macro.scor"]
+
+
+def test_sufixul_valoare_fara_cheie_de_baza_ramane_gresit(snap):
+    a = good_answer()
+    a["puncte"][0]["fapte"] = ["azi.vixx_valoare", "azi.vix_delta", "macro.scor"]
+    assert validate_answer(a, snap).bad_fact_keys == [("puncte[0]", "azi.vixx_valoare"), ("puncte[0]", "azi.vix_delta")]
+
+
+def test_cheia_reala_cu_sufix_nu_se_schimba(snap):
+    snap.add_metrics("azi", "Azi", {"VIX valoare": "15,20"})
+    a = good_answer()
+    a["puncte"][0] = {"tema": "VIX", "text": "VIX la 15,20.", "fapte": ["azi.vix_valoare"]}
+    assert validate_answer(a, snap).answer["puncte"][0]["fapte"] == ["azi.vix_valoare"]
 
 
 def test_numarul_inventat_nu_se_numara_de_doua_ori(snap):

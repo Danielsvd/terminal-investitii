@@ -6,6 +6,8 @@ Verificarea răspunsului (`validate_answer`):
 - numerele din toate câmpurile de text trebuie să existe în pachet (`llm_guard.verify_numbers`, G1–G3) sau în
   `snapshot.allowed`; la `cauze`, și în titlul citat;
 - `fapte` trebuie să fie chei existente; fiecare punct are cel puțin o cheie existentă și cel mult `MAX_FACTS`;
+  O cheie scrisă cu „_valoare” în plus („stres.spread_high_yield_valoare”) se citește drept cheia de bază, doar dacă
+  aceasta există: cardurile nu au sufixul, tabelele îl au, iar modelul le amestecă (24.12.2026);
 - o cauză apare doar cu titlul citat literal dintr-un titlu de știri al paginii; altfel NU se afișează (H4).
   Eticheta „Tn =” din prompt, copiată de model în fața titlului, se scoate înainte de comparație (23.12.2026);
 - `de_urmarit` doar cu publicări din calendar; altfel intrarea e marcată ⚠️ (H4);
@@ -181,6 +183,15 @@ def _headline_numbers(title):
 _TITLE_LABEL = re.compile(r"^\s*T\d{1,2}\s*=\s*")     # „T2 = titlul”, cum apar titlurile în prompt
 
 
+_VALUE_SUFFIX = "_valoare"
+
+
+def _resolve_key(key, pack):
+    """Cheia din date pentru cheia scrisă de model: fără „_valoare” în plus când doar cheia de bază există."""
+    base = key.removesuffix(_VALUE_SUFFIX)
+    return base if key not in pack and base in pack else key
+
+
 def _calendar_match(item, calendar):
     ev = normalize_quote(item.get("eveniment", "")).lower()
     when = normalize_quote(item.get("data", ""))
@@ -226,7 +237,7 @@ def validate_answer(data, snapshot):
             continue
         tema = _as_str(p.get("tema"), f"puncte[{i}].tema", errors)
         text = _as_str(p.get("text"), f"puncte[{i}].text", errors)
-        facts = [str(k) for k in _as_list(p.get("fapte"), f"puncte[{i}].fapte", errors)]
+        facts = [_resolve_key(str(k), pack) for k in _as_list(p.get("fapte"), f"puncte[{i}].fapte", errors)]
         check(f"puncte[{i}].tema", tema)
         check(f"puncte[{i}].text", text)
         check_cited(f"puncte[{i}].text", text, facts)
@@ -245,7 +256,7 @@ def validate_answer(data, snapshot):
         if c is None:
             continue
         text = _as_str(c.get("text"), f"contradictii[{i}].text", errors)
-        facts = [str(k) for k in _as_list(c.get("fapte"), f"contradictii[{i}].fapte", errors)]
+        facts = [_resolve_key(str(k), pack) for k in _as_list(c.get("fapte"), f"contradictii[{i}].fapte", errors)]
         check(f"contradictii[{i}].text", text)
         check_cited(f"contradictii[{i}].text", text, facts)
         v.bad_fact_keys += [(f"contradictii[{i}]", k) for k in facts if k not in pack]
