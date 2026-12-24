@@ -6,7 +6,7 @@ Exemplu (din rădăcina repo-ului):
 Ce face:
   1. Descarcă din Yahoo ~5 ani (plus 6 luni de pornire): HYG, IEF, SPY, UUP, ^VIX, ^TNX, ^IRX și 11 ETF-uri sectoriale.
   2. Reface pilonii la fiecare închidere DOAR din datele de până atunci, cu funcțiile din `analytics/macro.py`.
-  3. Compară regulile de acum cu variantele treptate din `analytics/macro_stability.py` (propuneri).
+  3. Compară regulile din aplicație cu cele vechi, în trepte (`analytics/macro_stability.py`), și cu alte intervale la sectoare.
   4. Scrie macro_salturi_zilnic.csv și macro_salturi_raport.txt în --out. Aplicația nu e atinsă.
 """
 import argparse
@@ -90,12 +90,13 @@ def report(pillars, scores, spy, widths, holes, gaps, late):
            "- Sentimentul știrilor nu are istoric: scorul de aici stă pe 90 din 100 de puncte de pondere. O treaptă cântărește",
            "  de 1,11 ori mai mult decât în aplicație (sectoare 100 → 50: 8,33 puncte aici, 7,5 în aplicație).",
            "- Se compară închideri zilnice; salturile din cursul zilei nu se văd.",
-           "- Se măsoară stabilitatea, nu puterea de predicție. Scorul rămâne netestat, la fel și variantele.",
+           "- Se măsoară stabilitatea, nu puterea de predicție. Scorul rămâne netestat, cu oricare dintre reguli.",
            "- Un pilon mai puțin sensibil sare mai puțin și când spune mai puțin: se citește și „abatere scor”.",
-           "", "VARIANTE", "- acum: regulile din aplicație",
-           "- credit: liniar între −1% (0) și +1% (100) față de SMA 50; curba: liniar între 0 (0) și 0,5 pp (100)",
-           "- sectoare_Npp: media ciclice − media defensive pe o lună, liniar între −N pp (0) și +N pp (100)",
-           "- toate_Npp: cele trei schimbări împreună", "",
+           "", "VARIANTE",
+           f"- acum: credit, sectoare (±{m.SECTOR_GAP_BAND * 100:g} pp) și curbă liniare, din 24.12.2026",
+           "- vechi: aceiași trei piloni în trepte de 50 de puncte",
+           "- credit, curba, sectoare_Npp: regulile vechi, cu un singur pilon liniar (sectoare: capete la ±N pp)",
+           "- toate_Npp: regulile de acum, cu capetele sectoarelor la ±N pp", "",
            "1. SALTURI de la o ședință la alta („linișt.” = din ele, cu S&P 500, prin SPY, mișcat sub 0,5% în ziua aceea)"]
     rows = []
     for k, s in stats.items():
@@ -120,8 +121,8 @@ def report(pillars, scores, spy, widths, holes, gaps, late):
     q = gap.quantile([.05, .25, .5, .75, .95])
     out += ["", "4. ALEGEREA INTERVALULUI LA SECTOARE (ciclice − defensive pe o lună, în pp)",
             "Percentilele 5 / 25 / 50 / 75 / 95: " + " / ".join(_n(v) for v in q)]
-    rows = [["acum"] + [_n(100 * (pillars["sectoare"] == x).sum() / pillars["sectoare"].count(), 1, "%") for x in (0, 100)]
-            + [_n(pillars["sectoare"].std())]]
+    rows = [["vechi"] + [_n(100 * (pillars["sectoare_v"] == x).sum() / pillars["sectoare_v"].count(), 1, "%") for x in (0, 100)]
+            + [_n(pillars["sectoare_v"].std())]]
     for w in widths:
         col = pillars[ms._width_key(w)].dropna()
         rows.append([f"±{w * 100:g} pp"] + [_n(100 * (col == x).sum() / len(col), 1, "%") if len(col) else "N/A"
@@ -130,10 +131,9 @@ def report(pillars, scores, spy, widths, holes, gaps, late):
 
     ch = ms.score_changes(now)
     top = ch.reindex(ch["delta"].abs().sort_values(ascending=False, kind="stable").index[:10])
-    wide = f"toate_{widths[len(widths) // 2] * 100:g}pp"
-    other = ms.score_changes(scores[wide])["delta"]
-    out += ["", f"5. CELE MAI MARI 10 SALTURI de acum și aceeași zi în varianta {wide}"]
-    out += _table(["ziua", "Δ acum", "vinovat", "S&P 500", f"Δ {wide}"],
+    other = ms.score_changes(scores["vechi"])["delta"]
+    out += ["", "5. CELE MAI MARI 10 SALTURI de acum și aceeași zi cu regulile vechi"]
+    out += _table(["ziua", "Δ acum", "vinovat", "S&P 500", "Δ vechi"],
                   [[_day(d), _n(r["delta"]), r["culprit"], _n(spy.get(d, float("nan")) * 100, 2, "%"),
                     _n(other.get(d))] for d, r in top.iterrows()])
 
@@ -170,10 +170,10 @@ def _widths(text):
 
 
 def main(argv=None, now=None):
-    ap = argparse.ArgumentParser(description="Salturile scorului macro: regulile de acum față de variantele treptate.")
+    ap = argparse.ArgumentParser(description="Salturile scorului macro: regulile din aplicație față de cele vechi.")
     ap.add_argument("--out", required=True, help="folderul în care se scriu CSV-ul și raportul")
     ap.add_argument("--ani", type=int, default=5)
-    ap.add_argument("--intervale", nargs="+", default=["2", "3", "4", "6"], help="± pp pentru pilonul treptat al sectoarelor")
+    ap.add_argument("--intervale", nargs="+", default=["2", "3", "4", "6"], help="± pp, capetele pilonului sectoarelor")
     ap.add_argument("--reincarca", action="store_true", help="ignoră cache-ul local și descarcă din nou")
     args = ap.parse_args(argv)
     try:
