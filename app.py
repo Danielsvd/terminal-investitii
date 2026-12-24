@@ -10761,12 +10761,12 @@ def main():
                 "Pondere %": st.column_config.Column(help="Ponderea pilonului în scor. Pilonii fără date ies din calcul, "
                                                           "iar ponderile celorlalți se reîmpart (nu contează ca neutri)."),
                 "Scor": st.column_config.Column(help="0 = nefavorabil, 50 = neutru, 100 = favorabil. Regulile pe pilon:\n\n"
-                    f"**Credit:** HYG/IEF față de media pe {macro_calc.CREDIT_SMA_DAYS} de ședințe: peste +1% = 100, sub −1% = 0, între = 50.\n\n"
+                    f"**Credit:** HYG/IEF față de media pe {macro_calc.CREDIT_SMA_DAYS} de ședințe: ≥ +1% = 100, 0% = 50, ≤ −1% = 0, liniar între.\n\n"
                     f"**VIX:** ≤ {macro_calc.VIX_CALM:.0f} = 100, ≥ {macro_calc.VIX_PANIC:.0f} = 0, liniar între.\n\n"
                     "**Dolar:** corelația SPY/UUP pe 3 luni: ≤ −0,70 = 0, ≥ 0 = 100, liniar între.\n\n"
-                    "**Sectoare:** primele 3 ETF-uri sectoriale SUA pe o lună: ≥ 2 ciclice (tehnologie, consum discreționar, financiar, comunicații) = 100; "
-                    "altfel, utilități sau consum de bază printre ele = 0; altfel 50.\n\n"
-                    "**Curba:** 10 ani − 3 luni: inversată = 0, 0–0,5 pp = 50, ≥ 0,5 pp = 100.\n\n"
+                    "**Sectoare:** randamentul mediu pe o lună al ETF-urilor ciclice (tehnologie, consum discreționar, financiar, comunicații) minus "
+                    f"cel al celor defensive (utilități, consum de bază): ≥ +{macro_calc.SECTOR_GAP_BAND * 100:.0f} pp = 100, 0 = 50, ≤ −{macro_calc.SECTOR_GAP_BAND * 100:.0f} pp = 0, liniar între.\n\n"
+                    "**Curba:** 10 ani − 3 luni: ≤ 0 pp (plată sau inversată) = 0, ≥ 0,5 pp = 100, liniar între.\n\n"
                     "**Sentiment:** media FinBERT pe titlurile S&P 500 și Nasdaq: > 0,15 = 100, < −0,15 = 0, între = 50."),
                 "Bază": st.column_config.Column(help="Valoarea din care s-a calculat scorul pilonului, sau motivul pentru care lipsește."),
             })
@@ -11051,7 +11051,7 @@ def main():
                                             showlegend=False, hoverinfo="skip"))
                 fig_cb.add_trace(go.Scatter(x=cb.index, y=cb["lower"], mode="lines", line=dict(width=0),
                                             fill="tonexty", fillcolor="rgba(139,148,158,0.18)",
-                                            name=f"Banda ±{ro(macro_calc.CREDIT_BAND * 100):.0f}% (neutru)", hoverinfo="skip"))
+                                            name=f"Banda ±{ro(macro_calc.CREDIT_BAND * 100):.0f}% (scor între 0 și 100)", hoverinfo="skip"))
                 fig_cb.add_trace(go.Scatter(x=cb.index, y=cb["sma"], mode="lines", name=f"Media pe {macro_calc.CREDIT_SMA_DAYS} de ședințe",
                                             line=dict(color="#8B949E", dash="dot", width=1.5),
                                             hovertemplate="Media %{x|%d.%m.%Y}: %{y:.3f}<extra></extra>"))
@@ -11066,7 +11066,7 @@ def main():
                 cp = macro_pillars["credit"]
                 cp_txt = "N/A" if cp["score"] is None else f"{cp['score']:.0f}"
                 st.caption(f"Azi: {cp['detail']}; scor pilon {cp_txt}. "
-                           "Peste bandă = apetit pentru risc (100), sub bandă = retragere din risc (0), în bandă = neutru (50); "
+                           "Peste bandă = apetit pentru risc (100), sub bandă = retragere din risc (0), în bandă = liniar (la medie, 50); "
                            "prag orientativ, netestat. HYG/IEF (randament total, Yahoo) e un proxy: banii care trec din "
                            "obligațiunile firmelor în titlurile de stat trag raportul în jos.")
 
