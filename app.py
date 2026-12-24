@@ -11558,9 +11558,9 @@ def main():
             st.info(f"ℹ️ Calendarul nu poate fi afișat acum: {cal_msg}")
         else:
             cal_rows, cal_missing = fred_cal.upcoming(cal_data, cal_today)
-            if pg_shown is not None:
+            if pg_shown is not None:   # la model ajung doar publicările care urmează; tabelul le arată pe toate (24.12.2026)
                 pg_shown["calendar"] = [{"data": f"{r['date']:%d.%m.%Y}", "eveniment": r["label"], "in_days": r["in_days"]}
-                                        for r in cal_rows]
+                                        for r in cal_rows if not fred_cal.is_past(r, now_ro())]
             if not cal_rows:
                 st.info("Nicio publicare urmărită în următoarele zile.")
             else:
