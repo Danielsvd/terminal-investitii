@@ -7,6 +7,9 @@ Se verifică doar perechile `PAIRS`. O afirmație = un cuvânt de sens (în urm�
 = ultimul ETF numit înainte, în aceeași propoziție. Semnul se ia din orizontul al cărui număr e citat; fără număr,
 din orizontul numit („12 luni”); altfel e greșită doar dacă ambele orizonturi o contrazic. Când propoziția nu e
 clară, nu se semnalează nimic: verificarea prinde inversările explicite, nu garantează sensul întregului text.
+
+`small_cap_issues` (24.12.2026): RSP e S&P 500 cu ponderi egale, nu „companiile mici”; pentru ele există IWM. În 3 din
+11 texte reale, „RSP a depășit SPY” a devenit „companiile mici rezistă mai bine”, cu IWM în urma SPY.
 """
 import re
 import unicodedata
@@ -87,4 +90,27 @@ def width_sense_issues(text, facts):
             wrong = [h for h in horizons if (diffs[h][0] > 0) != ahead]
             if len(wrong) == len(horizons):
                 issues += [f"{etf} / SPY pe {h.replace('_', ' ')}: {diffs[h][2]}" for h in wrong]
+    return list(dict.fromkeys(issues))
+
+
+_SMALL = re.compile(r"\b(?:(?:companii\w*|firme\w*|piete\w*|actiuni\w*|capitalizari\w*)\s+(?:mai\s+)?mici|small[- ]?caps?)\b"
+                    r"(?!(?:\s+si\s+mijlocii)?\s+(?:din|ale|ale lui)\s+(?:S&P 500|indice))", re.IGNORECASE)
+
+
+def small_cap_issues(text, facts):
+    """Concluzii despre companiile mici trase din RSP și contrazise de IWM: valorile IWM din date
+    (de ex. „IWM (companii mici) / SPY pe 3 luni: -0,5 pp”). Listă goală = nicio contradicție găsită.
+
+    Se semnalează doar când propoziția numește RSP, nu și IWM, iar RSP și IWM au semne opuse față de SPY pe toate
+    orizonturile la care se referă propoziția. „Companiile mai mici din S&P 500” e corect și nu se semnalează."""
+    rsp, iwm = _differences(facts, PAIRS["RSP"]), _differences(facts, PAIRS["IWM"])
+    issues = []
+    for sentence in _SENTENCE.split(_plain(text or "")):
+        first = re.search(r"\bRSP\b", sentence)
+        small = _SMALL.search(sentence, first.end()) if first else None
+        if not small or re.search(r"\bIWM\b", sentence) or _NEGATED.search(sentence[:small.start()]):
+            continue
+        horizons, _ = _relevant(sentence, rsp)
+        if horizons and all(h in iwm and (iwm[h][0] > 0) != (rsp[h][0] > 0) for h in horizons):
+            issues += [f"IWM (companii mici) / SPY pe {h.replace('_', ' ')}: {iwm[h][2]}" for h in horizons]
     return list(dict.fromkeys(issues))

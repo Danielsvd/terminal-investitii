@@ -15,7 +15,8 @@ Verificarea răspunsului (`validate_answer`):
   23 de alarme false pe chei, 0 pe secțiuni).
   Doar informativ: nu schimbă insigna, până la evaluarea pe instantanee reale;
 - sensul lățimii pieței (RSP și IWM față de SPY) nu poate contrazice semnul din date (`llm_sense`, 23.12.2026);
-  afirmația rămâne afișată, cu ⚠️ și valoarea din date.
+  afirmația rămâne afișată, cu ⚠️ și valoarea din date. La fel, concluziile despre „companiile mici” trase din RSP
+  și contrazise de IWM (24.12.2026).
 Interpretarea e „descriptiv, netestat” și nu intră în niciun scor.
 """
 import html
@@ -24,7 +25,7 @@ import re
 from dataclasses import dataclass, field
 
 from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, verify_numbers, verify_quotes
-from analytics.llm_sense import width_sense_issues
+from analytics.llm_sense import small_cap_issues, width_sense_issues
 from analytics.market_snapshot import PageSnapshot
 
 PROMPT_VERSION = "piata_globala-6"
@@ -202,7 +203,7 @@ def validate_answer(data, snapshot):
         missing = verify_numbers(text, pack, allowed=allowed + tuple(extra))
         if missing:
             v.number_issues.append(FieldIssue(where, text, missing))
-        wrong = width_sense_issues(text, facts_shown)
+        wrong = width_sense_issues(text, facts_shown) + small_cap_issues(text, facts_shown)
         if wrong:
             v.sense_issues.append(SenseIssue(where, wrong))
 
