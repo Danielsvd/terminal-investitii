@@ -82,6 +82,7 @@ from data import sec_xbrl
 from data import series_store
 from data import source_guard
 from analytics import us_sessions
+from analytics import futures as futures_calc
 from data.log_setup import setup_logging, timed_source, TIMING_LOGGER
 from data import prefetch
 from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
@@ -436,7 +437,7 @@ def get_macro_interpretation(ticker_data, vix_close=None):
         return None
 
     def pct_of(t):
-        c = macro_calc.last_change(close_of(t))
+        c = macro_calc.last_change(day_change_series(t, close_of(t)))
         return None if c is None else c["pct"]
 
     pct = {"usd": pct_of('DX-Y.NYB'), "gold": pct_of('GC=F'), "oil": pct_of('CL=F'), "copper": pct_of('HG=F')}
@@ -4325,17 +4326,56 @@ GLOBAL_COMMODITIES = {
 }
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
+@timed_source
+def _future_contract(symbol):
+    """Contractul activ din spatele simbolului continuu („BZ=F” → „BZH27.NYM”), din `info` Yahoo. Lipsă sau format
+    neașteptat → excepție (nu se salvează în cache)."""
+    _yf_limiter.wait_if_needed()
+    raw = yf.Ticker(symbol).info.get("underlyingSymbol")
+    contract = futures_calc.valid_contract(symbol, raw)
+    if contract is None:
+        raise ValueError(f"Yahoo: contract necunoscut pentru {symbol} ({raw!r})")
+    return contract
+
+
+def _future_contracts():
+    """{simbol continuu: contractul activ sau None} pentru mărfurile din „4. Piață Globală”."""
+    out = {}
+    for sym in GLOBAL_COMMODITIES.values():
+        try:
+            out[sym] = _future_contract(sym)
+        except Exception as exc:  # rețea / Yahoo: fără contract, variația zilei apare N/A
+            logger.warning("contract futures %s: %s", sym, exc)
+            out[sym] = None
+    return out
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 @timed_source
 def _global_quote_closes():
     """Închiderile zilnice NEAJUSTATE pe o lună pentru indicii și mărfurile din „4. Piață Globală”, într-o singură
-    cerere Yahoo (înainte: câte un `fast_info` pe simbol). Fără nicio închidere → excepție (nu intră în cache)."""
-    syms = list(GLOBAL_INDICES.values()) + list(GLOBAL_COMMODITIES.values())
+    cerere Yahoo (înainte: câte un `fast_info` pe simbol). Fără nicio închidere → excepție (nu intră în cache).
+    Mărfurile au închiderile contractului activ, nu ale simbolului continuu (analytics/futures.py, 24.12.2026)."""
+    contracts = _future_contracts()
+    syms = list(GLOBAL_INDICES.values()) + list(GLOBAL_COMMODITIES.values()) + [c for c in contracts.values() if c]
     _yf_limiter.wait_if_needed()
     closes = close_frame(yf.download(syms, period="1mo", progress=False, auto_adjust=False, group_by="ticker"), syms)
     if closes is None or closes.empty:
         raise ValueError("Yahoo: nicio închidere pentru indici și mărfuri")
-    return closes
+    return futures_calc.same_contract_closes(closes, contracts)
+
+
+def day_change_series(symbol, series):
+    """Seria pentru variația zilei: la mărfuri, închiderile contractului activ (None când lipsesc → N/A); la restul
+    simbolurilor, `series` neschimbată."""
+    if symbol not in GLOBAL_COMMODITIES.values():
+        return series
+    try:
+        return _global_quote_closes().get(symbol)
+    except Exception as exc:  # rețea / Yahoo
+        logger.warning("variația zilei %s: %s", symbol, exc)
+        return None
 
 
 def get_global_market_data():
@@ -11109,7 +11149,7 @@ def main():
                 pct_interval = (diff_interval / start_val) * 100 if start_val != 0 else None
 
                 # B. Calcul Zi (ultima ședință vs precedenta cu valoare)
-                day_chg = macro_calc.last_change(series)
+                day_chg = macro_calc.last_change(day_change_series(selected_macro_sym, series))
                 diff_day = None if day_chg is None else day_chg["abs"]
                 pct_day = None if day_chg is None else day_chg["pct"]
                 
@@ -11708,7 +11748,8 @@ def main():
                     width='stretch', hide_index=True, column_config=quote_help
                 )
         st.caption("Indici și mărfuri: o singură cerere Yahoo, închideri zilnice (cache 5 min). Mărfurile sunt contractele "
-                   "futures cu scadența cea mai apropiată, în USD; BET prin ETF-ul TVBETETF, în lei.")
+                   "futures active, în USD, cu variația față de închiderea aceluiași contract (N/A dacă Yahoo nu spune "
+                   "contractul); BET prin ETF-ul TVBETETF, în lei.")
 
         # --- CURS VALUTAR FAȚĂ DE LEU ---
         st.markdown("---")
