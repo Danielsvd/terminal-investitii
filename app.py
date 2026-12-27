@@ -11013,7 +11013,7 @@ def main():
                     f"{name} Δ 3 luni": None if cs["d3m"] is None else f"{ro(cs['d3m']):+.2f} pp",
                     f"{name} percentila în ~3 ani": None if cs["value"] is None else f"{ro(cs['pctile']):.0f}%"})
         c_st1.metric("VIX / VIX3M", "N/A" if vterm is None else f"{ro(vterm['ratio']):.2f}",
-                     None if vterm is None else state_txt[vterm["state"]], delta_color="off",
+                     None if vterm is None else state_txt[vterm["state"]], delta_color="off", delta_arrow="off",
                      help=MARKET_HELP["vix_term"]
                           + ("" if vterm is None else f"\n\n**Acum:** VIX {ro(vterm['vix']):.2f}, VIX3M {ro(vterm['vix3m']):.2f}, {vterm['date']:%d.%m.%Y}."))
         for col, code, name in ((c_st2, "BAMLH0A0HYM2", "Spread high yield SUA"), (c_st3, "BAMLC0A0CM", "Spread investment grade SUA")):
