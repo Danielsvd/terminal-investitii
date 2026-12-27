@@ -11098,6 +11098,19 @@ def main():
             _global_quote_closes.clear()
             _briefing_market.clear()
             get_macro_data_visuals.clear()
+            # sursele scorului și ale cardurilor (P2, 27.12.2026); FRED și BCE rămân: publică cel mult zilnic
+            get_credit_risk_data.clear()
+            get_cross_asset_correlation.clear()
+            get_sector_performance.clear()
+            get_sector_month_closes.clear()
+            get_vix_last.clear()
+            get_vix_curve_closes.clear()
+            get_breadth_closes.clear()
+            get_rotation_ratio.clear()
+            get_cnn_fear_greed.clear()
+            _market_curve_cached.clear("US")   # doar SUA; curbele EU și RO nu apar în scor
+            _yahoo_rss_news.clear("^GSPC")
+            _yahoo_rss_news.clear("^IXIC")
             st.rerun()
 
         # „Early Warning System” (10 ani − 3 luni) a fost scos (05.11, decizia lui Daniel): valoarea e în pilonul „Curba”,
