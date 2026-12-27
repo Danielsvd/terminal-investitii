@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 import streamlit as st
 
+from analytics import cross_asset as cross_asset_calc
 from analytics import macro as macro_calc
 from analytics.risk import common_day_correlation
 from data import helpers
@@ -55,6 +56,7 @@ def app():
     yahoo = FakeYahoo()
     ns = {"pd": pd, "np": np, "st": st, "yf": yahoo, "logger": logging.getLogger("test"), "timed_source": lambda f: f,
           "_yf_limiter": _NoLimit(), "macro_calc": macro_calc, "common_day_correlation": common_day_correlation,
+          "cross_asset_calc": cross_asset_calc,
           **{k: v for k, v in vars(helpers).items() if not k.startswith("__")}}
     for node in TREE.body:
         is_const = isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in CONSTS
@@ -67,7 +69,8 @@ def app():
 
 
 def _frame(value):
-    return value[1] if isinstance(value, tuple) else value
+    """Tabelul din rezultat: get_macro_data_visuals dă (simboluri, tabel), get_cross_asset_correlation (corelații, randamente)."""
+    return next(v for v in value if isinstance(v, pd.DataFrame)) if isinstance(value, tuple) else value
 
 
 @pytest.mark.parametrize("name", FUNCS)
@@ -95,7 +98,7 @@ def test_esecul_partial_nu_ramane_in_cache(app, name, sym):
     with pytest.raises(ValueError, match=sym):
         app[name]()
     app["yahoo"].missing = set()
-    assert not app[name]().empty
+    assert not _frame(app[name]()).empty
 
 
 def test_un_sector_din_afara_pilonului_nu_blocheaza_restul(app):
@@ -116,7 +119,7 @@ def test_valorile_la_succes_sunt_cele_dinainte(app):
     pd.testing.assert_series_equal(app["get_credit_risk_data"](), (raw["HYG"] / raw["IEF"]).dropna())
     raw = FakeYahoo().download(["SPY", "TLT", "GLD", "USO", "UUP"])["Close"]
     want = raw["SPY"].pct_change().corr(raw["UUP"].pct_change())
-    assert app["get_cross_asset_correlation"]().loc["Acțiuni (SPY)", "Dolar (UUP)"] == pytest.approx(want)
+    assert app["get_cross_asset_correlation"]()[0].loc["Acțiuni (SPY)", "Dolar (UUP)"] == pytest.approx(want)
 
 
 def test_pagina_prinde_exceptia_la_fiecare_apel():

@@ -88,6 +88,7 @@ from data import prefetch
 from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
 from data.llm_client import config_from_mapping as llm_config_from_mapping
 from data.llm_job import JobBox, interpret_market
+from analytics import cross_asset as cross_asset_calc
 from analytics.market_page import balanced_news, build_market_snapshot, interleave
 from ui import llm_box
 import functools
@@ -4515,6 +4516,7 @@ def get_cross_asset_correlation():
     """
     Descarcă ETF-urile majore pentru a calcula corelația claselor de active.
     SPY = Acțiuni, TLT = Obligațiuni (20Y+), GLD = Aur, USO = Petrol, UUP = Dolar
+    Întoarce (matricea de corelație, randamentele pe aceeași perioadă).
     Un ETF lipsă sau sub 30 de zile comune → excepție (nu se salvează în cache).
     """
     tickers = {
@@ -4536,7 +4538,7 @@ def get_cross_asset_correlation():
     corr_matrix, days = common_day_correlation(data, min_obs=30)
     if corr_matrix.empty:
         raise ValueError(f"Yahoo: doar {days} zile comune pentru corelațiile Cross-Asset (minimum 30)")
-    return corr_matrix
+    return corr_matrix, cross_asset_calc.period_returns(data)
 
 import pandas_datareader.data as web
 
@@ -10608,7 +10610,7 @@ def main():
     # =================================================================
     elif sectiune == "4. Piață Globală":
         st.title("🌐 Pulsul Pieței Globale")
-        st.caption("Date în timp real și macroeconomie instituțională.")
+        st.caption("Date de piață cu întârziere; unele se păstrează până la 6 ore. Seriile macro, la ultima publicare.")
         # Timpul rulării complete (Etapa 5): se scrie la final, ca viteza paginii să se poată măsura.
         # Fără st.fragment aici (09.11, decizia lui Daniel): după o sesiune nouă pe server (telefonul deconectat > 2 min,
         # containerul repornit) clicurile din fragmente se pierd fără mesaj, iar pagina completă rulează în ~3 s cu cache.
@@ -10638,10 +10640,10 @@ def main():
                 logger.warning("Piață Globală credit HYG/IEF: %s", exc)
                 macro_risk_ratio = pd.Series(dtype="float64")
             try:
-                macro_corr = get_cross_asset_correlation()
+                macro_corr, macro_corr_returns = get_cross_asset_correlation()
             except Exception as exc:
                 logger.warning("Piață Globală Cross-Asset: %s", exc)
-                macro_corr = pd.DataFrame()
+                macro_corr, macro_corr_returns = pd.DataFrame(), {}
             try:
                 macro_tickers, macro_data = get_macro_data_visuals()
             except Exception as exc:
@@ -10688,9 +10690,9 @@ def main():
         m_label = mv["label"] or "N/A"
         m_col = {"FAVORABIL": "#3FB950", "MIXT": "#D29922", "DEFAVORABIL": "#F85149"}.get(mv["label"], "#8B949E")
         m_desc = {
-            "FAVORABIL": "Majoritatea pilonilor ponderați (credit, volatilitate, dolar, sectoare, curbă, sentiment) indică un mediu de piață favorabil.",
-            "MIXT": "Pilonii dau semnale contradictorii; mediul de piață nu înclină clar într-o parte.",
-            "DEFAVORABIL": "Majoritatea pilonilor ponderați indică stres: credit în retragere, volatilitate mare sau rotație defensivă.",
+            "FAVORABIL": f"Media ponderată a pilonilor (credit, volatilitate, dolar, sectoare, curbă, sentiment) e de cel puțin {macro_calc.MACRO_FAVORABLE:.0f}.",
+            "MIXT": f"Media ponderată a pilonilor e între {macro_calc.MACRO_ADVERSE:.0f} și {macro_calc.MACRO_FAVORABLE:.0f}.",
+            "DEFAVORABIL": f"Media ponderată a pilonilor e sub {macro_calc.MACRO_ADVERSE:.0f}.",
         }.get(mv["label"], f"Prea puține date: doar {mv['weight_used']}% din ponderi au valori (minimum {macro_calc.MACRO_MIN_WEIGHT}%).")
         m_score_txt = score_ro(m_score)  # o zecimală, tăiat: eticheta vine din pragurile 60/40 (#153)
 
@@ -11137,7 +11139,7 @@ def main():
             macro_msg = {
                 "creste": "🚨 **RANDAMENTE ÎN CREȘTERE:** peste +25 pb într-o lună. Presiune pe acțiunile de creștere (Tehnologie) și cost mai mare al creditării.",
                 "scade": "🟢 **REDUCERE COST CAPITAL:** peste −25 pb într-o lună. Mediu favorabil acțiunilor și refinanțării datoriilor companiilor.",
-                "stabil": "⚖️ **STABILITATE DOBÂNZI:** sub ±25 pb într-o lună. Piața nu anticipează schimbări majore de politică monetară.",
+                "stabil": "⚖️ **STABILITATE DOBÂNZI:** randamentul s-a mișcat cu cel mult 25 pb într-o lună.",
             }[tnx_trend]
             st.info(f"{macro_msg}\n\n{tnx_txt} Prag orientativ (±25 pb pe o lună), netestat.")
                 
@@ -11293,14 +11295,14 @@ def main():
             with col_c1:
                 st.success("**🏢 Companii Large-Cap (Gigant)**")
                 st.markdown("""
-                * **Performanță optimă:** În medii cu dobânzi **MARI** (Higher for Longer).
-                * **Avantaj:** Rezerve de cash care produc dobândă și rezistență la inflație.
+                * **De obicei**, mai puțin sensibile la dobânzi **mari** (regulă generală, netestată).
+                * **De ce:** multe au rezerve de numerar care produc dobândă și datorii pe termen lung.
                 """)
             with col_c2:
                 st.warning("**🚜 Companii Small-Cap (Mici)**")
                 st.markdown("""
-                * **Performanță optimă:** Când dobânzile încep să **SCADĂ** (Pivot).
-                * **Avantaj:** Accesul la capital ieftin repornește motoarele de creștere și expansiune.
+                * **De obicei**, mai sensibile la dobânzi și ajutate când acestea **scad** (regulă generală, netestată).
+                * **De ce:** depind mai mult de credite, adesea cu dobândă variabilă.
                 """)
         with st.expander("📖 Vezi Minighid de Macroeconomie"):
             st.markdown("""
@@ -11380,8 +11382,9 @@ def main():
                     
             with c_inf1:
                 # Păstrăm logica de determinare a statusului
-                rot_status = "🚀 CREȘTERE (Nasdaq)" if rot_change > 0 else "🏭 VALUE (Dow Jones)"
-                delta_color = "#3FB950" if rot_change > 0 else "#F85149"
+                rot_state = macro_calc.rotation_state(rot_change)   # aceeași bandă ±1,5% ca în mesajul din dreapta
+                rot_status, delta_color = {"nasdaq": ("🚀 CREȘTERE (Nasdaq)", "#3FB950"), "dow": ("🏭 VALUE (Dow Jones)", "#F85149"),
+                                           "echilibru": ("⚖️ ECHILIBRU", "#8B949E")}[rot_state]
                         
                 # Randăm cardul consolidat cu HTML/CSS
                 st.markdown(f"""
@@ -11404,9 +11407,9 @@ def main():
                 """, unsafe_allow_html=True)
                         
             with c_inf2:
-                if rot_change > 1.5:
+                if rot_state == "nasdaq":
                     st.success("🔥 **DOMINANȚĂ TECH:** Într-o lună, Nasdaq a mers mai bine decât Dow Jones cu peste 1,5%: companiile de creștere au condus.")
-                elif rot_change < -1.5:
+                elif rot_state == "dow":
                     st.warning("🛡️ **MOD DEFENSIV:** Într-o lună, Nasdaq a mers mai slab decât Dow Jones cu peste 1,5%: companiile mature au condus.")
                 else:
                     st.info("⚖️ **ECHILIBRU:** Într-o lună, raportul Nasdaq / Dow s-a mișcat cu cel mult 1,5%: niciunul nu conduce clar.")
@@ -11597,31 +11600,12 @@ def main():
                 with c_cross2:
                     st.markdown("#### 🧠 Radiografia Fluxului Global")
                     
-                    # AI-ul trage concluzii automate pe baza intersecțiilor critice
-                    try:
-                        spy_tlt = corr_matrix.loc['Acțiuni (SPY)', 'Bonduri (TLT)']
-                        spy_uup = corr_matrix.loc['Acțiuni (SPY)', 'Dolar (UUP)']
-                        gld_uup = corr_matrix.loc['Aur (GLD)', 'Dolar (UUP)']
-                        
-                        # Regula 1: Risc vs Siguranță (SPY vs TLT)
-                        if spy_tlt > 0.4:
-                            st.error(f"🚨 **Șoc Inflaționist:** Acțiunile și Obligațiunile se mișcă împreună (Corelație +{ro(spy_tlt):.2f}). Diversificarea clasică (60/40) nu te protejează. Cash-ul este rege.")
-                        elif spy_tlt < -0.4:
-                            st.success(f"✅ **Piață Normală:** Corelația Acțiuni/Bonduri este negativă ({ro(spy_tlt):.2f}). Banii se mută ordonat între Risc și Siguranță.")
-                        else:
-                            st.warning(f"⚖️ **Tranziție:** Fără direcție clară între Acțiuni și Bonduri ({ro(spy_tlt):.2f}).")
-                        
-                        # Regula 2: Dolarul (Wrecking Ball)
-                        if spy_uup < -0.5:
-                            st.info(f"💵 **Dolarul dictează:** Dolarul puternic lovește acțiunile (Corelație {ro(spy_uup):.2f}). Urmărește moneda americană; dacă ea scade, bursa explodează.")
-                            
-                        # Regula 3: Aurul ca panică pură
-                        if gld_uup > 0.3:
-                            st.warning(f"🥇 **Frică Extremă:** Aurul crește ÎMPREUNĂ cu Dolarul (Corelație {ro(gld_uup):.2f}). Marile fonduri cumpără masiv orice activ de refugiu, ignorând matematica standard.")
-                    except Exception as exc:  # înainte: except: gol
-                        logger.warning("render_portfolio_tab: %s", exc)
+                    corr_msgs = cross_asset_calc.messages(corr_matrix, macro_corr_returns)
+                    for kind_, msg_ in corr_msgs:
+                        {"error": st.error, "success": st.success, "info": st.info, "warning": st.warning}[kind_](msg_)
+                    if not corr_msgs:
                         st.write("Date insuficiente pentru diagnoza automată.")
-                        
+
                     with st.expander("📖 Cum citești matricea?"):
                         st.write("""
                         * **Pătrate portocalii (+0,5 la +1,0):** activele se mișcă împreună. Dacă unul crește, crește și celălalt.

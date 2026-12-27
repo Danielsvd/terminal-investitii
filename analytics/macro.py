@@ -419,6 +419,14 @@ def yield_trend(month_change_pp):
     return "creste" if v > YIELD_MOVE_PP else "scade" if v < -YIELD_MOVE_PP else "stabil"
 
 
+ROTATION_BAND_PCT = 1.5       # variația raportului Nasdaq / Dow într-o lună sub care niciunul nu conduce clar
+
+
+def rotation_state(change_pct):
+    """'nasdaq' / 'dow' / 'echilibru' după variația raportului Nasdaq / Dow într-o lună (±1,5%, netestat)."""
+    return "nasdaq" if change_pct > ROTATION_BAND_PCT else "dow" if change_pct < -ROTATION_BAND_PCT else "echilibru"
+
+
 def daily_cross_asset_signals(pct, tnx_pp=None, vix_pct=None):
     """Semnalele zilei din „Ghidul macro”, pe variațiile de azi (procente; randamentul 10 ani în puncte procentuale).
 
