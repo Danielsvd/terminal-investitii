@@ -55,6 +55,19 @@ def interleave(*lists):
     return out
 
 
+def balanced_news(*feeds):
+    """Știrile (dict cu `title`) din mai multe fluxuri, pe rând și fără titluri repetate, pentru pilonul „Sentiment”
+    (P3, 27.12.2026). `analyze_sentiment_ai` citește primele 10: 5 + 5 din două fluxuri pline, nu 7 + 3.
+    Titlurile se compară fără majuscule și fără spații în plus; rămâne prima apariție."""
+    out, seen = [], set()
+    for item in interleave(*feeds):
+        key = " ".join(str(item.get("title") or "").split()).casefold()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
 def build_market_snapshot(shown, date):
     """`PageSnapshot` din `shown`. Orizonturile alese pe pagină (`shown["titluri_sectiuni"]`) completează titlul
     secțiunii, ca modelul să știe la ce perioadă se referă valorile."""
