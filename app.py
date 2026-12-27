@@ -11483,43 +11483,21 @@ def main():
                             for lbl, part in (("Cele mai bune", top_3), ("Cele mai slabe", bottom_3))
                             for n, (_, r_) in enumerate(part.iterrows(), 1)}
                     
-                    # 1. Filtrăm doar sectoarele care au crescut REA (pe verde) din TOATĂ piața
-                    sectoare_verzi = df_sectors[df_sectors['Variație %'] > 0]
-                    
-                    # Definim categoriile macro
-                    defensive = ['Utilități', 'Consum de Bază', 'Sănătate', 'Imobiliare']
-                    aggressive = ['Tehnologie', 'Consum Discreționar', 'Comunicații', 'Financiar']
-                    
-                    # 2. Logică Financiară Avansată
-                    top_sector = top_3.iloc[0] # Liderul absolut al perioadei alese
-                    
-                    if len(sectoare_verzi) == 0:
-                        # Dacă absolut totul e pe roșu
-                        st.markdown("<div style='background:rgba(248, 81, 73, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #F85149;'><b>🩸 SELL-OFF GENERAL:</b><br>Niciun sector nu este pe plus în perioada aleasă.</div>", unsafe_allow_html=True)
-                    
-                    elif top_sector['Sector'] == 'Energie' and top_sector['Variație %'] > 1.0 and len(sectoare_verzi) <= 3:
-                        # Dacă energia explodează, iar restul pieței sângerează (Șoc de inflație)
-                        st.markdown("<div style='background:rgba(210, 153, 34, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #D29922;'><b>🛢️ TRADE DE INFLAȚIE (Commodity Shock):</b><br>Energia conduce, cu peste +1%, iar cel mult 3 sectoare sunt pe plus. Tiparul apare uneori la șocuri de inflație sau geopolitice.</div>", unsafe_allow_html=True)
-                    
-                    else:
-                        # --- AICI ESTE MODIFICAREA NOUĂ (FINE-TUNING) ---
-                        # Ne uităm STRICT la cine conduce piața AZI (Top 3 lideri care sunt și pe verde)
-                        lideri_verzi = top_3[top_3['Variație %'] > 0]
-                        
-                        # Numărăm câți lideri sunt agresivi și câți defensivi
-                        def_count = sum(1 for s in lideri_verzi['Sector'] if s in defensive)
-                        agg_count = sum(1 for s in lideri_verzi['Sector'] if s in aggressive)
-                        
-                        # Cine are mai mulți lideri în Top 3 câștigă direcția zilei
-                        if agg_count > def_count:
-                            st.markdown("<div style='background:rgba(63, 185, 80, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #3FB950;'><b>🚀 RISK-ON (Atac):</b><br>Printre primele 3 sectoare, cele agresive sunt mai multe decât cele defensive.</div>", unsafe_allow_html=True)
-                        
-                        elif def_count > agg_count:
-                            st.markdown("<div style='background:rgba(248, 81, 73, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #F85149;'><b>🛡️ RISK-OFF (Apărare):</b><br>Printre primele 3 sectoare, cele defensive sunt mai multe decât cele agresive.</div>", unsafe_allow_html=True)
-                        
-                        else:
-                            # Dacă e 1 la 1 sau 0 la 0
-                            st.markdown("<div style='background:#21262D; padding:15px; border-radius:10px; border-left: 5px solid #8B949E;'><b>🔄 ROTAȚIE MIXTĂ / TRANZIȚIE:</b><br>Printre primele 3 sectoare, cele agresive și cele defensive sunt la egalitate.</div>", unsafe_allow_html=True)
+                    # Eticheta: ciclice − defensive, aceeași diferență ca pilonul „Rotația sectorială” (macro_calc, P7)
+                    sec_band = macro_calc.SECTOR_MAP_BAND_DAY if heat_hz == "Azi" else macro_calc.SECTOR_MAP_BAND_MONTH
+                    sec_read = macro_calc.sector_map_reading(
+                        dict(zip(df_sectors['Sector'], df_sectors['Variație %'] / 100)), sec_band)
+                    sec_title, sec_text, sec_color, sec_bg = {
+                        "risk_on": ("🚀 RISK-ON", "Sectoarele ciclice au mers mai bine decât cele defensive.", "#3FB950", "rgba(63, 185, 80, 0.15)"),
+                        "risk_off": ("🛡️ RISK-OFF", "Sectoarele ciclice au mers mai slab decât cele defensive.", "#F85149", "rgba(248, 81, 73, 0.15)"),
+                        "echilibru": ("⚖️ ECHILIBRU", "Diferența dintre ciclice și defensive e sub prag.", "#8B949E", "rgba(139, 148, 158, 0.15)"),
+                        None: ("N/A", "Eticheta cere toate cele 6 sectoare ciclice și defensive.", "#8B949E", "rgba(139, 148, 158, 0.15)"),
+                    }[sec_read["state"]]
+                    st.markdown(f"<div style='background:{sec_bg}; padding:15px; border-radius:10px; border-left: 5px solid {sec_color};'>"
+                                f"<b>{sec_title}</b><br>{sec_text}<br>{sec_read['detail']} (prag ±{ro(sec_band * 100):.1f} pp)</div>",
+                                unsafe_allow_html=True)
+                    for sec_note in sec_read["notes"]:
+                        st.caption(f"ℹ️ {sec_note}")
                     
                     st.markdown("---")
                     
@@ -11539,8 +11517,8 @@ def main():
                         else:
                             # E "codaș", dar e pe plus -> Săgeată galbenă (neutră)
                             st.write(f"<span style='color:#D29922;'>▲</span> {row['Sector']} <span style='color:#8B949E; font-size:12px;'>({ro(row['Variație %']):+.2f}%)</span>", unsafe_allow_html=True)
-        st.caption("Clasificarea (risk-on / risk-off / rotație / trade de inflație) numără sectoarele agresive și defensive din primele 3 "
-                   "ale perioadei alese. Reguli orientative, netestate; pe „Azi” reflectă o singură ședință.")
+        st.caption("Eticheta = media ciclicelor (Tehnologie, Consum Discreționar, Financiar, Comunicații) − media defensivelor (Utilități, Consum de Bază), "
+                   "ca la pilonul „Rotația sectorială”. Prag: ±0,8 pp pe o lună (pilonul la 60 / 40), ±0,2 pp pe „Azi” (o singură ședință, zgomotos). Orientativ, netestat.")
         # „Radar de Risc Sistemic” (HYG/IEF) a fost scos (05.11, decizia lui Daniel): graficul HYG/IEF cu regula
         # pilonului și spread-urile de credit sunt acum în „Stresul pieței”.
         # =================================================================
