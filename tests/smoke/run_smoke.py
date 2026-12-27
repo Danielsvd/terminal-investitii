@@ -1701,6 +1701,27 @@ def main():
     back = " ".join(no_data(at))
     assert not any(x in back for x in ("Credit", "Dolar", "Sectoare")), f"eșecul Yahoo a rămas în cache: {back!r}"
     print("Yahoo picat → N/A la Credit, Dolar, Sectoare; după revenire, pilonii au date fără golirea cache-ului")
+
+    # P2, 27.12.2026: butonul cere din nou datele scorului (nu doar indicii și graficele macro)
+    asked = []
+
+    def _spy_download(tickers, *a, **k):
+        asked.extend([tickers] if isinstance(tickers, str) else tickers)
+        return fake_download(tickers, *a, **k)
+    _hist = FakeTicker.history
+
+    def _spy_history(self, *a, **k):
+        asked.append(self.ticker)
+        return _hist(self, *a, **k)
+    yf.download, FakeTicker.history = _spy_download, _spy_history
+    at.run()
+    score_syms = {"HYG", "IEF", "UUP", "XLK", "XLP", "^VIX", "^TNX", "^IRX", "RSP", "^VIX3M"}
+    assert not score_syms & set(asked), f"cereri Yahoo la o simplă rerulare: {score_syms & set(asked)}"
+    next(b for b in at.button if "Reîmprospătează Piața" in b.label).click().run()
+    check(at, "4. Piață Globală după „Reîmprospătează Piața”")
+    assert score_syms <= set(asked), f"butonul nu a cerut din nou: {score_syms - set(asked)}"
+    yf.download, FakeTicker.history = fake_download, _hist
+    print("„Reîmprospătează Piața”: toate datele scorului cerute din nou")
     _st.cache_data.clear()
 
     for w in sorted(set(app_warnings)):
