@@ -116,7 +116,7 @@ from analytics.peers import PEERS, METRICS as PEER_METRICS, peer_region, peer_li
 from analytics.peers import BVB_REGION, bvb_sector, bvb_sector_peers, bvb_regional_peers, peer_symbols, sheet_peer_row, format_peer_value, split_financial_peers
 from data.bvb_sheet import parse_bvb_sheet, bvb_symbol, reprice as reprice_bvb, unmapped_info_keys
 from data import bnr as bnr_data
-from data.helpers import format_ro, score_ro, num, close_frame, field_frame, slice_window, now_ro, struct_time_utc_to_ro, smart_to_float, parse_ecb_csv, parse_ecb_series, parse_eurostat_monthly, positive_or_none, price_ro, entry_target_view, scale_number, watchlist_status, target_zone, NEAR_TARGET_PCT, ro, ro_spec, md_bold_html, text_frame, na_safe_frame
+from data.helpers import format_ro, score_ro, num, close_frame, field_frame, slice_window, now_ro, struct_time_utc_to_ro, smart_to_float, require_closes, parse_ecb_csv, parse_ecb_series, parse_eurostat_monthly, positive_or_none, price_ro, entry_target_view, scale_number, watchlist_status, target_zone, NEAR_TARGET_PCT, ro, ro_spec, md_bold_html, text_frame, na_safe_frame
 
 # =============================================================================
 # ARHITECTURĂ #5: RATE LIMITER YAHOO FINANCE
@@ -1108,31 +1108,37 @@ def get_company_news_rss(symbol, names=None, limit=7):
     return news_list[:limit]
 
 # --- FUNCȚII ANALIZĂ (Professional Update) ---
+MACRO_VISUAL_TICKERS = {
+    # --- Indicatori Macro (Dobânzi, Valute, Mărfuri) ---
+    'US 10Y Yield 🇺🇸': '^TNX', 
+    'Dolar Index 💲': 'DX-Y.NYB', 
+    'Petrol WTI 🛢️': 'CL=F', 
+    'Petrol Brent 🛢️': 'BZ=F',
+    'Aur 🥇': 'GC=F',
+    'Argint 🥇': 'SI=F',
+    'Copper': 'HG=F',
+    'EUR/USD 🇪🇺': 'EURUSD=X',
+    'EUR/RON 🇪🇺': 'EURRON=X',
+    'USD/RON 🇺🇸': 'USDRON=X',
+
+    # --- Indici Bursieri Majori (NOU) ---
+    'Bursa RO (BET) 🇷🇴': 'TVBETETF.RO',
+    'S&P 500 (US) 🇺🇸': '^GSPC',
+    'Nasdaq 100 (Tech) 💻': '^NDX',
+    'Dow Jones 30 🏭': '^DJI',
+    'DAX 40 (Germania) 🇩🇪': '^GDAXI'
+}
+
+
 @st.cache_data(ttl=3600)
 @timed_source
 def get_macro_data_visuals():
-    tickers = {
-        # --- Indicatori Macro (Dobânzi, Valute, Mărfuri) ---
-        'US 10Y Yield 🇺🇸': '^TNX', 
-        'Dolar Index 💲': 'DX-Y.NYB', 
-        'Petrol WTI 🛢️': 'CL=F', 
-        'Petrol Brent 🛢️': 'BZ=F',
-        'Aur 🥇': 'GC=F',
-        'Argint 🥇': 'SI=F',
-        'Copper': 'HG=F',
-        'EUR/USD 🇪🇺': 'EURUSD=X',
-        'EUR/RON 🇪🇺': 'EURRON=X',
-        'USD/RON 🇺🇸': 'USDRON=X',
-        
-        # --- Indici Bursieri Majori (NOU) ---
-        'Bursa RO (BET) 🇷🇴': 'TVBETETF.RO',
-        'S&P 500 (US) 🇺🇸': '^GSPC',
-        'Nasdaq 100 (Tech) 💻': '^NDX',
-        'Dow Jones 30 🏭': '^DJI',
-        'DAX 40 (Germania) 🇩🇪': '^GDAXI'
-    }
+    """(etichetă -> simbol, prețurile pe 5 ani). Niciun simbol cu date → excepție (nu se salvează în cache); un singur
+    simbol lipsă rămâne N/A, fără să blocheze restul."""
+    tickers = MACRO_VISUAL_TICKERS
     # Descărcăm 5 ani (5y)
     data = yf.download(list(tickers.values()), period="5y", group_by='ticker', progress=False, auto_adjust=True)
+    require_closes(data, list(tickers.values()), what="graficele macro")
     return tickers, data
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -4409,7 +4415,8 @@ def get_global_market_data():
 @st.cache_data(ttl=300)
 @timed_source
 def get_sector_performance():
-    """Descarcă și calculează performanța zilnică a celor 11 sectoare majore."""
+    """Descarcă și calculează performanța zilnică a celor 11 sectoare majore. Niciun sector cu date → excepție (nu se
+    salvează în cache)."""
     sectors_map = {
         'XLK': 'Tehnologie', 'XLF': 'Financiar', 'XLE': 'Energie',
         'XLV': 'Sănătate', 'XLY': 'Consum Discreționar',
@@ -4417,53 +4424,47 @@ def get_sector_performance():
         'XLU': 'Utilități', 'XLB': 'Materiale',
         'XLRE': 'Imobiliare', 'XLC': 'Comunicații'
     }
-    try:
-        # Descărcăm datele pe ultimele 5 zile pentru a fi siguri că prindem "ieri" și "azi"
-        data = yf.download(list(sectors_map.keys()), period="5d", group_by='ticker', progress=False, auto_adjust=True)
-        
-        results = []
-        for ticker, name in sectors_map.items():
-            try:
-                # Verificăm dacă structura descărcată este MultiIndex sau simplă
-                if isinstance(data.columns, pd.MultiIndex):
-                    df_t = data[ticker]['Close'].dropna()
-                else:
-                    # Dacă din vreo eroare descarcă doar un ticker
-                    df_t = data['Close'].dropna()
+    # Descărcăm datele pe ultimele 5 zile pentru a fi siguri că prindem "ieri" și "azi"
+    data = yf.download(list(sectors_map.keys()), period="5d", group_by='ticker', progress=False, auto_adjust=True)
 
-                if len(df_t) >= 2:
-                    curr_price = df_t.iloc[-1]
-                    prev_price = df_t.iloc[-2]
-                    pct_change = ((curr_price - prev_price) / prev_price) * 100
-                    results.append({'Simbol': ticker, 'Sector': name, 'Variație %': pct_change})
-            except Exception as exc:  # înainte: except: gol
-                logger.warning("get_sector_performance: %s", exc)
-                continue
-                
-        df = pd.DataFrame(results)
-        if not df.empty:
-            # Sortăm crescător pentru ca pe graficul orizontal (Plotly) cele mai mari să fie sus
-            df = df.sort_values(by='Variație %', ascending=True)
-        return df
-    except Exception as e:
-        logger.warning(f"Eroare sectoare: {e}")
-        return pd.DataFrame()
+    results = []
+    for ticker, name in sectors_map.items():
+        try:
+            # Verificăm dacă structura descărcată este MultiIndex sau simplă
+            if isinstance(data.columns, pd.MultiIndex):
+                df_t = data[ticker]['Close'].dropna()
+            else:
+                # Dacă din vreo eroare descarcă doar un ticker
+                df_t = data['Close'].dropna()
+
+            if len(df_t) >= 2:
+                curr_price = df_t.iloc[-1]
+                prev_price = df_t.iloc[-2]
+                pct_change = ((curr_price - prev_price) / prev_price) * 100
+                results.append({'Simbol': ticker, 'Sector': name, 'Variație %': pct_change})
+        except Exception as exc:  # înainte: except: gol
+            logger.warning("get_sector_performance: %s", exc)
+            continue
+
+    df = pd.DataFrame(results)
+    if df.empty:
+        raise ValueError("Yahoo: niciun sector cu două închideri")
+    # Sortăm crescător pentru ca pe graficul orizontal (Plotly) cele mai mari să fie sus
+    return df.sort_values(by='Variație %', ascending=True)
 
 @st.cache_data(ttl=3600)
 @timed_source
 def get_credit_risk_data(period="1y"):
     """
     Descarcă datele pentru piața de credit pe o perioadă specificată.
+    Fără HYG sau fără IEF → excepție (nu se salvează în cache): `yf.download` întoarce un tabel gol la eșec, nu o eroare.
     """
-    try:
-        data = yf.download(['HYG', 'IEF'], period=period, progress=False, auto_adjust=True)['Close']  # randament total (cu cupoane)
-        if 'HYG' in data.columns and 'IEF' in data.columns:
-            ratio = data['HYG'] / data['IEF']
-            return ratio.dropna()
-        return pd.Series()
-    except Exception as e:
-        logger.warning(f"Eroare date bonduri: {e}")
-        return pd.Series()
+    data = yf.download(['HYG', 'IEF'], period=period, progress=False, auto_adjust=True)  # randament total (cu cupoane)
+    require_closes(data, ['HYG', 'IEF'], ['HYG', 'IEF'], what="HYG/IEF")
+    ratio = (data['Close']['HYG'] / data['Close']['IEF']).dropna()
+    if ratio.empty:
+        raise ValueError("Yahoo: HYG și IEF fără zile comune")
+    return ratio
 
 SECTOR_ETFS = {
     'XLK': 'Tehnologie', 'XLF': 'Financiar', 'XLE': 'Energie',
@@ -4477,10 +4478,12 @@ SECTOR_ETFS = {
 @st.cache_data(ttl=3600, show_spinner=False)
 @timed_source
 def get_sector_month_closes():
-    """Închiderile ajustate pe 3 luni ale celor 11 ETF-uri sectoriale SUA. O eroare de rețea nu se salvează în cache
-    (excepția iese din funcție)."""
+    """Închiderile ajustate pe 3 luni ale celor 11 ETF-uri sectoriale SUA. Dacă lipsește unul dintre cele 6 folosite de
+    pilonul „Rotația sectorială” → excepție (nu se salvează în cache); un alt sector lipsă nu blochează restul."""
     _yf_limiter.wait_if_needed()
-    return close_frame(yf.download(list(SECTOR_ETFS), period="3mo", progress=False, auto_adjust=True), list(SECTOR_ETFS))
+    data = yf.download(list(SECTOR_ETFS), period="3mo", progress=False, auto_adjust=True)
+    needed = [tk for tk, name in SECTOR_ETFS.items() if name in macro_calc.SECTOR_CYCLICAL + macro_calc.SECTOR_DEFENSIVE]
+    return require_closes(data, list(SECTOR_ETFS), needed, what="sectoare pe o lună")
 
 
 def get_sector_month_returns():
@@ -4512,6 +4515,7 @@ def get_cross_asset_correlation():
     """
     Descarcă ETF-urile majore pentru a calcula corelația claselor de active.
     SPY = Acțiuni, TLT = Obligațiuni (20Y+), GLD = Aur, USO = Petrol, UUP = Dolar
+    Un ETF lipsă sau sub 30 de zile comune → excepție (nu se salvează în cache).
     """
     tickers = {
         'Acțiuni (SPY)': 'SPY', 
@@ -4520,20 +4524,19 @@ def get_cross_asset_correlation():
         'Petrol (USO)': 'USO', 
         'Dolar (UUP)': 'UUP'
     }
-    try:
-        # Descărcăm date pe 3 luni pentru a prinde regimul curent (nu prea vechi, nu prea scurt)
-        data = yf.download(list(tickers.values()), period="3mo", progress=False, auto_adjust=True)['Close']
-        
-        # Redenumim coloanele cu numele noastre intuitive
-        rename_map = {v: k for k, v in tickers.items()}
-        data = data.rename(columns=rename_map)
-        
-        # Randamente doar pe zilele comune (cripto se tranzacționează și în weekend): fără zerouri inventate.
-        corr_matrix, _ = common_day_correlation(data, min_obs=30)
-        return corr_matrix
-    except Exception as e:
-        logger.warning(f"Eroare Cross-Asset: {e}")
-        return pd.DataFrame()
+    # Descărcăm date pe 3 luni pentru a prinde regimul curent (nu prea vechi, nu prea scurt)
+    data = yf.download(list(tickers.values()), period="3mo", progress=False, auto_adjust=True)
+    require_closes(data, list(tickers.values()), list(tickers.values()), what="corelațiile Cross-Asset")
+
+    # Redenumim coloanele cu numele noastre intuitive
+    rename_map = {v: k for k, v in tickers.items()}
+    data = data['Close'].rename(columns=rename_map)
+
+    # Randamente doar pe zilele comune (cripto se tranzacționează și în weekend): fără zerouri inventate.
+    corr_matrix, days = common_day_correlation(data, min_obs=30)
+    if corr_matrix.empty:
+        raise ValueError(f"Yahoo: doar {days} zile comune pentru corelațiile Cross-Asset (minimum 30)")
+    return corr_matrix
 
 import pandas_datareader.data as web
 
@@ -10622,10 +10625,28 @@ def main():
             # --- 0. PREÎNCĂRCARE ÎN PARALEL (FRED, BCE): așteptarea = cea mai lentă serie, nu suma (21.12.2026) ---
             prefetch_global_sources()
             # --- 1. DESCĂRCĂM ABSOLUT TOATE DATELE LA ÎNCEPUT ---
-            macro_sectors = get_sector_performance()
-            macro_risk_ratio = get_credit_risk_data("1y")
-            macro_corr = get_cross_asset_correlation()
-            macro_tickers, macro_data = get_macro_data_visuals() 
+            # Un eșec Yahoo iese ca excepție din funcțiile cu cache (nu se salvează): N/A acum, cerere nouă la
+            # următoarea rulare. Fiecare se cere o singură dată pe rulare; secțiunile de mai jos refolosesc rezultatul.
+            try:
+                macro_sectors = get_sector_performance()
+            except Exception as exc:  # rețea / Yahoo
+                logger.warning("Piață Globală sectoare azi: %s", exc)
+                macro_sectors = pd.DataFrame()
+            try:
+                macro_risk_ratio = get_credit_risk_data("1y")
+            except Exception as exc:
+                logger.warning("Piață Globală credit HYG/IEF: %s", exc)
+                macro_risk_ratio = pd.Series(dtype="float64")
+            try:
+                macro_corr = get_cross_asset_correlation()
+            except Exception as exc:
+                logger.warning("Piață Globală Cross-Asset: %s", exc)
+                macro_corr = pd.DataFrame()
+            try:
+                macro_tickers, macro_data = get_macro_data_visuals()
+            except Exception as exc:
+                logger.warning("Piață Globală grafice macro: %s", exc)
+                macro_tickers, macro_data = MACRO_VISUAL_TICKERS, pd.DataFrame(columns=pd.MultiIndex.from_arrays([[], []]))
             
             # --- NOU: Descărcăm datele FRED aici sus pentru a le da motorului AI ---
             df_fred = get_fred_macro_data()
@@ -11083,9 +11104,7 @@ def main():
         # iar istoricul în graficul pantei din „Dobânzi și risc de țară”.
         st.markdown("---")    
 
-        # --- PASUL 1: DESCĂRCARE DATE (Trebuie să fie PRIMUL rând!) ---
-        # Acum variabila macro_data este creată și poate fi folosită mai jos
-        macro_tickers, macro_data = get_macro_data_visuals()
+        # --- PASUL 1: datele (macro_tickers, macro_data) sunt citite la începutul paginii ---
 
         # --- PASUL 2: MODUL INTERPRETARE DINAMICĂ DOBÂNZI ---
         st.markdown("### 🧭 Indicatori Macroeconomici")
@@ -11401,7 +11420,7 @@ def main():
 
         with st.spinner("Se calculează randamentele pe sectoare..."):
             if heat_hz == "Azi":
-                df_sectors = get_sector_performance()
+                df_sectors = macro_sectors
             else:
                 df_sectors = (pd.DataFrame([{"Sector": k, "Variație %": v * 100} for k, v in sector_month.items()])
                               .sort_values("Variație %", ascending=True) if sector_month else pd.DataFrame())
@@ -11520,7 +11539,7 @@ def main():
         st.markdown("Analizează cum interacționează marile clase de active în ultimele 3 luni. Corelațiile neobișnuite trădează mișcările tectonice din economie.")
 
         with st.spinner("Se construiește matricea quant..."):
-            corr_matrix = get_cross_asset_correlation()
+            corr_matrix = macro_corr
             
             if not corr_matrix.empty:
                 c_cross1, c_cross2 = st.columns([1.5, 1])
