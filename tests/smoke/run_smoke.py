@@ -835,13 +835,13 @@ def main():
 
     problems, notes = [], []
 
-    def check(at, label):
+    def check(at, label, expected=()):   # `expected`: mesaje normale doar la pasul acesta
         for exc in at.exception:
             problems.append(f"[{label}] EXCEPȚIE: {exc.message}\n{''.join(exc.stack_trace or [])[-1200:]}")
         for kind in ("error", "warning"):
             for el in getattr(at, kind):
                 text = str(el.value)
-                bucket = notes if any(m in text for m in EXPECTED_MESSAGES) else problems
+                bucket = notes if any(m in text for m in (*EXPECTED_MESSAGES, *expected)) else problems
                 bucket.append(f"[{label}] st.{kind}: {text[:200]}")
         # HTML în st.markdown: o linie goală urmată de o linie indentată cu 4+ spații transformă
         # restul blocului în cod (Daniel a văzut `<li style=...>` afișat ca text, 13.10.2026).
@@ -1685,6 +1685,22 @@ def main():
     assert "SPY" not in got[0], got
     print("Date SUA întârziate:", got[0])
     yf.download = fake_download
+    _st.cache_data.clear()
+
+    # P1, 27.12.2026: Yahoo picat (tabel gol, fără excepție) → N/A; după revenire, FĂRĂ golirea cache-ului, pilonii revin
+    no_data = lambda t: [str(m.value) for m in t.markdown if "Fără date" in str(m.value)]
+    yf.download = lambda tickers, *a, **k: fake_download(tickers, *a, **k).iloc[:0]
+    at.run()
+    check(at, "4. Piață Globală cu Yahoo picat",
+          expected=("Date indisponibile sau eroare conexiune Yahoo", "Fără date acum: Yahoo"))
+    down = " ".join(no_data(at))
+    assert all(x in down for x in ("Credit", "Dolar", "Sectoare")), f"Yahoo picat, dar pilonii au date: {down!r}"
+    yf.download = fake_download
+    at.run()
+    check(at, "4. Piață Globală după revenirea Yahoo")
+    back = " ".join(no_data(at))
+    assert not any(x in back for x in ("Credit", "Dolar", "Sectoare")), f"eșecul Yahoo a rămas în cache: {back!r}"
+    print("Yahoo picat → N/A la Credit, Dolar, Sectoare; după revenire, pilonii au date fără golirea cache-ului")
     _st.cache_data.clear()
 
     for w in sorted(set(app_warnings)):

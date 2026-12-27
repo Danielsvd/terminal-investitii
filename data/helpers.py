@@ -88,6 +88,20 @@ def close_frame(data, tickers):
     return field_frame(data, "Close", tickers)
 
 
+def require_closes(data, tickers, needed=None, what="prețuri"):
+    """`close_frame`, dar un răspuns gol sau fără un simbol din `needed` ridică ValueError.
+
+    Pentru funcțiile cu `st.cache_data`: `yf.download` nu ridică excepție când cererea eșuează (yfinance 1.7.0,
+    măsurat 27.12.2026), ci întoarce un tabel gol, care ar rămâne în cache ca un rezultat bun."""
+    closes = close_frame(data, tickers)
+    if closes.empty:
+        raise ValueError(f"Yahoo: nicio închidere pentru {what}")
+    missing = [s for s in (needed or []) if s not in closes.columns]
+    if missing:
+        raise ValueError(f"Yahoo: {what}, lipsesc închiderile pentru {', '.join(missing)}")
+    return closes
+
+
 # --- Ferestre de timp -------------------------------------------------------
 
 WINDOW_OFFSETS = {
