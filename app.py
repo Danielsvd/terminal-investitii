@@ -88,7 +88,7 @@ from data import prefetch
 from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
 from data.llm_client import config_from_mapping as llm_config_from_mapping
 from data.llm_job import JobBox, interpret_market
-from analytics.market_page import build_market_snapshot, interleave
+from analytics.market_page import balanced_news, build_market_snapshot, interleave
 from ui import llm_box
 import functools
 import threading
@@ -10665,7 +10665,7 @@ def main():
                 sector_month, sector_closes = {}, None
 
             news_spx, news_ndq = get_company_news_rss("^GSPC"), get_company_news_rss("^IXIC")
-            news_samples = news_spx + news_ndq
+            news_samples = balanced_news(news_spx, news_ndq)
             from ai_engine import analyze_sentiment_ai
             macro_sentiment = analyze_sentiment_ai(news_samples) if news_samples else None
 
