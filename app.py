@@ -4590,15 +4590,11 @@ def get_fred_macro_data():
                 val_curr = col_data.iloc[-1]
                 val_prev = col_data.iloc[-2]
                 
-                if code in ['PAYEMS', macro_calc.FRED_ADP, 'JTSJOL']:
+                if code in ['PAYEMS', macro_calc.FRED_ADP, 'JTSJOL', 'UNRATE', 'FEDFUNDS', 'UMCSENT', macro_calc.FRED_SAHM]:
                     change = val_curr - val_prev
-                    trend = f"{ro(change):+.0f}K"
-                elif code in ['UNRATE', 'FEDFUNDS', 'UMCSENT', macro_calc.FRED_SAHM]:
-                    change = val_curr - val_prev
-                    trend = f"{ro(change):+.2f} pct."
                 else:
                     change = ((val_curr - val_prev) / val_prev) * 100
-                    trend = f"{ro(change):+.2f}%"
+                trend = macro_calc.fred_change_text(code, change)   # K, pp, puncte de indice sau %
                 
                 yoy = yoy_pct(col_data) if code in yoy_codes else None
                     
@@ -11682,13 +11678,10 @@ def main():
                 col_tab, col_ai = st.columns([1.2, 1])
                 
                 with col_tab:
-                    # Stilizare tabel: Evidențiem creșterile/scăderile
-                    def color_macro_trend(val):
-                        if isinstance(val, str):
-                            if '+' in val: return f'color: {DF_UP}; font-weight: bold'
-                            elif '-' in val: return f'color: {DF_DOWN}; font-weight: bold'
-                        return ''
-                    
+                    # Culoarea după sensul economic, nu după semn (P13): șomajul în scădere e verde
+                    tone_css = {"bun": f'color: {DF_UP}; font-weight: bold', "slab": f'color: {DF_DOWN}; font-weight: bold', "neutru": ''}
+                    trend_css = [tone_css[macro_calc.fred_change_tone(c_, v_)] for c_, v_ in zip(df_macro['_simbol'], df_macro['_change_raw'])]
+
                     # Format românesc cu punct la mii; numărătorii (NFP, ADP, JOLTS, retail, locuințe) fără zecimale.
                     # Valorile rămân numerice dedesubt (Styler), deci sortarea pe coloană rămâne corectă.
                     val_cols = ['Valoare Curentă', 'Lună Precedentă']
@@ -11698,12 +11691,13 @@ def main():
                             ro_spec(",.0f" if i in count_rows else ",.2f")(v) for i, v in df_macro[c].items()] for c in val_cols})
                     st_dataframe_aligned(
                         df_macro[['Indicator', 'Valoare Curentă', 'Lună Precedentă', 'Evoluție (MoM)', 'Evoluție (An/An)']].style
-                        .map(color_macro_trend, subset=['Evoluție (MoM)'])
+                        .apply(lambda _col: trend_css, subset=['Evoluție (MoM)'])
                         .format(ro_spec(',.2f'), subset=val_cols)
                         .format(ro_spec(',.0f'), subset=pd.IndexSlice[count_rows, val_cols]),
                         width='stretch', hide_index=True
                     )
                     st.caption("Sursa: Federal Reserve Economic Data (FRED). MoM = față de luna precedentă. An/An = față de aceeași lună a anului trecut; pentru indicii de prețuri, aceasta este rata inflației. "
+                               "Culoarea MoM arată sensul economic: verde = favorabil, roșu = nefavorabil (la prețuri, doar peste +0,2% pe lună la CPI și Core PCE, +0,3% la Core CPI); dobânda Fed nu se colorează. Orientativ, netestat. "
                                "Regula Sahm (FRED SAHMREALTIME): media pe 3 luni a șomajului minus minimul mediilor pe 3 luni din ultimele 12 luni, în pp; de la 0,50 pp semnalul e declanșat.")
                 
                 with col_ai:

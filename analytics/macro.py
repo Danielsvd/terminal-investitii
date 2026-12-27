@@ -453,6 +453,37 @@ def daily_cross_asset_signals(pct, tnx_pp=None, vix_pct=None):
 
 
 # Barometrul FED din Piață Globală
+# Barometrul FRED: ce înseamnă o creștere (P13, 27.12.2026). Dobânda Fed nu e în nicio listă: sensul depinde de context.
+FRED_RISE_GOOD = frozenset({"PAYEMS", FRED_ADP, "JTSJOL", "RSAFS", "INDPRO", "HOUST", "UMCSENT"})
+FRED_RISE_BAD = frozenset({"UNRATE", FRED_SAHM})
+# Prețurile cresc aproape în fiecare lună: contează doar peste pragul lunar (%), același ca în Sinteză și în interpret_fred.
+FRED_PRICE_LIMITS = {"CPIAUCSL": 0.2, "CPILFESL": 0.3, "PCEPILFE": 0.2}
+FRED_CHANGE_K = frozenset({"PAYEMS", FRED_ADP, "JTSJOL"})      # variația în mii
+FRED_CHANGE_PP = frozenset({"UNRATE", "FEDFUNDS", FRED_SAHM})  # serii în procente: variația în puncte procentuale
+
+
+def fred_change_text(code, change):
+    """Variația lunară cu unitatea ei: K (mii), pp, „pct.” (puncte de indice, UMCSENT) sau % (restul)."""
+    if code in FRED_CHANGE_K:
+        return f"{ro(change):+.0f}K"
+    unit = " pp" if code in FRED_CHANGE_PP else " pct." if code == "UMCSENT" else "%"
+    return f"{ro(change):+.2f}{unit}"
+
+
+def fred_change_tone(code, change):
+    """'bun' / 'slab' / 'neutru' după sensul economic al variației lunare; lipsă sau variație afișată ca 0 → 'neutru'."""
+    v = _finite(change)
+    if v is None or round(v, 0 if code in FRED_CHANGE_K else 2) == 0:
+        return "neutru"
+    if code in FRED_PRICE_LIMITS:
+        return "slab" if v > FRED_PRICE_LIMITS[code] else "neutru"
+    if code in FRED_RISE_GOOD:
+        return "bun" if v > 0 else "slab"
+    if code in FRED_RISE_BAD:
+        return "slab" if v > 0 else "bun"
+    return "neutru"
+
+
 def interpret_fred(df_macro):
     """Interpretarea Barometrului FED: reguli pe variațiile lunare din `get_fred_macro_data`.
     Un indicator lipsă nu mai e 0: regulile care au nevoie de el se sar (înainte, șomajul lipsă = 0 declanșa „Goldilocks”).
