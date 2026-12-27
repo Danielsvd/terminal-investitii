@@ -1235,6 +1235,11 @@ def main():
             cal_fomc = cal[cal["Publicare"] == fred_cal.FOMC_LABEL]
             assert len(cal_fomc) == len(fred_cal.fomc_in_window(TODAY.date())), cal
             cal = cal[cal["Publicare"] != fred_cal.FOMC_LABEL]
+            # P14: ce lipsește din FRED vine din programele oficiale; NFP și CPI au dată FRED, deci rămân doar din FRED
+            cal_off = cal[cal["Sursă"] == fred_cal.SOURCE_OFFICIAL]
+            assert not {"Piața muncii (NFP, șomaj)", "Inflația CPI"} & set(cal_off["Publicare"]), cal
+            assert any("FRED nu are încă încărcat tot calendarul" in str(e.value) for e in at.caption), "fără nota calendarului incomplet"
+            cal = cal[cal["Sursă"] == fred_cal.SOURCE_FRED]
             assert list(cal["Publicare"]) == ["Piața muncii (NFP, șomaj)", "Inflația CPI"] and list(cal["Peste"]) == ["mâine", "7 zile"], cal
             print("Calendar macro:", cal[["Data", "Publicare"]].values.tolist())
             # piețele în care investește: regim tehnic + randament în lei (curs BNR)
