@@ -269,6 +269,38 @@ def pillar_sectors(month_returns, half_width=SECTOR_GAP_BAND):
                    f"= {ro(gap * 100):+.2f} pp")
 
 
+# Harta sectoarelor: eticheta folosește aceeași diferență ca pilonul. 1 lună: ±0,8 pp = pilonul la 60 / 40.
+# „Azi”: ±0,2 pp, același prag redus cu raportul volatilităților (1,19 pp pe zi față de 5,18 pp pe lună; ETF-urile
+# XL*, 23.12.2021–23.12.2026). Schimbări de etichetă, regula veche → nouă: 278 → 202 pe o lună, 872 → 760 pe zi.
+# S-a măsurat stabilitatea, nu puterea de predicție.
+SECTOR_MAP_BAND_MONTH, SECTOR_MAP_BAND_DAY = 0.008, 0.002
+ENERGY_LEAD_MIN, ENERGY_MAX_POSITIVE = 0.01, 3
+
+
+def sector_map_reading(returns, band):
+    """Eticheta hărții sectoarelor din media ciclicelor − media defensivelor (aceleași 6 sectoare ca pilonul).
+
+    `returns`: dict sector -> randament (fracție) pe orizontul ales; `band`: pragul (fracție).
+    Întoarce dict: state 'risk_on' (≥ +band) / 'risk_off' (< −band) / 'echilibru' / None (lipsește unul din cele 6),
+    gap (fracție sau None), detail (calculul sau ce lipsește), notes (observații separate, care nu schimbă eticheta)."""
+    clean = {k: v for k, v in ((k, _finite(v)) for k, v in (returns or {}).items()) if v is not None}
+    notes = []
+    if clean:
+        leader, positive = max(clean, key=clean.get), sum(v > 0 for v in clean.values())
+        if positive == 0:
+            notes.append("Niciun sector nu e pe plus.")
+        elif leader == "Energie" and clean[leader] > ENERGY_LEAD_MIN and positive <= ENERGY_MAX_POSITIVE:
+            notes.append(f"Energia conduce ({ro(clean[leader] * 100):+.2f}%), sectoare pe plus: {positive} din {len(clean)}.")
+    means = _sector_means(clean)
+    if means is None:
+        missing = [k for k in SECTOR_CYCLICAL + SECTOR_DEFENSIVE if k not in clean]
+        return {"state": None, "gap": None, "detail": "fără date: " + ", ".join(missing), "notes": notes}
+    gap = means[0] - means[1]
+    state = "risk_on" if gap >= band else "risk_off" if gap < -band else "echilibru"
+    return {"state": state, "gap": gap, "notes": notes,
+            "detail": f"ciclice {ro(means[0] * 100):+.2f}% − defensive {ro(means[1] * 100):+.2f}% = {ro(gap * 100):+.2f} pp"}
+
+
 def pillar_curve(spread):
     """10A − 3L, aceeași zi, liniar: ≤ 0 pp (plată sau inversată) = 0, 0,25 pp = 50, ≥ 0,5 pp = 100."""
     s = _finite(spread)

@@ -1389,9 +1389,16 @@ def main():
             at.radio(key="xa_choice").set_value("Dobânda reală → aur, Nasdaq și S&P 500").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"
+
+            def _sec_box(prag):          # P7: eticheta din ciclice − defensive, cu calculul și pragul orizontului
+                box = [str(e.value) for e in at.markdown if "(prag ±" in str(e.value)]
+                assert len(box) == 1 and f"(prag ±{prag} pp)" in box[0] and "ciclice" in box[0], box
+                print("Harta sectoarelor:", re.sub("<[^>]+>", " ", box[0]).strip())
+            _sec_box("0,8")
             at.radio(key="sec_heat_hz").set_value("Azi").run()
             check(at, "4. Piață Globală harta sectoarelor azi")
             assert any("Liderii zilei" in str(e.value) for e in at.markdown), "harta sectoarelor pe azi"
+            _sec_box("0,2")
             at.radio(key="sec_heat_hz").set_value("1 lună").run()
             # sinteza AI: fără zerouri inventate, nota „netestate” la final
             md_all = " ".join(str(e.value) for e in at.markdown)
