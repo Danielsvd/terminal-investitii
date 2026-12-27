@@ -712,7 +712,7 @@ EXPECTED_MESSAGES = (
     "Sortino sub 1", "Sortino între 1 și 2",       # avertisment informativ Sortino (TWR pe monedă)
     "Istoricul real al pozițiilor în",            # tab fără registru reconstruibil în datele de test
     "Prea puține zile cu randament în fereastra", # fereastră scurtă în datele de test
-    "Tranziție", "Frică Extremă", "MOD DEFENSIV",   # texte informative macro
+    "Acțiuni și obligațiuni:", "Aur și dolar:", "MOD DEFENSIV",   # texte informative macro
     "AI-ul nu a găsit o soluție convergentă",      # optimizator pe date sintetice
     # titluri de secțiune afișate cu st.error / st.warning / st.success (nu sunt erori)
     "Vulnerabilități (Potential Risks)", "PUNCTE SLABE", "OPORTUNITĂȚI", "Cea mai slabă lună",
