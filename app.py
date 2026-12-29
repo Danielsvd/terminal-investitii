@@ -3965,6 +3965,7 @@ MODEL_HELP = {
     "reserve": "Numerar pe care nu vrei să-l investești (fond de urgență). Iese din calcul: ponderile se raportează la "
                "restul portofoliului. Se scade cel mult numerarul existent.",
 }
+MODEL_ROW_PX = 33     # înălțimea unui rând de tabel în tema aplicației (măsurată), ca să nu rămână un rând gol
 MODEL_STATE_ICON = {mp_calc.STATE_UNDER: "🔵", mp_calc.STATE_OK: "🟢", mp_calc.STATE_OVER: "🟠"}
 
 
@@ -4030,13 +4031,14 @@ def _render_model_rebalance(holdings, model, name, res, reserve):
         comp_w = model.groupby("Component")["Weight"].sum()
         orders = {s: round(plan["orders"].get(c, 0.0) * w / comp_w[c], 2)
                   for c, s, w in zip(comps, model["Symbol"], model["Weight"])}
-        st.session_state["mp_prop"] = {"model": name, "reserve": reserve, "symbols": list(model["Symbol"]),
+        st.session_state["mp_prop"] = {"model": name, "reserve": reserve, "symbols": list(model["Symbol"]), "weights": list(model["Weight"]),
                                        "new_money": new_money, "orders": orders, "skipped": plan["skipped"],
                                        "leftover": plan["leftover"]}
         for s, v in orders.items():
             st.session_state[field(s)] = v
     prop = st.session_state.get("mp_prop")
-    if not prop or prop["model"] != name or prop["reserve"] != reserve or prop["symbols"] != list(model["Symbol"]):
+    if not prop or prop["model"] != name or prop["reserve"] != reserve or prop["symbols"] != list(model["Symbol"]) \
+            or prop["weights"] != list(model["Weight"]):
         st.caption("Introdu o sumă și apasă „Propune împărțirea”.")
         return
 
@@ -4086,7 +4088,7 @@ def _render_model_rebalance(holdings, model, name, res, reserve):
             ("Pariuri independente", num(m0["enb"], 1), num(m1["enb"], 1)),
             ("Cel mai mare sector (din acțiuni)", sec(m0), sec(m1))]
     st.dataframe(pd.DataFrame(rows, columns=["Indicator", "Înainte", "După"]), hide_index=True,
-                 use_container_width=True, height=35 * (len(rows) + 1) + 3)
+                 use_container_width=True, height=MODEL_ROW_PX * (len(rows) + 1) + 3)
     t0, t1 = res["table"], res2["table"]
     comp_buys = {}
     for c, s in zip(comps, model["Symbol"]):
@@ -4094,7 +4096,7 @@ def _render_model_rebalance(holdings, model, name, res, reserve):
     comp_rows = [{"Componentă": c, "Înainte": _model_pct(a), "După": _model_pct(d), "Țintă": _model_pct(t),
                   "Cumperi (RON)": format_ro(comp_buys[c], 0)}
                  for c, a, d, t in zip(t0["Component"], t0["Current"], t1["Current"], t0["Target"])]
-    st.dataframe(pd.DataFrame(comp_rows), hide_index=True, use_container_width=True, height=35 * (len(comp_rows) + 1) + 3)
+    st.dataframe(pd.DataFrame(comp_rows), hide_index=True, use_container_width=True, height=MODEL_ROW_PX * (len(comp_rows) + 1) + 3)
     used = after_h.attrs.get("cash_used") or []
     if used:
         st.caption("Bani folosiți (întâi banii noi, apoi valuta activului la brokerul lui, leii la urmă): " + "; ".join(
@@ -4118,13 +4120,116 @@ def _render_model_rebalance(holdings, model, name, res, reserve):
     st.caption("Nu include comisioane, schimb valutar și impozit. Simulare, nu recomandare.")
 
 
+def _missing_prices(symbols):
+    """Tickerele pentru care Yahoo nu dă niciun preț (nici live, nici ultima închidere)."""
+    if not symbols:
+        return []
+    live = get_fast_live_prices(symbols)
+    rest = tuple(sorted(s for s in symbols if not live.get(s)))
+    closes = get_last_closes(rest) if rest else {}
+    return [s for s in rest if not closes.get(s)]
+
+
+def _save_model(name, model, baseline):
+    """Scrie modelul în `Portofolii_model` (doar rândurile lui) și îl recitește. Întoarce (reușit, mesaj).
+    `baseline` = modelul de la care a pornit editarea: dacă foaia s-a schimbat între timp, nu se scrie nimic."""
+    try:
+        ws = connect_to_gsheets(mp_calc.SHEET_NAME)
+        if ws is None:
+            return False, f"Foaia `{mp_calc.SHEET_NAME}` nu e accesibilă; nu s-a salvat nimic."
+        values = ws.get_all_values()
+        current = mp_calc.parse_models(values, portfolio_sheet.cell_number)[0].get(name)
+        if current is None or not mp_calc.same_model(current, baseline):
+            load_model_values.clear()
+            return False, "Modelul s-a schimbat în foaie între timp; nu s-a salvat nimic. Verifică-l și salvează din nou."
+        cells = mp_calc.sheet_cells(values, name, model, now_ro().date())
+        ws.batch_update([{"range": gspread.utils.rowcol_to_a1(r, c), "values": [[v]]} for r, c, v in cells],
+                        value_input_option="RAW")
+        load_model_values.clear()
+        saved = mp_calc.parse_models(ws.get_all_values(), portfolio_sheet.cell_number)[0].get(name)
+    except ValueError as exc:
+        return False, f"Nu s-a salvat: {exc}"
+    except (gspread.exceptions.GSpreadException, requests.RequestException) as exc:
+        logger.warning("%s, scriere eșuată: %s", mp_calc.SHEET_NAME, exc)
+        load_model_values.clear()
+        return False, "Scrierea în foaie a eșuat (detalii în log). Verifică foaia înainte să încerci din nou."
+    if saved is None or not mp_calc.same_model(saved, model):
+        return False, "S-a scris, dar la recitire modelul din foaie diferă. Verifică foaia."
+    return True, f"„{name}” e salvat în `{mp_calc.SHEET_NAME}` și recitit corect."
+
+
+def _render_model_editor(name, model, sheet_model):
+    """Tabul „Editează modelul”: tickere și ponderi. „Aplică” ține în sesiune; salvarea în foaie cere MODEL_EDIT."""
+    edits = st.session_state.setdefault("mp_edits", {})
+    version = st.session_state.get("mp_editor_version", 0)
+    can_save = (sec_secret("MODEL_EDIT") or "").lower() == "true"
+
+    def finish(level, message):
+        st.session_state["mp_editor_version"] = version + 1      # editorul repornește de la modelul curent
+        st.session_state["mp_editor_msg"] = (level, message)
+        st.rerun()
+
+    st.markdown("**Ce face:** schimbi tickerele și ponderile modelului ales. „Aplică” recalculează toate taburile, doar în "
+                "sesiunea ta; foaia nu se schimbă până nu apeși „Salvează în foaie”.")
+    with st.form("mp_edit_form"):
+        edited = st.data_editor(
+            pd.DataFrame({"Componentă": model["Component"], "Ticker": model["Symbol"], "Pondere %": model["Weight"]}),
+            key=f"mp_editor_{name}_{version}", num_rows="dynamic", hide_index=True, use_container_width=True,
+            column_config={
+                "Componentă": st.column_config.SelectboxColumn(options=mp_calc.COMPONENTS, required=True),
+                "Ticker": st.column_config.TextColumn(help="Simbolul Yahoo, de ex. VWCE.DE. Pentru titluri de stat: TITLURI_RO."),
+                "Pondere %": st.column_config.NumberColumn(min_value=0.0, max_value=100.0, format="%.2f")})
+        apply = st.form_submit_button("Aplică")
+    if apply:
+        new = mp_calc.editor_model(edited[["Componentă", "Ticker", "Pondere %"]].itertuples(index=False, name=None))
+        errors = mp_calc.validate_model(new)
+        if errors:
+            st.warning("Modelul nu a fost aplicat. " + " ".join(errors))
+        else:
+            fresh = sorted(set(new["Symbol"]) - set(sheet_model["Symbol"]) - {mp_calc.BONDS_SYMBOL})
+            missing = _missing_prices(fresh)
+            if mp_calc.same_model(new, sheet_model):
+                edits.pop(name, None)
+                finish("info", "Modelul e identic cu cel din foaie.")
+            edits[name] = new
+            finish("warning" if missing else "info", "Modificările sunt aplicate în sesiune."
+                   + (f" Yahoo nu dă preț pentru {', '.join(missing)}: verifică tickerul." if missing else ""))
+
+    b1, b2, b3 = st.columns(3)
+    if b1.button("Renunță la modificări", key="mp_edit_discard", disabled=name not in edits):
+        edits.pop(name, None)
+        finish("info", "Ai revenit la modelul din foaie.")
+    if name in mp_calc.DEFAULT_MODELS and b2.button("Revino la modelul inițial", key="mp_edit_default"):
+        base = mp_calc.default_model(name)
+        if mp_calc.same_model(base, sheet_model):
+            edits.pop(name, None)
+            finish("info", "Modelul din foaie este chiar cel inițial.")
+        edits[name] = base
+        finish("info", "Modelul inițial e aplicat în sesiune; foaia nu s-a schimbat încă.")
+    if can_save and b3.button("Salvează în foaie", key="mp_edit_save", type="primary", disabled=name not in edits):
+        ok, message = _save_model(name, model, sheet_model)
+        if ok:
+            edits.pop(name, None)
+        finish("success" if ok else "warning", message)
+    level, message = st.session_state.pop("mp_editor_msg", (None, None))
+    if level:
+        {"info": st.info, "warning": st.warning, "success": st.success}[level](message)
+    if not can_save:
+        st.caption("Pe această instanță salvarea în foaie e oprită (cheia `MODEL_EDIT` lipsește din `secrets.toml`); "
+                   "modificările țin cât e deschisă sesiunea.")
+    st.caption("Suma ponderilor trebuie să fie 100%. La un ticker fără istoric în tabelul de referință, randamentele și "
+               "șocul devin N/A. Un model cu totul nou se adaugă direct în foaia `Portofolii_model`.")
+
+
 def render_model_portfolios(holdings):
     """Secțiunea „Portofolii model”: încadrarea în model, abaterile și împărțirea banilor noi, fără vânzări."""
     st.subheader("🎯 Portofolii model")
     if holdings is None or holdings.empty:
         st.info("Nu există poziții evaluate în lei, deci nu se poate face comparația cu un model.")
         return
-    models, problems = mp_calc.parse_models(load_model_values(), portfolio_sheet.cell_number)
+    sheet_models, problems = mp_calc.parse_models(load_model_values(), portfolio_sheet.cell_number)
+    edits = st.session_state.get("mp_edits", {})
+    models = {n: edits.get(n, m) for n, m in sheet_models.items()}
     names = list(models)
     s1, s2 = st.columns(2)
     name = s1.selectbox("Model", names, key="mp_model",
@@ -4132,13 +4237,17 @@ def render_model_portfolios(holdings):
     reserve = s2.number_input("Rezervă de numerar în afara modelului (RON)", min_value=0.0, value=0.0, step=1000.0,
                               key="mp_reserve", help=MODEL_HELP["reserve"])
     model = models[name]
+    # Locuri rezervate: dacă un rând ar apărea doar uneori deasupra taburilor, Streamlit le-ar reseta pe primul
+    note_edit, note_reserve = st.empty(), st.empty()
+    if name in edits:
+        note_edit.caption("✏️ Modelul are modificări nesalvate în foaie (tabul „Editează modelul”).")
     results = {n: mp_calc.compare(holdings, m, cash_reserve=reserve) for n, m in models.items()}
     res = results[name]
     if res is None:
         st.info("După scăderea rezervei nu mai rămâne nimic de comparat cu modelul.")
         return
     if reserve > res["reserve"] + 0.5:
-        st.caption(f"ℹ️ Rezerva depășește numerarul; s-au scăzut {format_ro(res['reserve'], 0)} RON.")
+        note_reserve.caption(f"ℹ️ Rezerva depășește numerarul; s-au scăzut {format_ro(res['reserve'], 0)} RON.")
 
     c1, c2 = st.columns(2)
     c1.metric("Încadrare în model", _model_pct(res["fit"]), help=MODEL_HELP["fit"])
@@ -4148,12 +4257,12 @@ def render_model_portfolios(holdings):
     d2.metric("Randament pe an, 30 de ani", _model_pct(mp_calc.reference_return(model, mp_calc.REF_30Y)), help=MODEL_HELP["y30"])
     d3.metric("Șoc ca în 2008", _model_pct(mp_calc.reference_shock(model), 0), help=MODEL_HELP["shock"])
 
-    t_cmp, t_buy, t_all = st.tabs(["Actual față de țintă", "Rebalansare", "Toate modelele"])
+    t_cmp, t_buy, t_all, t_edit = st.tabs(["Actual față de țintă", "Rebalansare", "Toate modelele", "Editează modelul"])
     table = res["table"]
     with t_cmp:
         chart = pd.concat([
             pd.DataFrame({"Componentă": table["Component"], "Țintă %": table["Target"] * 100, "Acum %": table["Current"] * 100}),
-            pd.DataFrame([{"Componentă": f"{k} (în afara modelului)", "Țintă %": 0.0, "Acum %": v * 100}
+            pd.DataFrame([{"Componentă": k if k == mp_calc.OUT_NO_SLOT else f"{k} (în afara modelului)", "Țintă %": 0.0, "Acum %": v * 100}
                           for k, v in res["outside"].items() if v > 0])], ignore_index=True)
         _div_pair_bar(chart, "Componentă", "Țintă %", "Acum %", "Țintă", "Acum", key="mp_pair")
         rows = [{"Componentă": r.Component, "Acum": _model_pct(r.Current), "Țintă": _model_pct(r.Target),
@@ -4166,7 +4275,7 @@ def render_model_portfolios(holdings):
                 rows.append({"Componentă": k, "Acum": _model_pct(v), "Țintă": "0,0%", "Abatere (pp)": _model_signed(v * 100, 1),
                              "Abatere (RON)": _model_signed(v * res["base"], 0), "Stare": "⚪ În afara modelului",
                              "Ce ai": ", ".join(held)})
-        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=35 * (len(rows) + 1) + 3)
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=MODEL_ROW_PX * (len(rows) + 1) + 3)
         st.caption(f"Baza de calcul: {format_ro(res['base'], 0)} RON"
                    + (f" (fără rezerva de {format_ro(res['reserve'], 0)} RON)" if res["reserve"] else "")
                    + ". Abatere pozitivă = ai mai mult decât ținta. Semnalul 🔵 / 🟠 apare când abaterea trece de 5 pp sau de "
@@ -4184,11 +4293,13 @@ def render_model_portfolios(holdings):
         aw = mp_calc.ALL_WEATHER
         all_rows.append({"Model": aw["name"], "Încadrare": "–", "10 ani, pe an": _model_pct(aw["y10"]),
                          "30 de ani, pe an": _model_pct(aw["y30"]), "Șoc 2008": "N/A"})
-        st.dataframe(pd.DataFrame(all_rows), hide_index=True, use_container_width=True, height=35 * (len(all_rows) + 1) + 3)
+        st.dataframe(pd.DataFrame(all_rows), hide_index=True, use_container_width=True, height=MODEL_ROW_PX * (len(all_rows) + 1) + 3)
         st.markdown(f"**Compoziția modelului „{name}”**")
         st.dataframe(pd.DataFrame({"Componentă": model["Component"], "Ticker": model["Symbol"],
                                    "Pondere": [f"{format_ro(w, 1)}%" for w in model["Weight"]]}),
-                     hide_index=True, use_container_width=True, height=35 * (len(model) + 1) + 3)
+                     hide_index=True, use_container_width=True, height=MODEL_ROW_PX * (len(model) + 1) + 3)
+    with t_edit:
+        _render_model_editor(name, model, sheet_models[name])
     st.caption("Randamentele sunt istorice, din indici, în EUR, cu perioade care nu coincid exact; modelele au fost alese "
                "după ce s-au văzut datele. **Netestat în aplicație**: testul istoric urmează.")
     problems = problems + res["problems"]
