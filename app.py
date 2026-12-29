@@ -66,6 +66,7 @@ from analytics import fundamentals as fund
 from analytics import ledger as ledger_calc
 from analytics import diversification as div_calc
 from analytics import diversification_deep as divdeep
+from analytics import model_portfolio as mp_calc
 from analytics.sic_sector import sic_sector as sic_to_sector
 from analytics import simulation
 from analytics import options as opt_calc
@@ -3594,7 +3595,8 @@ def _render_div_history(snap_msg):
 
 
 def render_diversification():
-    """Secțiunea „Diversificarea portofoliului”: rezumat, propuneri și câte un tab pe dimensiune."""
+    """Secțiunea „Diversificarea portofoliului”: rezumat, propuneri și câte un tab pe dimensiune.
+    Întoarce pozițiile evaluate în RON (None dacă nu există), refolosite de „Portofolii model” fără altă descărcare."""
     st.subheader("🧭 Diversificarea portofoliului")
     pf = load_portfolio()
     bonds, bond_problems = portfolio_sheet.parse_bond_holdings(load_manual_price_values())
@@ -3941,6 +3943,155 @@ def render_diversification():
                f"APROXIMATIVE din factsheet{f', la {asof}' if asof else ''}: de verificat pe site-ul emitentului.")
     if problems:
         with st.expander(f"⚠️ Date de verificat ({len(problems)})"):
+            for p in problems:
+                st.markdown(f"- {p}")
+    return holdings
+
+
+# --- PORTOFOLII MODEL (29.12.2026; propunere_portofolii_model_2026-12-29.md) ---
+# Calculele sunt în analytics/model_portfolio.py (testate în tests/test_model_portfolio.py). Aici: citirea foii și afișarea.
+MODEL_HELP = {
+    "fit": "Cât din portofoliu se suprapune cu modelul: suma, pe componente, a celei mai mici dintre ponderea ta și "
+           "țintă (= 100% − jumătate din suma abaterilor). 100% = identic. Acțiunile individuale umplu componenta lor: "
+           "o acțiune .RO intră la „Acțiuni România”. Numerarul din afara rezervei și cripto scad încadrarea.",
+    "fit_exact": "Același calcul, dar numai cu tickerele scrise în model. E mai mic când ții acțiuni individuale în "
+                 "locul ETF-urilor. Orice titlu de stat contează pentru TITLURI_RO.",
+    "y10": "Randamentul anual compus al ponderilor din model pe ultimii ~10 ani, în EUR, din indici, înainte de taxe și "
+           "comisioane. Perioadă favorabilă (BVB, SUA, aur); nu e o prognoză. N/A dacă un ticker nu are istoric în tabel.",
+    "y30": "La fel, pe ~30 de ani. Proxy: ETF-urile nu existau, iar BVB e înlocuită cu acțiunile globale. La titlurile "
+           "de stat, 4% pe an e o presupunere.",
+    "shock": "Estimare: toate componentele la minimul din 2008 deodată (acțiuni −58%, BVB −70%, emergente −65%, aur și "
+             "titluri 0%). Arată ordinul de mărime al unei crize, nu limita pierderii.",
+    "reserve": "Numerar pe care nu vrei să-l investești (fond de urgență). Iese din calcul: ponderile se raportează la "
+               "restul portofoliului. Se scade cel mult numerarul existent.",
+}
+MODEL_STATE_ICON = {mp_calc.STATE_UNDER: "🔵", mp_calc.STATE_OK: "🟢", mp_calc.STATE_OVER: "🟠"}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_model_values():
+    """Conținutul brut al foii `Portofolii_model` (antet + rânduri); None dacă lipsește sau nu poate fi citită."""
+    ws = connect_to_gsheets(mp_calc.SHEET_NAME)
+    if ws is None:
+        return None
+    try:
+        return ws.get_all_values()
+    except gspread.exceptions.GSpreadException as e:
+        logger.warning(f"foaia {mp_calc.SHEET_NAME} nu a putut fi citită: {e}")
+        return None
+
+
+def _model_pct(v, decimals=1):
+    return "N/A" if v is None else f"{format_ro(v * 100, decimals)}%"
+
+
+def _model_signed(v, decimals, suffix=""):
+    text = format_ro(v, decimals)
+    return ("+" if v > 0 and text.strip("0,.") else "") + text + suffix
+
+
+def render_model_portfolios(holdings):
+    """Secțiunea „Portofolii model”: încadrarea în model, abaterile și împărțirea banilor noi, fără vânzări."""
+    st.subheader("🎯 Portofolii model")
+    if holdings is None or holdings.empty:
+        st.info("Nu există poziții evaluate în lei, deci nu se poate face comparația cu un model.")
+        return
+    models, problems = mp_calc.parse_models(load_model_values(), portfolio_sheet.cell_number)
+    names = list(models)
+    s1, s2 = st.columns(2)
+    name = s1.selectbox("Model", names, key="mp_model",
+                        help="Modelele vin din foaia `Portofolii_model`. Le compari mai jos pe toate.")
+    reserve = s2.number_input("Rezervă de numerar în afara modelului (RON)", min_value=0.0, value=0.0, step=1000.0,
+                              key="mp_reserve", help=MODEL_HELP["reserve"])
+    model = models[name]
+    results = {n: mp_calc.compare(holdings, m, cash_reserve=reserve) for n, m in models.items()}
+    res = results[name]
+    if res is None:
+        st.info("După scăderea rezervei nu mai rămâne nimic de comparat cu modelul.")
+        return
+    if reserve > res["reserve"] + 0.5:
+        st.caption(f"ℹ️ Rezerva depășește numerarul; s-au scăzut {format_ro(res['reserve'], 0)} RON.")
+
+    c1, c2 = st.columns(2)
+    c1.metric("Încadrare în model", _model_pct(res["fit"]), help=MODEL_HELP["fit"])
+    c2.metric("Încadrare pe ticker exact", _model_pct(res["fit_exact"]), help=MODEL_HELP["fit_exact"])
+    d1, d2, d3 = st.columns(3)
+    d1.metric("Randament pe an, 10 ani", _model_pct(mp_calc.reference_return(model, mp_calc.REF_10Y)), help=MODEL_HELP["y10"])
+    d2.metric("Randament pe an, 30 de ani", _model_pct(mp_calc.reference_return(model, mp_calc.REF_30Y)), help=MODEL_HELP["y30"])
+    d3.metric("Șoc ca în 2008", _model_pct(mp_calc.reference_shock(model), 0), help=MODEL_HELP["shock"])
+
+    t_cmp, t_buy, t_all = st.tabs(["Actual față de țintă", "Rebalansare", "Toate modelele"])
+    table = res["table"]
+    with t_cmp:
+        chart = pd.concat([
+            pd.DataFrame({"Componentă": table["Component"], "Țintă %": table["Target"] * 100, "Acum %": table["Current"] * 100}),
+            pd.DataFrame([{"Componentă": f"{k} (în afara modelului)", "Țintă %": 0.0, "Acum %": v * 100}
+                          for k, v in res["outside"].items() if v > 0])], ignore_index=True)
+        _div_pair_bar(chart, "Componentă", "Țintă %", "Acum %", "Țintă", "Acum", key="mp_pair")
+        rows = [{"Componentă": r.Component, "Acum": _model_pct(r.Current), "Țintă": _model_pct(r.Target),
+                 "Stare": f"{MODEL_STATE_ICON[r.State]} {r.State}", "Abatere (pp)": _model_signed(r.Gap * 100, 1),
+                 "Abatere (RON)": _model_signed(r.GapRON, 0), "Ce ai": ", ".join(r.Symbols) or "nimic"}
+                for r in table.itertuples(index=False)]
+        for k, v in res["outside"].items():
+            if v > 0:
+                held = res["positions"].loc[res["positions"]["Component"] == k, "Symbol"].tolist()
+                rows.append({"Componentă": k, "Acum": _model_pct(v), "Țintă": "0,0%", "Abatere (pp)": _model_signed(v * 100, 1),
+                             "Abatere (RON)": _model_signed(v * res["base"], 0), "Stare": "⚪ În afara modelului",
+                             "Ce ai": ", ".join(held)})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=35 * (len(rows) + 1) + 3)
+        st.caption(f"Baza de calcul: {format_ro(res['base'], 0)} RON"
+                   + (f" (fără rezerva de {format_ro(res['reserve'], 0)} RON)" if res["reserve"] else "")
+                   + ". Abatere pozitivă = ai mai mult decât ținta. Semnalul 🔵 / 🟠 apare când abaterea trece de 5 pp sau de "
+                     f"25% din țintă, cea mai mică dintre ele ({div_calc.RULE_NOTE}).")
+    with t_buy:
+        st.markdown("**Ce face:** împarte banii către componentele aflate sub țintă, fără vânzări. Nu se scrie și nu se "
+                    f"tranzacționează nimic. Numerar disponibil în afara rezervei: {format_ro(res['cash'], 0)} RON.")
+        with st.form("mp_buy_form"):
+            b1, b2 = st.columns(2)
+            from_cash = b1.number_input("Din numerarul existent (RON)", min_value=0.0, value=0.0, step=1000.0, key="mp_cash")
+            new_money = b2.number_input("Bani noi, din afară (RON)", min_value=0.0, value=0.0, step=1000.0, key="mp_new")
+            go_buy = st.form_submit_button("Calculează")
+        if not go_buy:
+            st.caption("Introdu o sumă și apasă „Calculează”.")
+        else:
+            plan, msg = mp_calc.plan_buys(res, from_cash=from_cash, new_money=new_money)
+            if msg:
+                st.warning(msg)
+            else:
+                tickers = model.groupby("Component")["Symbol"].agg(", ".join).to_dict()
+                buy_rows = [{"Componentă": c, "Ticker în model": tickers[c], "Sumă (RON)": format_ro(plan["orders"].get(c, 0.0), 0),
+                             "Înainte": _model_pct(cur), "După": _model_pct(plan["after"][c]), "Țintă": _model_pct(tgt)}
+                            for c, cur, tgt in zip(table["Component"], table["Current"], table["Target"])]
+                st.markdown(f"**Încadrarea trece de la {_model_pct(res['fit'])} la {_model_pct(plan['fit_after'])}.**")
+                st.dataframe(pd.DataFrame(buy_rows), hide_index=True, use_container_width=True, height=35 * (len(buy_rows) + 1) + 3)
+                if plan["skipped"]:
+                    st.caption(f"Sub minimul de {format_ro(mp_calc.MIN_ORDER_RON, 0)} RON pe ordin, deci fără sumă acum: "
+                               + ", ".join(plan["skipped"]) + ".")
+                if plan["leftover"] > 0.5:
+                    st.caption(f"Rămân nefolosiți {format_ro(plan['leftover'], 0)} RON.")
+        st.caption("Împărțire proporțională cu lipsa fiecărei componente. Nu include comisioane, schimb valutar și impozit. "
+                   "Simulare, nu recomandare.")
+    with t_all:
+        fit_df = pd.DataFrame([{"Model": n, "Pondere %": r["fit"] * 100} for n, r in results.items()])
+        _div_bar(fit_df, "Model", key="mp_fit_all")
+        st.caption("Încadrarea portofoliului tău în fiecare model, pe componente.")
+        all_rows = [{"Model": n, "Încadrare": _model_pct(results[n]["fit"]),
+                     "10 ani, pe an": _model_pct(mp_calc.reference_return(m, mp_calc.REF_10Y)),
+                     "30 de ani, pe an": _model_pct(mp_calc.reference_return(m, mp_calc.REF_30Y)),
+                     "Șoc 2008": _model_pct(mp_calc.reference_shock(m), 0)} for n, m in models.items()]
+        aw = mp_calc.ALL_WEATHER
+        all_rows.append({"Model": aw["name"], "Încadrare": "–", "10 ani, pe an": _model_pct(aw["y10"]),
+                         "30 de ani, pe an": _model_pct(aw["y30"]), "Șoc 2008": "N/A"})
+        st.dataframe(pd.DataFrame(all_rows), hide_index=True, use_container_width=True, height=35 * (len(all_rows) + 1) + 3)
+        st.markdown(f"**Compoziția modelului „{name}”**")
+        st.dataframe(pd.DataFrame({"Componentă": model["Component"], "Ticker": model["Symbol"],
+                                   "Pondere": [f"{format_ro(w, 1)}%" for w in model["Weight"]]}),
+                     hide_index=True, use_container_width=True, height=35 * (len(model) + 1) + 3)
+    st.caption("Randamentele sunt istorice, din indici, în EUR, cu perioade care nu coincid exact; modelele au fost alese "
+               "după ce s-au văzut datele. **Netestat în aplicație**: testul istoric urmează.")
+    problems = problems + res["problems"]
+    if problems:
+        with st.expander(f"⚠️ Portofolii model: date de verificat ({len(problems)})"):
             for p in problems:
                 st.markdown(f"- {p}")
 
@@ -10102,11 +10253,18 @@ def main():
         df_pf = ledger_calc.tab_frame(ledger_positions)
         st.markdown("---")
         # Diversificarea: deasupra taburilor pe monedă (foile Portofoliu, Preturi_manuale, Cash; Daniel, 14.12.2026)
+        div_holdings = None
         try:
-            render_diversification()
+            div_holdings = render_diversification()
         except Exception as e:  # o eroare neprevăzută în secțiunea nouă nu oprește restul paginii
             logger.exception("diversificare: %s", e)
             st.warning("Secțiunea „Diversificarea portofoliului” nu a putut fi afișată. Detaliile sunt în log.")
+        st.markdown("---")
+        try:
+            render_model_portfolios(div_holdings)
+        except Exception as e:  # la fel: secțiunea nouă nu oprește restul paginii
+            logger.exception("portofolii model: %s", e)
+            st.warning("Secțiunea „Portofolii model” nu a putut fi afișată. Detaliile sunt în log.")
         st.markdown("---")
 
         if df_pf.empty:

@@ -61,6 +61,8 @@ ETF_COMPONENT = {
     "TVBETETF.RO": C_RO,
 }
 
+SHEET_NAME = "Portofolii_model"   # foaia din portofoliu_db (creată la 29.12.2026, cu acordul lui Daniel)
+
 # --- Cele 5 modele implicite (ponderi în %) ---------------------------------------------------------------------------
 MODEL_COLUMNS = ["Component", "Symbol", "Weight"]
 DEFAULT_MODELS = {
@@ -94,6 +96,9 @@ REFERENCE = {
     BONDS_SYMBOL: (0.04, 0.04, 0.0),         # presupunere, nu dată istorică
 }
 REF_10Y, REF_30Y, REF_SHOCK = 0, 1, 2
+
+# Reper, nu model-țintă (Daniel, 29.12.2026): All Weather în EUR, la 30.11.2026 (lazyportfolioetf.com)
+ALL_WEATHER = {"name": "All Weather (Dalio), reper", "y10": 0.0571, "y30": 0.0741}
 
 # --- Rebalansare ------------------------------------------------------------------------------------------------------
 BAND_ABS = 0.05          # 5 puncte procentuale
@@ -167,6 +172,46 @@ def reference_shock(model, reference=None):
     if any(s not in ref for s in model["Symbol"]):
         return None
     return float(sum(w / 100.0 * ref[s][REF_SHOCK] for s, w in zip(model["Symbol"], model["Weight"])))
+
+
+def parse_models(values, to_number):
+    """Foaia `Portofolii_model` (antet + rânduri, ca din get_all_values) → (dict nume → model, probleme).
+
+    Coloane: Model, Componenta, Symbol, Pondere (în %); restul se ignoră. `to_number` citește o celulă în format
+    românesc (portfolio_sheet.cell_number). Un model invalid nu se folosește: dacă e unul dintre cele implicite, îi ia
+    locul varianta implicită; altfel e omis. Fără foaie sau fără niciun model valid → modelele implicite."""
+    defaults = {name: default_model(name) for name in DEFAULT_MODELS}
+    if not values:
+        return defaults, [f"Foaia `{SHEET_NAME}` lipsește sau nu a putut fi citită; se folosesc modelele implicite."]
+    header = [str(h).strip().lower() for h in values[0]]
+    wanted = ["model", "componenta", "symbol", "pondere"]
+    missing = [c for c in wanted if c not in header]
+    if missing:
+        return defaults, [f"Foaia `{SHEET_NAME}` nu are coloanele: {', '.join(missing)}; se folosesc modelele implicite."]
+    pos = [header.index(c) for c in wanted]
+    raw, problems = {}, []
+    for row in values[1:]:
+        name, comp, sym, weight = (row[i] if i < len(row) else "" for i in pos)
+        name = str(name).strip()
+        if not name:
+            if any(str(x).strip() for x in (comp, sym, weight)):
+                problems.append(f"Un rând din `{SHEET_NAME}` nu are nume de model și a fost sărit.")
+            continue
+        raw.setdefault(name, []).append((comp, sym, to_number(weight)))
+    models = {}
+    for name, rows in raw.items():
+        model = model_frame(rows)
+        errors = validate_model(model)
+        if not errors:
+            models[name] = model
+            continue
+        used = "se folosește varianta implicită" if name in defaults else "modelul e omis"
+        problems.append(f"„{name}” din foaie e invalid ({' '.join(errors)}); {used}.")
+        if name in defaults:
+            models[name] = defaults[name]
+    if not models:
+        return defaults, problems + ["Niciun model valid în foaie; se folosesc modelele implicite."]
+    return models, problems
 
 
 # =====================================================================================================================

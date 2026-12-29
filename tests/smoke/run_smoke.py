@@ -421,6 +421,11 @@ SHEETS = {
     # numerarul pe broker (secțiunea Diversificare); sume în format RO, ca în foaia reală
     "Cash": [["Broker", "Currency", "Amount", "Date", "Notes"], ["BrokerA", "RON", "4.710,00 lei", "2026-12-08", ""],
              ["IBRK", "USD", "959,00 $", "2026-12-08", ""], ["BrokerB", "EUR", "", "2026-12-08", ""]],
+    # portofoliile model: unul propriu, unul implicit cu suma greșită (trebuie să revină la varianta implicită)
+    "Portofolii_model": [["Model", "Componenta", "Symbol", "Pondere", "Data"],
+                         ["Al meu", "Acțiuni România", "TVBETETF.RO", "62,5", "2026-12-29"],
+                         ["Al meu", "Titluri de stat RO", "TITLURI_RO", "37,5", "2026-12-29"],
+                         ["Dinamic", "Aur", "PPFB.DE", "50", "2026-12-29"]],
     # istoric IV la bani sintetic pentru AAPL: 25 de zile, IV 0,20 … 0,44
     "IV_istoric": [["Date", "Symbol", "IV_ATM"]] + [
         [(__import__("datetime").date.today() - __import__("datetime").timedelta(days=40 - i)).isoformat(), "AAPL", (20 + i) / 100]
@@ -1162,6 +1167,25 @@ def main():
             assert cash_row["Acum"] != cash_row["După simulare"], f"Simulator: numerarul nu s-a schimbat {dict(cash_row)}"
             assert any("Numerar folosit" in str(c.value) for c in at.caption), "Simulator: lipsește numerarul folosit"
             print("Simulator:", dict(cash_row))
+            # Portofolii model: încadrarea, tabelul și împărțirea banilor
+            assert any("Portofolii model" in str(h.value) for h in at.subheader), "lipsește secțiunea Portofolii model"
+            assert not any("Portofolii model” nu a putut" in str(w.value) for w in at.warning), "Portofolii model a căzut"
+            assert list(at.selectbox(key="mp_model").options) == ["Al meu", "Dinamic"], "modelele nu vin din foaie"
+            fit = next(m for m in at.metric if m.label == "Încadrare în model")
+            assert str(fit.value) not in ("N/A", "0,0%"), f"Portofolii model: încadrare {fit.value}"
+            assert any("Portofolii model: date de verificat" in str(e.label) for e in at.expander), "modelul invalid nu e semnalat"
+            at.number_input(key="mp_new").set_value(20000.0)
+            next(b for b in at.button if b.label == "Calculează").click()
+            at.run()
+            check(at, "3. Portofoliu, rebalansare pe model")
+            buys = next((d.value for d in at.dataframe if "Ticker în model" in getattr(d.value, "columns", [])), None)
+            assert buys is not None and any(v != "0" for v in buys["Sumă (RON)"]), "Portofolii model: lipsesc sumele"
+            print("Portofolii model:", str(fit.value), [str(m.value) for m in at.markdown if "Încadrarea trece" in str(m.value)],
+                  dict(zip(buys["Componentă"], buys["Sumă (RON)"])))
+            at.selectbox(key="mp_model").set_value("Dinamic").run()
+            check(at, "3. Portofoliu, alt model")
+            y10 = next(m for m in at.metric if m.label == "Randament pe an, 10 ani")
+            assert str(y10.value) == "15,2%", f"Dinamic nu a revenit la varianta implicită: {y10.value}"
             # costurile pe broker și an: BrokerA 2024 RON, comision de execuție 5 + 3, comision pe dividend 1
             cost_df = next((d.value for d in at.dataframe
                             if {"An", "Monedă", "Comision execuție"} <= set(getattr(d.value, "columns", []))), None)
