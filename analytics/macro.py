@@ -542,16 +542,18 @@ def interpret_fred(df_macro):
     real_rate_pct = real_rate(fed_rate, cpi_yoy) if has(fed_rate, cpi_yoy) else None
 
     if (pce is not None and pce > 0.2) or (cpi_core is not None and cpi_core > 0.3):
-        bullets.append("🔥 **INFLAȚIE REZISTENTĂ:** Core PCE (peste +0,2% pe lună) sau Core CPI (peste +0,3%) indică prețuri „lipicioase”. "
-                       "Fed-ul nu poate tăia dobânzile fără riscul unui al doilea val inflaționar.")
+        parts = [f"{name} {ro(v):+.2f}% pe lună (prag {lim})" for name, v, lim in
+                 (("Core PCE", pce, "+0,2%"), ("Core CPI", cpi_core, "+0,3%")) if v is not None]
+        bullets.append(f"🔥 **INFLAȚIE REZISTENTĂ:** {', '.join(parts)}. "
+                       "Reper: ținta Fed de 2% pe an înseamnă circa +0,17% pe lună.")
     elif pce is not None and pce <= 0.15 and real_rate_pct is not None and real_rate_pct > 2:
         bullets.append(f"❄️ **DEZINFLAȚIE CU DOBÂNZI REALE MARI:** inflația de bază încetinește, iar dobânda reală e {ro(real_rate_pct):.1f}%. "
-                       "Context în care Fed-ul are spațiu să taie dobânzile.")
+                       "Dobânda reală = dobânda Fed − inflația CPI pe 12 luni.")
 
     # 2. PIAȚA MUNCII
     nfp, adp, unrate, unrate_chg, jolts_chg = gc('PAYEMS'), gc(FRED_ADP), gv('UNRATE'), gc('UNRATE'), gc('JTSJOL')
     if has(nfp, adp) and nfp > 200 and adp < 100:
-        bullets.append("🔄 **DIVERGENȚĂ PRIVAT-STAT:** Angajările oficiale (NFP) sunt susținute de sectorul public, în timp ce sectorul privat (ADP) frânează. Semnal de ciclu târziu.")
+        bullets.append("🔄 **DIVERGENȚĂ PRIVAT-STAT:** NFP (total, oficial) peste +200 de mii, ADP (doar sectorul privat) sub +100 de mii în aceeași lună. Sunt sondaje diferite, deci o parte din diferență poate fi de metodă.")
     if has(unrate, unrate_chg) and unrate_chg > 0.1 and unrate > 4.0:
         bullets.append("🚨 **ȘOMAJ ÎN CREȘTERE:** Rata șomajului e peste 4% și a urcat cu peste 0,1 pp față de luna precedentă. "
                        "E o atenționare pe o singură lună, mai sensibilă decât regula Sahm (rândul de mai jos).")
@@ -566,22 +568,22 @@ def interpret_fred(df_macro):
             bullets.append(f"⚠️ **REGULA SAHM SE APROPIE DE PRAG:** {sahm_txt}, pragul e {ro(SAHM_TRIGGER):.2f} pp. "
                            f"Zona {ro(SAHM_WATCH):.2f}–{ro(SAHM_TRIGGER):.2f} pp e aleasă de noi ca atenționare, netestată.")
     if jolts_chg is not None and jolts_chg < -400:
-        bullets.append("📉 **SCĂDERE A LOCURILOR DE MUNCĂ VACANTE:** Peste 400 de mii de posturi vacante mai puțin (JOLTS) într-o lună: firmele își taie planurile de angajare. "
-                       "Presiunea pe salarii scade (ajută inflația), dar consumul poate încetini.")
+        bullets.append("📉 **SCĂDERE A LOCURILOR DE MUNCĂ VACANTE:** Peste 400 de mii de posturi vacante mai puțin (JOLTS) într-o lună. "
+                       "Seria e volatilă și se revizuiește: o singură lună nu arată o tendință.")
 
     # 3. CONSUMUL ȘI SENTIMENTUL
     retail, sentiment = gc('RSAFS'), gc('UMCSENT')
     if has(retail, sentiment) and retail < 0 and sentiment < 0:
         bullets.append("⚠️ **STAGNARE CONSUM:** Vânzările de retail și încrederea consumatorilor scad în aceeași lună. Consumul e ~70% din PIB-ul SUA.")
     elif has(retail, sentiment) and retail > 0.5 and sentiment < -2.0:
-        bullets.append("💸 **CHELTUIELI DE NECESITATE:** Vânzările cresc, dar încrederea scade: o parte din creștere poate fi doar efectul prețurilor.")
+        bullets.append("💸 **CONSUM ȘI ÎNCREDERE ÎN SENS OPUS:** Vânzările de retail cresc cu peste 0,5% într-o lună, iar încrederea scade cu peste 2 puncte. Vânzările sunt nominale: includ și creșterea prețurilor.")
 
     # 4. INDICATORI AVANSAȚI
     housing, ind_prod = gc('HOUST'), gc('INDPRO')
     if has(housing, ind_prod) and housing < -3.0 and ind_prod < -0.3:
-        bullets.append("🏗️ **FRÂNĂ INDUSTRIALĂ ȘI IMOBILIARĂ:** Construcțiile noi și producția industrială scad în aceeași lună; sunt sectoarele cele mai sensibile la dobânzi.")
+        bullets.append("🏗️ **FRÂNĂ INDUSTRIALĂ ȘI IMOBILIARĂ:** Construcțiile noi scad cu peste 3%, iar producția industrială cu peste 0,3% în aceeași lună.")
     elif housing is not None and housing > 2.0:
-        bullets.append("🏠 **REZILIENȚĂ IMOBILIARĂ:** Construcțiile noi cresc cu peste 2% într-o lună, în ciuda dobânzilor.")
+        bullets.append("🏠 **CONSTRUCȚII ÎN CREȘTERE:** Construcțiile noi cresc cu peste 2% într-o lună. Seria e volatilă de la o lună la alta.")
 
     # 5. SINTEZA (doar cu toate datele necesare)
     if has(unrate, pce, retail) and unrate < 4.0 and pce < 0.2 and retail > 0:

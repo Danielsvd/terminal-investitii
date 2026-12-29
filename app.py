@@ -11526,7 +11526,7 @@ def main():
         # =================================================================
         st.markdown("---")
         st.subheader("🕸️ Matricea Cross-Asset (Lichiditate & Refugiu)")
-        st.markdown("Analizează cum interacționează marile clase de active în ultimele 3 luni. Corelațiile neobișnuite trădează mișcările tectonice din economie.")
+        st.markdown("Corelațiile randamentelor zilnice pe ultimele 3 luni între aur, acțiuni, obligațiuni, petrol și dolar (prin ETF-uri): cine s-a mișcat împreună și cine invers.")
 
         with st.spinner("Se construiește matricea quant..."):
             corr_matrix = macro_corr
@@ -11572,7 +11572,7 @@ def main():
                     plot_ro(fig_corr, width='stretch')
                     
                 with c_cross2:
-                    st.markdown("#### 🧠 Radiografia Fluxului Global")
+                    st.markdown("#### 🧠 Ce arată corelațiile")
                     
                     corr_msgs = cross_asset_calc.messages(corr_matrix, macro_corr_returns)
                     for kind_, msg_ in corr_msgs:
@@ -11658,7 +11658,7 @@ def main():
         # =================================================================
         st.markdown("---")
         st.subheader("🏛️ Barometrul Economiei Reale (Date Oficiale FED)")
-        st.markdown("Aceste date dictează politica Rezervei Federale (dobânzile). Piața reacționează violent la publicarea lor (NFP, CPI).")
+        st.markdown("Indicatori lunari oficiali ai economiei SUA (prețuri, muncă, consum, producție), la ultima publicare. Mandatul Fed: prețuri stabile și ocupare maximă.")
         
         with st.spinner("Se interoghează baza de date a Rezervei Federale SUA..."):
             df_macro = get_fred_macro_data()
