@@ -2,6 +2,8 @@
 
 Portofoliul de probă, 10.000 RON: VWCE 2.000, AAA (SUA) 1.000, BBB.RO 1.500, aur 500, titlu 2.500, cripto 500,
 numerar 2.000. Modelul „Echilibrat”: global 40, România 15, aur 15, titluri 30."""
+from datetime import date
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -94,7 +96,7 @@ def test_incadrare_pe_componente_si_pe_ticker(holdings, model):
     assert r["fit"] == pytest.approx(0.75)
     # ticker exact: VWCE 20 + aur 5 + titluri 25 = 50% (AAA și BBB.RO nu sunt în model)
     assert r["fit_exact"] == pytest.approx(0.50)
-    assert r["outside"] == pytest.approx({"Numerar": 0.20, "Cripto": 0.05, "Neîncadrat": 0.0})
+    assert r["outside"] == pytest.approx({"Numerar": 0.20, "Cripto": 0.05, "Fără loc în model": 0.0, "Neîncadrat": 0.0})
     t = r["table"].set_index("Component")
     assert t["GapRON"].to_dict() == pytest.approx({mp.C_GLOBAL: -1000, mp.C_RO: 0, mp.C_GOLD: -1000, mp.C_BOND: -500})
     assert t.loc[mp.C_GLOBAL, "Symbols"] == ["VWCE.DE", "AAA"]
@@ -136,8 +138,8 @@ def test_componenta_lipsa_din_model_trece_la_rezerva_sau_in_afara(holdings):
     r = mp.compare(holdings, mp.default_model("Guda original"))
     pos = r["positions"].set_index("Symbol")["Component"]
     assert pos["AAA"] == mp.C_US and pos["VWCE.DE"] == mp.C_GLOBAL
-    assert pos["R9999"] == mp.OUT_OTHER and pos["PPFB.DE"] == mp.OUT_OTHER     # fără titluri și aur în model
-    assert r["outside"][mp.OUT_OTHER] == pytest.approx(0.30)
+    assert pos["R9999"] == mp.OUT_NO_SLOT and pos["PPFB.DE"] == mp.OUT_NO_SLOT     # fără titluri și aur în model
+    assert r["outside"][mp.OUT_NO_SLOT] == pytest.approx(0.30) and r["outside"][mp.OUT_OTHER] == 0
 
 
 @pytest.mark.parametrize("symbol,cls,country,expected", [
@@ -343,3 +345,59 @@ def test_defalcarea_primita_are_prioritate_si_nu_se_modifica():
     lt = {"SXR8.DE": {"Valuta": {"USD": 0.9, "EUR": 0.1}}}
     out = mp.model_lookthrough(lt)
     assert out["SXR8.DE"]["Valuta"] == {"USD": 0.9, "EUR": 0.1} and "SXRV.DE" in out and list(lt) == ["SXR8.DE"]
+
+
+# --- editarea și salvarea ---------------------------------------------------------------------------------------------
+TODAY = date(2027, 1, 5)
+
+
+def _write(values, cells):
+    """Aplică celulele pe o copie a foii, ca Google Sheets."""
+    out = [list(r) for r in values]
+    for row, col, v in cells:
+        while len(out) < row:
+            out.append([])
+        out[row - 1] += [""] * (col - len(out[row - 1]))
+        out[row - 1][col - 1] = v
+    return out
+
+
+ALL_ROWS = [HEAD] + [r for n in mp.DEFAULT_MODELS for r in _sheet(n)]
+
+
+@pytest.mark.parametrize("rows", [
+    [(mp.C_US, "SXR8.DE", 62.5), (mp.C_GOLD, "PPFB.DE", 37.5)],                                   # mai puține rânduri
+    [(mp.C_US, "SXR8.DE", 40), (mp.C_NDX, "SXRV.DE", 10), (mp.C_EU, "EXSA.DE", 10), (mp.C_EM, "IS3N.DE", 10),
+     (mp.C_GOLD, "PPFB.DE", 10), (mp.C_BOND, mp.BONDS_SYMBOL, 20)]])                              # mai multe
+def test_salvarea_schimba_doar_modelul_ales(rows):
+    new = mp.model_frame(rows)
+    out = _write(ALL_ROWS, mp.sheet_cells(ALL_ROWS, "Dinamic", new, TODAY))
+    models, problems = mp.parse_models(out, cell_number)
+    assert problems == [] and mp.same_model(models["Dinamic"], new)
+    for name in set(mp.DEFAULT_MODELS) - {"Dinamic"}:
+        assert mp.same_model(models[name], mp.default_model(name))
+    touched = {r for r, _, _ in mp.sheet_cells(ALL_ROWS, "Dinamic", new, TODAY)}
+    others = {i for i, r in enumerate(ALL_ROWS, start=1) if r[0] != "Dinamic"}
+    assert not touched & others
+
+
+def test_salvarea_de_doua_ori_refoloseste_randurile_golite():
+    small = mp.model_frame([(mp.C_US, "SXR8.DE", 100)])
+    once = _write(ALL_ROWS, mp.sheet_cells(ALL_ROWS, "Dinamic", small, TODAY))
+    twice = _write(once, mp.sheet_cells(once, "Dinamic", mp.default_model("Dinamic"), TODAY))
+    assert len(twice) == len(ALL_ROWS)
+    assert mp.same_model(mp.parse_models(twice, cell_number)[0]["Dinamic"], mp.default_model("Dinamic"))
+
+
+def test_salvarea_refuza_model_invalid_sau_foaie_fara_antet():
+    with pytest.raises(ValueError, match="nu 100%"):
+        mp.sheet_cells(ALL_ROWS, "Dinamic", mp.model_frame([(mp.C_US, "SXR8.DE", 90)]), TODAY)
+    for values in ([], [["Altceva"]]):
+        with pytest.raises(ValueError, match="nu are coloanele"):
+            mp.sheet_cells(values, "Dinamic", mp.default_model("Dinamic"), TODAY)
+
+
+def test_randurile_goale_din_editor_sunt_ignorate_cele_partiale_nu():
+    m = mp.editor_model([(mp.C_US, "sxr8.de", 100), (None, None, None), ("", float("nan"), None)])
+    assert mp.validate_model(m) == [] and len(m) == 1
+    assert mp.validate_model(mp.editor_model([(mp.C_US, "SXR8.DE", 100), (mp.C_GOLD, None, None)]))

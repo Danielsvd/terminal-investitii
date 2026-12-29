@@ -34,8 +34,9 @@ BONDS_SYMBOL = "TITLURI_RO"      # ține locul oricărui titlu de stat
 
 OUT_CASH = "Numerar"
 OUT_CRYPTO = "Cripto"
-OUT_OTHER = "Neîncadrat"
-OUTSIDE = [OUT_CASH, OUT_CRYPTO, OUT_OTHER]
+OUT_NO_SLOT = "Fără loc în model"      # componenta e cunoscută, dar modelul ales nu o are (ex. titluri la „Dinamic”)
+OUT_OTHER = "Neîncadrat"               # componenta nu poate fi stabilită (țară sau tip de fond lipsă)
+OUTSIDE = [OUT_CASH, OUT_CRYPTO, OUT_NO_SLOT, OUT_OTHER]
 
 # Dacă modelul nu are componenta potrivită, poziția trece la prima din listă pe care modelul o are.
 FALLBACK = {
@@ -214,6 +215,51 @@ def parse_models(values, to_number):
     return models, problems
 
 
+def editor_model(rows):
+    """Rândurile din editor (componentă, ticker, pondere) → model; rândurile complet goale sunt ignorate."""
+    blank = lambda x: x is None or x != x or not str(x).strip()
+    return model_frame([r for r in rows if not all(blank(x) for x in r)])
+
+
+def same_model(a, b):
+    """Același conținut, indiferent de ordinea rândurilor."""
+    key = lambda m: sorted((c, s, round(float(w), 6)) for c, s, w in m[MODEL_COLUMNS].itertuples(index=False))
+    return key(a) == key(b)
+
+
+def sheet_cells(values, name, model, today):
+    """Celulele de scris în `Portofolii_model` pentru un model: listă (rând, coloană, valoare), numerotate de la 1.
+
+    Se ating doar rândurile modelului `name`: cele existente se rescriu, cele în plus se golesc, iar cele noi merg pe
+    rânduri goale sau la sfârșit. Celelalte modele și coloanele necunoscute rămân neatinse. ValueError dacă foaia nu are
+    antetul așteptat sau modelul e invalid."""
+    errors = validate_model(model)
+    if errors:
+        raise ValueError(" ".join(errors))
+    header = [str(h).strip().lower() for h in (values[0] if values else [])]
+    missing = [c for c in ("model", "componenta", "symbol", "pondere") if c not in header]
+    if missing:
+        raise ValueError(f"Foaia `{SHEET_NAME}` nu are coloanele: {', '.join(missing)}.")
+    cols = {c: header.index(c) + 1 for c in ("model", "componenta", "symbol", "pondere", "data") if c in header}
+    mine, empty = [], []
+    for i, row in enumerate(values[1:], start=2):
+        cell = lambda c: str(row[cols[c] - 1]).strip() if cols[c] <= len(row) else ""
+        if cell("model") == name:
+            mine.append(i)
+        elif not any(str(x).strip() for x in row):
+            empty.append(i)
+    n = len(model)
+    extra = (empty + list(range(len(values) + 1, len(values) + 1 + n)))[:max(n - len(mine), 0)]
+    target = sorted(mine[:n] + extra)
+    cells = []
+    for i, rec in zip(target, model.itertuples(index=False)):
+        row = {"model": name, "componenta": rec.Component, "symbol": rec.Symbol, "pondere": float(rec.Weight),
+               "data": today.isoformat()}
+        cells += [(i, col, row[c]) for c, col in cols.items()]
+    cells += [(i, col, "") for i in mine[n:] for col in cols.values()]
+    return cells
+
+
 # =====================================================================================================================
 # 2. Încadrarea pozițiilor
 # =====================================================================================================================
@@ -260,7 +306,7 @@ def assign_positions(holdings, model):
         target = next((c for c in FALLBACK.get(natural, []) if c in available), None)
         if natural is None:
             problems.append(f"{sym}: nu se știe componenta (țară sau tip de fond lipsă); rămâne în afara modelului.")
-        comps.append(target or OUT_OTHER)
+        comps.append(target or (OUT_OTHER if natural is None else OUT_NO_SLOT))
         exact.append(target == C_BOND and BONDS_SYMBOL in by_symbol)
     out = holdings.copy()
     out["Component"], out["Exact"] = comps, exact

@@ -475,6 +475,17 @@ class FakeWorksheet:
             SHEETS[self.name].extend(list(r) for r in rows)
             APPENDED.extend((self.name, list(r)) for r in rows)
 
+    def batch_update(self, data, **k):
+        from gspread.utils import a1_to_rowcol
+        sheet = SHEETS[self.name]
+        for item in data:
+            r, c = a1_to_rowcol(item["range"])
+            while len(sheet) < r:
+                sheet.append([])
+            sheet[r - 1] += [""] * (c - len(sheet[r - 1]))
+            v = item["values"][0][0]
+            sheet[r - 1][c - 1] = f"{v:g}".replace(".", ",") if isinstance(v, float) else str(v)   # format românesc
+
     def find(self, *a, **k):
         return None
 
@@ -1194,6 +1205,27 @@ def main():
             check(at, "3. Portofoliu, alt model")
             y10 = next(m for m in at.metric if m.label == "Randament pe an, 10 ani")
             assert str(y10.value) == "15,2%", f"Dinamic nu a revenit la varianta implicită: {y10.value}"
+            # Editarea: fără MODEL_EDIT nu există salvare; cu ea, se rescrie doar modelul ales
+            assert not any(b.key == "mp_edit_save" for b in at.button), "salvarea apare fără MODEL_EDIT"
+            before = [list(r) for r in SHEETS["Portofolii_model"]]
+            at.button(key="mp_edit_default").click().run()
+            assert any("chiar cel inițial" in str(i.value) for i in at.info), "revenirea la modelul inițial"
+            from analytics import model_portfolio as mpx
+            new_model = mpx.model_frame([(mpx.C_US, "SXR8.DE", 57.5), (mpx.C_GOLD, "PPFB.DE", 22.5), (mpx.C_BOND, mpx.BONDS_SYMBOL, 20)])
+            at.session_state["mp_edits"] = {"Dinamic": new_model}
+            at.run()
+            check(at, "3. Portofoliu, model editat în sesiune")
+            assert SHEETS["Portofolii_model"] == before, "foaia s-a schimbat fără salvare"
+            assert any("modificări nesalvate" in str(c.value) for c in at.caption), "lipsește semnul modificărilor"
+            at.secrets["MODEL_EDIT"] = True
+            at.run()
+            at.button(key="mp_edit_save").click().run()
+            check(at, "3. Portofoliu, model salvat")
+            assert any("recitit corect" in str(x.value) for x in at.success), [str(w.value) for w in at.warning]
+            after = SHEETS["Portofolii_model"]
+            assert [r for r in after if r[0] == "Al meu"] == [r for r in before if r[0] == "Al meu"], "alt model atins"
+            assert sum(r[0] == "Dinamic" for r in after) == 3, after
+            print("Editare model:", [r[:4] for r in after if r[0] == "Dinamic"])
             # costurile pe broker și an: BrokerA 2024 RON, comision de execuție 5 + 3, comision pe dividend 1
             cost_df = next((d.value for d in at.dataframe
                             if {"An", "Monedă", "Comision execuție"} <= set(getattr(d.value, "columns", []))), None)
