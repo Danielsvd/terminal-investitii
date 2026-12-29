@@ -63,3 +63,11 @@ def test_valoare_lipsa_nu_aprinde_si_e_semnalata():
 def test_goldilocks_nu_apare_langa_stagflatie():
     out = " ".join(interpret_fred(_table(unrate=3.9, core=0.1)))
     assert "STAGFLAȚIE" in out and "GOLDILOCKS" not in out
+
+
+def test_glosarul_spune_aceleasi_praguri():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "ui" / "glosar.py").read_text(encoding="utf-8")
+    ro = lambda x, d: f"{x:.{d}f}".replace(".", ",")
+    assert f"Core PCE de cel puțin {ro(STAGFLATION_CORE_PCE, 1)}%" in text and f"regula Sahm de cel puțin {ro(SAHM_WATCH, 2)} pp" in text
+    assert "1970 și 2022" not in text
