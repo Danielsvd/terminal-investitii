@@ -30,7 +30,7 @@ C_GOLD = "Aur"
 C_BOND = "Titluri de stat RO"
 COMPONENTS = [C_GLOBAL, C_US, C_NDX, C_SCV, C_EU, C_EM, C_RO, C_GOLD, C_BOND]
 
-BONDS_SYMBOL = "TITLURI_RO"      # ține locul oricărui titlu de stat (ca în simulatorul din Diversificare)
+BONDS_SYMBOL = "TITLURI_RO"      # ține locul oricărui titlu de stat
 
 OUT_CASH = "Numerar"
 OUT_CRYPTO = "Cripto"
@@ -363,7 +363,7 @@ def plan_buys(comparison, from_cash=0.0, new_money=0.0, min_order=MIN_ORDER_RON)
 
 
 # =====================================================================================================================
-# 4. Efectul cumpărărilor (Simulatorul din Diversificare, extins la toate activele modelului; 29.12.2026)
+# 4. Efectul cumpărărilor (a înlocuit tabul „Simulator” din Diversificare, 29.12.2026)
 # =====================================================================================================================
 NEW_MONEY_LABEL = "Bani noi"
 BONDS_SIM_LABEL = "Titluri RO (simulat)"

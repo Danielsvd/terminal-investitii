@@ -1,5 +1,5 @@
 """Diversificare — vederea în adâncime (14.12.2026, la cererea lui Daniel): expunerea totală la România, teste de stres
-în lei, simulatorul „ce-ar fi dacă”, diversificarea veniturilor și istoricul lunar. Funcții pure: fără Streamlit, fără
+în lei, indicatorii înainte/după, diversificarea veniturilor și istoricul lunar. Funcții pure: fără Streamlit, fără
 rețea. Se sprijină pe `analytics.diversification` (pozițiile evaluate în RON, HOLDING_COLUMNS).
 
 Toate scenariile de stres sunt IPOTETICE (șocuri alese, calibrate aproximativ pe episoade reale), nu predicții.
@@ -183,72 +183,8 @@ def stress_test(holdings, scenarios=SCENARIOS, betas=None, durations=None, lookt
 
 
 # =====================================================================================================================
-# 4. Simulator „ce-ar fi dacă”
+# 4. Indicatorii de comparat înainte/după (folosiți de „Portofolii model → Rebalansare” și de istoricul lunar)
 # =====================================================================================================================
-SIM_TARGETS = {
-    "VWCE.DE": {"label": "ETF global (VWCE)", "class": dv.CLASS_ETF, "currency": "EUR", "broker": "IBKR"},
-    "SXR8.DE": {"label": "ETF S&P 500 (SXR8)", "class": dv.CLASS_ETF, "currency": "EUR", "broker": "IBKR"},
-    "PPFB.DE": {"label": "Aur fizic (PPFB)", "class": dv.CLASS_GOLD, "currency": "EUR", "broker": "IBKR"},
-    "TITLURI_RO": {"label": "Titluri de stat RO (EUR)", "class": dv.CLASS_BOND, "currency": "EUR",
-                   "broker": "Tradeville"},
-}
-
-
-def simulate(holdings, allocations):
-    """Mută bani din numerar în țintele din SIM_TARGETS: (pozițiile noi, mesaj sau None).
-
-    allocations: dict țintă → sumă în RON. Numerarul scade proporțional pe toate rândurile lui. Suma peste numerarul
-    disponibil e refuzată (fără vânzări simulate). O țintă deținută deja crește; altfel apare o poziție nouă.
-
-    Numerarul folosit, pentru fiecare țintă: întâi în valuta țintei la brokerul ei, apoi în aceeași valută la alți
-    brokeri, apoi în alte valute străine, iar leii la urmă (o cumpărare reală în EUR se face din EUR; schimbul
-    valutar ar cere comision). Ce s-a folosit e în `attrs["cash_used"]` (broker, valută, RON).
-    """
-    alloc = {k: float(v) for k, v in (allocations or {}).items() if v and v > 0 and k in SIM_TARGETS}
-    h = holdings.copy()
-    if not alloc:
-        return h, None
-    amount = sum(alloc.values())
-    cash_mask = h["Class"] == dv.CLASS_CASH
-    cash = float(h.loc[cash_mask, "ValueRON"].sum())
-    if amount > cash + 1e-6:
-        return holdings.copy(), f"Suma ({dv._fmt(amount, 0)} RON) depășește numerarul ({dv._fmt(cash, 0)} RON)."
-    used = {}
-    for sym, ron in alloc.items():
-        spec = SIM_TARGETS[sym]
-        cash_rows = h.index[h["Class"] == dv.CLASS_CASH]
-        order = sorted(cash_rows, key=lambda i: (
-            0 if (h.at[i, "Currency"] == spec["currency"] and h.at[i, "Broker"] == spec["broker"]) else
-            1 if h.at[i, "Currency"] == spec["currency"] else 3 if h.at[i, "Currency"] == "RON" else 2,
-            -h.at[i, "ValueRON"]))
-        need = ron
-        for i in order:
-            if need <= 1e-9:
-                break
-            take = min(need, float(h.at[i, "ValueRON"]))
-            if take <= 0:
-                continue
-            share = take / h.at[i, "ValueRON"]
-            h.at[i, "Value"] = h.at[i, "Value"] * (1 - share)
-            h.at[i, "ValueRON"] = h.at[i, "ValueRON"] - take
-            key = (h.at[i, "Broker"], h.at[i, "Currency"])
-            used[key] = used.get(key, 0.0) + take
-            need -= take
-        mask = (h["Symbol"] == sym) if sym != "TITLURI_RO" else pd.Series(False, index=h.index)
-        if mask.any():
-            i = h.index[mask][0]
-            h.loc[i, "ValueRON"] += ron
-            continue
-        h = pd.concat([h, pd.DataFrame([{
-            "Symbol": sym if sym != "TITLURI_RO" else "Titluri RO (simulat)", "Class": spec["class"],
-            "Currency": spec["currency"], "Value": np.nan, "ValueRON": ron,
-            "Issuer": dv.issuer_of(sym, spec["class"]), "Broker": spec["broker"],
-            "Country": "Romania" if spec["class"] == dv.CLASS_BOND else None, "Sector": None,
-            "PriceSource": "simulat"}])], ignore_index=True)
-    h.attrs["cash_used"] = [(b, c, v) for (b, c), v in used.items()]
-    return h, None
-
-
 def summary_metrics(holdings, lookthrough, returns=None, cov_fn=None):
     """Indicatorii de comparat înainte/după (dict). `returns` (randamente zilnice în RON) dă și riscul."""
     total = float(holdings["ValueRON"].sum())
