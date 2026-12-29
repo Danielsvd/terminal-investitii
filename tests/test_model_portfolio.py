@@ -343,16 +343,3 @@ def test_defalcarea_primita_are_prioritate_si_nu_se_modifica():
     lt = {"SXR8.DE": {"Valuta": {"USD": 0.9, "EUR": 0.1}}}
     out = mp.model_lookthrough(lt)
     assert out["SXR8.DE"]["Valuta"] == {"USD": 0.9, "EUR": 0.1} and "SXRV.DE" in out and list(lt) == ["SXR8.DE"]
-
-
-def test_aceleasi_cifre_ca_simulatorul_din_diversificare(multi_cash, model):
-    """Aceleași cumpărări prin Simulator (divdeep.simulate) și prin Rebalansare dau aceiași indicatori."""
-    rets = _returns(["VWCE.DE", "AAA", "BBB.RO", "PPFB.DE", "CCC-USD"])
-    buys = {"VWCE.DE": 900, "PPFB.DE": 300, mp.BONDS_SYMBOL: 200}
-    sim, msg = dd.simulate(multi_cash.astype({"Value": float, "ValueRON": float}), buys)
-    after, _ = mp.apply_buys(multi_cash, model, buys)
-    assert msg is None
-    _, m1, notes = mp.buy_metrics(multi_cash, after, {**buys}, model, {}, rets, None, dd.summary_metrics)
-    old = dd.summary_metrics(sim, mp.model_lookthrough({}), rets, None)
-    for k in ("cash_pct", "ro_pct", "usd_pct", "hhi", "n_eff", "sigma", "sigma_total", "dr", "enb"):
-        assert m1[k] == pytest.approx(old[k]), k

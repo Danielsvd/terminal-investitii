@@ -1153,20 +1153,10 @@ def main():
             assert ro_m is not None and str(ro_m.value) != "N/A", "Diversificare: lipsește expunerea la România"
             stress = next((d.value for d in at.dataframe if "Scenariu" in getattr(d.value, "columns", [])), None)
             assert stress is not None and len(stress) == 5, "Diversificare: lipsește tabelul testelor de stres"
-            assert {"România", "Stres", "Simulator", "Venituri", "Istoric"} <= {t.label for t in at.tabs}
+            assert {"România", "Stres", "Venituri", "Istoric"} <= {t.label for t in at.tabs}
             assert any(name == "Diversificare_istoric" for name, _ in APPENDED), "instantaneul lunar nu s-a scris"
             print("Diversificare adâncime:", str(ro_m.value), list(stress["Total %"]))
-            # Simulatorul: 1.000 RON spre VWCE din numerar → tabelul înainte/după, cu numerarul folosit
-            at.number_input(key="div_sim_VWCE.DE").set_value(1000.0)
-            next(b for b in at.button if b.label == "Simulează").click()
-            at.run()
-            sim = next((d.value for d in at.dataframe if list(getattr(d.value, "columns", [])) ==
-                        ["Indicator", "Acum", "După simulare"]), None)
-            assert sim is not None and len(sim) == 12, "Simulator: lipsește tabelul înainte/după"
-            cash_row = sim[sim["Indicator"] == "Numerar"].iloc[0]
-            assert cash_row["Acum"] != cash_row["După simulare"], f"Simulator: numerarul nu s-a schimbat {dict(cash_row)}"
-            assert any("Numerar folosit" in str(c.value) for c in at.caption), "Simulator: lipsește numerarul folosit"
-            print("Simulator:", dict(cash_row))
+            assert "Simulator" not in {t.label for t in at.tabs}, "tabul Simulator trebuia scos"
             # Portofolii model: încadrarea, tabelul și împărțirea banilor
             assert any("Portofolii model" in str(h.value) for h in at.subheader), "lipsește secțiunea Portofolii model"
             assert not any("Portofolii model” nu a putut" in str(w.value) for w in at.warning), "Portofolii model a căzut"
