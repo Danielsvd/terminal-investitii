@@ -389,6 +389,14 @@ def test_salvarea_de_doua_ori_refoloseste_randurile_golite():
     assert mp.same_model(mp.parse_models(twice, cell_number)[0]["Dinamic"], mp.default_model("Dinamic"))
 
 
+def test_data_e_data_adevarata_nu_text():
+    cells = mp.sheet_cells(ALL_ROWS, "Dinamic", mp.default_model("Dinamic"), TODAY)
+    col = ALL_ROWS[0].index("Data") + 1
+    dates = [v for _, c, v in cells if c == col]
+    assert dates == [TODAY] * 4 and all(isinstance(v, date) for v in dates)
+    assert not any(isinstance(v, date) for _, c, v in cells if c != col)
+
+
 def test_salvarea_refuza_model_invalid_sau_foaie_fara_antet():
     with pytest.raises(ValueError, match="nu 100%"):
         mp.sheet_cells(ALL_ROWS, "Dinamic", mp.model_frame([(mp.C_US, "SXR8.DE", 90)]), TODAY)

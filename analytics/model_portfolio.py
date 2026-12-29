@@ -231,8 +231,8 @@ def sheet_cells(values, name, model, today):
     """Celulele de scris în `Portofolii_model` pentru un model: listă (rând, coloană, valoare), numerotate de la 1.
 
     Se ating doar rândurile modelului `name`: cele existente se rescriu, cele în plus se golesc, iar cele noi merg pe
-    rânduri goale sau la sfârșit. Celelalte modele și coloanele necunoscute rămân neatinse. ValueError dacă foaia nu are
-    antetul așteptat sau modelul e invalid."""
+    rânduri goale sau la sfârșit. Celelalte modele și coloanele necunoscute rămân neatinse. Valoarea din `Data` e un
+    `date`: apelantul o scrie ca dată, nu ca text. ValueError dacă foaia nu are antetul așteptat sau modelul e invalid."""
     errors = validate_model(model)
     if errors:
         raise ValueError(" ".join(errors))
@@ -254,7 +254,7 @@ def sheet_cells(values, name, model, today):
     cells = []
     for i, rec in zip(target, model.itertuples(index=False)):
         row = {"model": name, "componenta": rec.Component, "symbol": rec.Symbol, "pondere": float(rec.Weight),
-               "data": today.isoformat()}
+               "data": today}
         cells += [(i, col, row[c]) for c, col in cols.items()]
     cells += [(i, col, "") for i in mine[n:] for col in cols.values()]
     return cells

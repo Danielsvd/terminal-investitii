@@ -450,6 +450,7 @@ SHEETS = {
 
 
 APPENDED = []   # rândurile adăugate de aplicație (foaie, rând), pentru verificări
+UPDATED = []      # celulele scrise cu batch_update: (foaie, celulă, valoare, value_input_option)
 
 
 class FakeWorksheet:
@@ -475,10 +476,11 @@ class FakeWorksheet:
             SHEETS[self.name].extend(list(r) for r in rows)
             APPENDED.extend((self.name, list(r)) for r in rows)
 
-    def batch_update(self, data, **k):
+    def batch_update(self, data, value_input_option=None, **k):
         from gspread.utils import a1_to_rowcol
         sheet = SHEETS[self.name]
         for item in data:
+            UPDATED.append((self.name, item["range"], item["values"][0][0], value_input_option))
             r, c = a1_to_rowcol(item["range"])
             while len(sheet) < r:
                 sheet.append([])
@@ -1208,6 +1210,9 @@ def main():
             # Editarea: fără MODEL_EDIT nu există salvare; cu ea, se rescrie doar modelul ales
             assert not any(b.key == "mp_edit_save" for b in at.button), "salvarea apare fără MODEL_EDIT"
             before = [list(r) for r in SHEETS["Portofolii_model"]]
+            assert not at.button(key="mp_edit_discard").disabled, "„Renunță” trebuie să meargă și după un „Aplică” refuzat"
+            at.button(key="mp_edit_discard").click().run()
+            assert any("Ai revenit la modelul din foaie" in str(i.value) for i in at.info), "„Renunță” fără modificări aplicate"
             at.button(key="mp_edit_default").click().run()
             assert any("chiar cel inițial" in str(i.value) for i in at.info), "revenirea la modelul inițial"
             from analytics import model_portfolio as mpx
@@ -1225,6 +1230,11 @@ def main():
             after = SHEETS["Portofolii_model"]
             assert [r for r in after if r[0] == "Al meu"] == [r for r in before if r[0] == "Al meu"], "alt model atins"
             assert sum(r[0] == "Dinamic" for r in after) == 3, after
+            # coloana Data (E): dată adevărată (USER_ENTERED); restul rămâne RAW, ca Sheets să nu reinterpreteze textul
+            written = [u for u in UPDATED if u[0] == "Portofolii_model" and u[2] != ""]
+            dated = [u for u in written if u[1].startswith("E")]
+            assert len(dated) == 3 and all(u[3] == "USER_ENTERED" for u in dated), dated
+            assert all(u[3] == "RAW" for u in written if not u[1].startswith("E")), written
             print("Editare model:", [r[:4] for r in after if r[0] == "Dinamic"])
             # costurile pe broker și an: BrokerA 2024 RON, comision de execuție 5 + 3, comision pe dividend 1
             cost_df = next((d.value for d in at.dataframe
