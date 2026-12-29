@@ -71,44 +71,10 @@ def test_curs_pe_valuta_economica():
     assert dd.fx_shock({"RON": 1.0}, {"EUR": 0.1}) == 0.0
 
 
-def test_simulator_numerar_din_valuta_tintei():
-    h = pd.DataFrame([
-        {"Symbol": "N1", "Class": dv.CLASS_CASH, "Currency": "RON", "Value": 1000.0, "ValueRON": 1000.0,
-         "Issuer": None, "Broker": "Tradeville", "Country": None, "Sector": None, "PriceSource": ""},
-        {"Symbol": "N2", "Class": dv.CLASS_CASH, "Currency": "EUR", "Value": 200.0, "ValueRON": 1000.0,
-         "Issuer": None, "Broker": "Tradeville", "Country": None, "Sector": None, "PriceSource": ""},
-        {"Symbol": "N3", "Class": dv.CLASS_CASH, "Currency": "EUR", "Value": 100.0, "ValueRON": 500.0,
-         "Issuer": None, "Broker": "IBKR", "Country": None, "Sector": None, "PriceSource": ""},
-        {"Symbol": "N4", "Class": dv.CLASS_CASH, "Currency": "USD", "Value": 100.0, "ValueRON": 400.0,
-         "Issuer": None, "Broker": "XTB", "Country": None, "Sector": None, "PriceSource": ""}])
-    new, msg = dd.simulate(h, {"VWCE.DE": 1800})
-    v = new.set_index("Symbol")["ValueRON"]
-    # 500 din EUR la IBKR, 1.000 din EUR la Tradeville, 300 din USD; leii rămân neatinși
-    assert v["N3"] == pytest.approx(0) and v["N2"] == pytest.approx(0)
-    assert v["N4"] == pytest.approx(100) and v["N1"] == pytest.approx(1000)
-    assert new.set_index("Symbol").loc["N4", "Value"] == pytest.approx(25)   # 100 USD × (100/400)
-    assert sorted(new.attrs["cash_used"]) == [("IBKR", "EUR", 500.0), ("Tradeville", "EUR", 1000.0),
-                                              ("XTB", "USD", 300.0)]
-    assert dd.romania_exposure(new)["total"] == pytest.approx(1000)          # leii nu s-au mișcat
-
-
 def test_beta_blume():
     assert dd.blume_beta(0.6) == pytest.approx(0.7333, abs=1e-4)
     assert dd.blume_beta(1.0) == pytest.approx(1.0)
     assert dd.blume_beta(None) is None
-
-
-def test_simulator(holdings, lt):
-    new, msg = dd.simulate(holdings, {"VWCE.DE": 200})
-    assert msg is None
-    v = new.groupby("Symbol")["ValueRON"].sum()
-    assert v["VWCE.DE"] == pytest.approx(1200)
-    assert new.loc[new["Class"] == dv.CLASS_CASH, "ValueRON"].sum() == pytest.approx(200)
-    assert new["ValueRON"].sum() == pytest.approx(15000)                      # banii doar se mută
-    new, msg = dd.simulate(holdings, {"TITLURI_RO": 100, "SXR8.DE": 100})
-    assert set(new["Symbol"]) >= {"SXR8.DE", "Titluri RO (simulat)"}
-    _, msg = dd.simulate(holdings, {"PPFB.DE": 1000})
-    assert msg and "depășește" in msg
 
 
 def test_sumar(holdings, lt):

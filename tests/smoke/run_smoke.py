@@ -421,6 +421,11 @@ SHEETS = {
     # numerarul pe broker (secțiunea Diversificare); sume în format RO, ca în foaia reală
     "Cash": [["Broker", "Currency", "Amount", "Date", "Notes"], ["BrokerA", "RON", "4.710,00 lei", "2026-12-08", ""],
              ["IBRK", "USD", "959,00 $", "2026-12-08", ""], ["BrokerB", "EUR", "", "2026-12-08", ""]],
+    # portofoliile model: unul propriu, unul implicit cu suma greșită (trebuie să revină la varianta implicită)
+    "Portofolii_model": [["Model", "Componenta", "Symbol", "Pondere", "Data"],
+                         ["Al meu", "Acțiuni România", "TVBETETF.RO", "62,5", "2026-12-29"],
+                         ["Al meu", "Titluri de stat RO", "TITLURI_RO", "37,5", "2026-12-29"],
+                         ["Dinamic", "Aur", "PPFB.DE", "50", "2026-12-29"]],
     # istoric IV la bani sintetic pentru AAPL: 25 de zile, IV 0,20 … 0,44
     "IV_istoric": [["Date", "Symbol", "IV_ATM"]] + [
         [(__import__("datetime").date.today() - __import__("datetime").timedelta(days=40 - i)).isoformat(), "AAPL", (20 + i) / 100]
@@ -445,6 +450,7 @@ SHEETS = {
 
 
 APPENDED = []   # rândurile adăugate de aplicație (foaie, rând), pentru verificări
+UPDATED = []      # celulele scrise cu batch_update: (foaie, celulă, valoare, value_input_option)
 
 
 class FakeWorksheet:
@@ -469,6 +475,18 @@ class FakeWorksheet:
         if self.name in ("Evenimente_jurnal", "CUSIP_map"):    # jurnalul radarului / harta CUSIP: rămân în foaie
             SHEETS[self.name].extend(list(r) for r in rows)
             APPENDED.extend((self.name, list(r)) for r in rows)
+
+    def batch_update(self, data, value_input_option=None, **k):
+        from gspread.utils import a1_to_rowcol
+        sheet = SHEETS[self.name]
+        for item in data:
+            UPDATED.append((self.name, item["range"], item["values"][0][0], value_input_option))
+            r, c = a1_to_rowcol(item["range"])
+            while len(sheet) < r:
+                sheet.append([])
+            sheet[r - 1] += [""] * (c - len(sheet[r - 1]))
+            v = item["values"][0][0]
+            sheet[r - 1][c - 1] = f"{v:g}".replace(".", ",") if isinstance(v, float) else str(v)   # format românesc
 
     def find(self, *a, **k):
         return None
@@ -712,7 +730,7 @@ EXPECTED_MESSAGES = (
     "Sortino sub 1", "Sortino între 1 și 2",       # avertisment informativ Sortino (TWR pe monedă)
     "Istoricul real al pozițiilor în",            # tab fără registru reconstruibil în datele de test
     "Prea puține zile cu randament în fereastra", # fereastră scurtă în datele de test
-    "Tranziție", "Frică Extremă", "MOD DEFENSIV",   # texte informative macro
+    "Acțiuni și obligațiuni:", "Aur și dolar:", "MOD DEFENSIV",   # texte informative macro
     "AI-ul nu a găsit o soluție convergentă",      # optimizator pe date sintetice
     # titluri de secțiune afișate cu st.error / st.warning / st.success (nu sunt erori)
     "Vulnerabilități (Potential Risks)", "PUNCTE SLABE", "OPORTUNITĂȚI", "Cea mai slabă lună",
@@ -1148,20 +1166,76 @@ def main():
             assert ro_m is not None and str(ro_m.value) != "N/A", "Diversificare: lipsește expunerea la România"
             stress = next((d.value for d in at.dataframe if "Scenariu" in getattr(d.value, "columns", [])), None)
             assert stress is not None and len(stress) == 5, "Diversificare: lipsește tabelul testelor de stres"
-            assert {"România", "Stres", "Simulator", "Venituri", "Istoric"} <= {t.label for t in at.tabs}
+            assert {"România", "Stres", "Venituri", "Istoric"} <= {t.label for t in at.tabs}
             assert any(name == "Diversificare_istoric" for name, _ in APPENDED), "instantaneul lunar nu s-a scris"
             print("Diversificare adâncime:", str(ro_m.value), list(stress["Total %"]))
-            # Simulatorul: 1.000 RON spre VWCE din numerar → tabelul înainte/după, cu numerarul folosit
-            at.number_input(key="div_sim_VWCE.DE").set_value(1000.0)
-            next(b for b in at.button if b.label == "Simulează").click()
+            assert "Simulator" not in {t.label for t in at.tabs}, "tabul Simulator trebuia scos"
+            # Portofolii model: încadrarea, tabelul și împărțirea banilor
+            assert any("Portofolii model" in str(h.value) for h in at.subheader), "lipsește secțiunea Portofolii model"
+            assert not any("Portofolii model” nu a putut" in str(w.value) for w in at.warning), "Portofolii model a căzut"
+            assert list(at.selectbox(key="mp_model").options) == ["Al meu", "Dinamic"], "modelele nu vin din foaie"
+            fit = next(m for m in at.metric if m.label == "Încadrare în model")
+            assert str(fit.value) not in ("N/A", "0,0%"), f"Portofolii model: încadrare {fit.value}"
+            assert any("Portofolii model: date de verificat" in str(e.label) for e in at.expander), "modelul invalid nu e semnalat"
+            at.number_input(key="mp_new").set_value(20000.0)
+            next(b for b in at.button if b.label == "Propune împărțirea").click()
             at.run()
-            sim = next((d.value for d in at.dataframe if list(getattr(d.value, "columns", [])) ==
-                        ["Indicator", "Acum", "După simulare"]), None)
-            assert sim is not None and len(sim) == 12, "Simulator: lipsește tabelul înainte/după"
-            cash_row = sim[sim["Indicator"] == "Numerar"].iloc[0]
-            assert cash_row["Acum"] != cash_row["După simulare"], f"Simulator: numerarul nu s-a schimbat {dict(cash_row)}"
-            assert any("Numerar folosit" in str(c.value) for c in at.caption), "Simulator: lipsește numerarul folosit"
-            print("Simulator:", dict(cash_row))
+            check(at, "3. Portofoliu, rebalansare pe model")
+
+            def effect():
+                t = next((d.value for d in at.dataframe if list(getattr(d.value, "columns", [])) ==
+                          ["Indicator", "Înainte", "După"]), None)
+                assert t is not None and len(t) == 11, "Rebalansare: lipsește tabelul înainte/după"
+                return t.set_index("Indicator")
+
+            eff = effect()
+            assert at.number_input(key="mp_amt_Al meu_TVBETETF.RO").value == 20000.0, "propunerea nu a completat câmpul"
+            assert eff.loc["Volatilitate, tot portofoliul", "După"] != "N/A", dict(eff["După"])
+            assert eff.loc["Cel mai mare sector (din acțiuni)", "După"] == "N/A", "sector calculat fără defalcarea ETF-ului"
+            print("Rebalansare:", eff["Înainte"].to_dict(), eff["După"].to_dict())
+            # suma schimbată de utilizator: jumătate, apoi peste disponibil
+            at.number_input(key="mp_amt_Al meu_TVBETETF.RO").set_value(10000.0)
+            next(b for b in at.button if b.label == "Recalculează").click()
+            at.run()
+            check(at, "3. Portofoliu, sumă schimbată")
+            assert effect().loc["Numerar", "După"] != eff.loc["Numerar", "După"], "suma schimbată nu are efect"
+            at.number_input(key="mp_amt_Al meu_TVBETETF.RO").set_value(9e9)
+            next(b for b in at.button if b.label == "Recalculează").click()
+            at.run()
+            assert any("disponibili" in str(w.value) for w in at.warning), "suma peste disponibil nu e refuzată"
+            at.selectbox(key="mp_model").set_value("Dinamic").run()
+            check(at, "3. Portofoliu, alt model")
+            y10 = next(m for m in at.metric if m.label == "Randament pe an, 10 ani")
+            assert str(y10.value) == "15,2%", f"Dinamic nu a revenit la varianta implicită: {y10.value}"
+            # Editarea: fără MODEL_EDIT nu există salvare; cu ea, se rescrie doar modelul ales
+            assert not any(b.key == "mp_edit_save" for b in at.button), "salvarea apare fără MODEL_EDIT"
+            before = [list(r) for r in SHEETS["Portofolii_model"]]
+            assert not at.button(key="mp_edit_discard").disabled, "„Renunță” trebuie să meargă și după un „Aplică” refuzat"
+            at.button(key="mp_edit_discard").click().run()
+            assert any("Ai revenit la modelul din foaie" in str(i.value) for i in at.info), "„Renunță” fără modificări aplicate"
+            at.button(key="mp_edit_default").click().run()
+            assert any("chiar cel inițial" in str(i.value) for i in at.info), "revenirea la modelul inițial"
+            from analytics import model_portfolio as mpx
+            new_model = mpx.model_frame([(mpx.C_US, "SXR8.DE", 57.5), (mpx.C_GOLD, "PPFB.DE", 22.5), (mpx.C_BOND, mpx.BONDS_SYMBOL, 20)])
+            at.session_state["mp_edits"] = {"Dinamic": new_model}
+            at.run()
+            check(at, "3. Portofoliu, model editat în sesiune")
+            assert SHEETS["Portofolii_model"] == before, "foaia s-a schimbat fără salvare"
+            assert any("modificări nesalvate" in str(c.value) for c in at.caption), "lipsește semnul modificărilor"
+            at.secrets["MODEL_EDIT"] = True
+            at.run()
+            at.button(key="mp_edit_save").click().run()
+            check(at, "3. Portofoliu, model salvat")
+            assert any("recitit corect" in str(x.value) for x in at.success), [str(w.value) for w in at.warning]
+            after = SHEETS["Portofolii_model"]
+            assert [r for r in after if r[0] == "Al meu"] == [r for r in before if r[0] == "Al meu"], "alt model atins"
+            assert sum(r[0] == "Dinamic" for r in after) == 3, after
+            # coloana Data (E): dată adevărată (USER_ENTERED); restul rămâne RAW, ca Sheets să nu reinterpreteze textul
+            written = [u for u in UPDATED if u[0] == "Portofolii_model" and u[2] != ""]
+            dated = [u for u in written if u[1].startswith("E")]
+            assert len(dated) == 3 and all(u[3] == "USER_ENTERED" for u in dated), dated
+            assert all(u[3] == "RAW" for u in written if not u[1].startswith("E")), written
+            print("Editare model:", [r[:4] for r in after if r[0] == "Dinamic"])
             # costurile pe broker și an: BrokerA 2024 RON, comision de execuție 5 + 3, comision pe dividend 1
             cost_df = next((d.value for d in at.dataframe
                             if {"An", "Monedă", "Comision execuție"} <= set(getattr(d.value, "columns", []))), None)
@@ -1235,6 +1309,11 @@ def main():
             cal_fomc = cal[cal["Publicare"] == fred_cal.FOMC_LABEL]
             assert len(cal_fomc) == len(fred_cal.fomc_in_window(TODAY.date())), cal
             cal = cal[cal["Publicare"] != fred_cal.FOMC_LABEL]
+            # P14: ce lipsește din FRED vine din programele oficiale; NFP și CPI au dată FRED, deci rămân doar din FRED
+            cal_off = cal[cal["Sursă"] == fred_cal.SOURCE_OFFICIAL]
+            assert not {"Piața muncii (NFP, șomaj)", "Inflația CPI"} & set(cal_off["Publicare"]), cal
+            assert any("FRED nu are încă încărcat tot calendarul" in str(e.value) for e in at.caption), "fără nota calendarului incomplet"
+            cal = cal[cal["Sursă"] == fred_cal.SOURCE_FRED]
             assert list(cal["Publicare"]) == ["Piața muncii (NFP, șomaj)", "Inflația CPI"] and list(cal["Peste"]) == ["mâine", "7 zile"], cal
             print("Calendar macro:", cal[["Data", "Publicare"]].values.tolist())
             # piețele în care investește: regim tehnic + randament în lei (curs BNR)
@@ -1389,9 +1468,16 @@ def main():
             at.radio(key="xa_choice").set_value("Dobânda reală → aur, Nasdaq și S&P 500").run()
             # harta sectoarelor: implicit pe o lună; și pe „Azi”
             assert any("Liderii lunii" in str(e.value) for e in at.markdown), "harta sectoarelor nu e pe o lună implicit"
+
+            def _sec_box(prag):          # P7: eticheta din ciclice − defensive, cu calculul și pragul orizontului
+                box = [str(e.value) for e in at.markdown if "(prag ±" in str(e.value)]
+                assert len(box) == 1 and f"(prag ±{prag} pp)" in box[0] and "ciclice" in box[0], box
+                print("Harta sectoarelor:", re.sub("<[^>]+>", " ", box[0]).strip())
+            _sec_box("0,8")
             at.radio(key="sec_heat_hz").set_value("Azi").run()
             check(at, "4. Piață Globală harta sectoarelor azi")
             assert any("Liderii zilei" in str(e.value) for e in at.markdown), "harta sectoarelor pe azi"
+            _sec_box("0,2")
             at.radio(key="sec_heat_hz").set_value("1 lună").run()
             # sinteza AI: fără zerouri inventate, nota „netestate” la final
             md_all = " ".join(str(e.value) for e in at.markdown)

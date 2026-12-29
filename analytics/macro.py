@@ -269,6 +269,38 @@ def pillar_sectors(month_returns, half_width=SECTOR_GAP_BAND):
                    f"= {ro(gap * 100):+.2f} pp")
 
 
+# Harta sectoarelor: eticheta folosește aceeași diferență ca pilonul. 1 lună: ±0,8 pp = pilonul la 60 / 40.
+# „Azi”: ±0,2 pp, același prag redus cu raportul volatilităților (1,19 pp pe zi față de 5,18 pp pe lună; ETF-urile
+# XL*, 23.12.2021–23.12.2026). Schimbări de etichetă, regula veche → nouă: 278 → 202 pe o lună, 872 → 760 pe zi.
+# S-a măsurat stabilitatea, nu puterea de predicție.
+SECTOR_MAP_BAND_MONTH, SECTOR_MAP_BAND_DAY = 0.008, 0.002
+ENERGY_LEAD_MIN, ENERGY_MAX_POSITIVE = 0.01, 3
+
+
+def sector_map_reading(returns, band):
+    """Eticheta hărții sectoarelor din media ciclicelor − media defensivelor (aceleași 6 sectoare ca pilonul).
+
+    `returns`: dict sector -> randament (fracție) pe orizontul ales; `band`: pragul (fracție).
+    Întoarce dict: state 'risk_on' (≥ +band) / 'risk_off' (< −band) / 'echilibru' / None (lipsește unul din cele 6),
+    gap (fracție sau None), detail (calculul sau ce lipsește), notes (observații separate, care nu schimbă eticheta)."""
+    clean = {k: v for k, v in ((k, _finite(v)) for k, v in (returns or {}).items()) if v is not None}
+    notes = []
+    if clean:
+        leader, positive = max(clean, key=clean.get), sum(v > 0 for v in clean.values())
+        if positive == 0:
+            notes.append("Niciun sector nu e pe plus.")
+        elif leader == "Energie" and clean[leader] > ENERGY_LEAD_MIN and positive <= ENERGY_MAX_POSITIVE:
+            notes.append(f"Energia conduce ({ro(clean[leader] * 100):+.2f}%), sectoare pe plus: {positive} din {len(clean)}.")
+    means = _sector_means(clean)
+    if means is None:
+        missing = [k for k in SECTOR_CYCLICAL + SECTOR_DEFENSIVE if k not in clean]
+        return {"state": None, "gap": None, "detail": "fără date: " + ", ".join(missing), "notes": notes}
+    gap = means[0] - means[1]
+    state = "risk_on" if gap >= band else "risk_off" if gap < -band else "echilibru"
+    return {"state": state, "gap": gap, "notes": notes,
+            "detail": f"ciclice {ro(means[0] * 100):+.2f}% − defensive {ro(means[1] * 100):+.2f}% = {ro(gap * 100):+.2f} pp"}
+
+
 def pillar_curve(spread):
     """10A − 3L, aceeași zi, liniar: ≤ 0 pp (plată sau inversată) = 0, 0,25 pp = 50, ≥ 0,5 pp = 100."""
     s = _finite(spread)
@@ -419,6 +451,14 @@ def yield_trend(month_change_pp):
     return "creste" if v > YIELD_MOVE_PP else "scade" if v < -YIELD_MOVE_PP else "stabil"
 
 
+ROTATION_BAND_PCT = 1.5       # variația raportului Nasdaq / Dow într-o lună sub care niciunul nu conduce clar
+
+
+def rotation_state(change_pct):
+    """'nasdaq' / 'dow' / 'echilibru' după variația raportului Nasdaq / Dow într-o lună (±1,5%, netestat)."""
+    return "nasdaq" if change_pct > ROTATION_BAND_PCT else "dow" if change_pct < -ROTATION_BAND_PCT else "echilibru"
+
+
 def daily_cross_asset_signals(pct, tnx_pp=None, vix_pct=None):
     """Semnalele zilei din „Ghidul macro”, pe variațiile de azi (procente; randamentul 10 ani în puncte procentuale).
 
@@ -445,6 +485,37 @@ def daily_cross_asset_signals(pct, tnx_pp=None, vix_pct=None):
 
 
 # Barometrul FED din Piață Globală
+# Barometrul FRED: ce înseamnă o creștere (P13, 27.12.2026). Dobânda Fed nu e în nicio listă: sensul depinde de context.
+FRED_RISE_GOOD = frozenset({"PAYEMS", FRED_ADP, "JTSJOL", "RSAFS", "INDPRO", "HOUST", "UMCSENT"})
+FRED_RISE_BAD = frozenset({"UNRATE", FRED_SAHM})
+# Prețurile cresc aproape în fiecare lună: contează doar peste pragul lunar (%), același ca în Sinteză și în interpret_fred.
+FRED_PRICE_LIMITS = {"CPIAUCSL": 0.2, "CPILFESL": 0.3, "PCEPILFE": 0.2}
+FRED_CHANGE_K = frozenset({"PAYEMS", FRED_ADP, "JTSJOL"})      # variația în mii
+FRED_CHANGE_PP = frozenset({"UNRATE", "FEDFUNDS", FRED_SAHM})  # serii în procente: variația în puncte procentuale
+
+
+def fred_change_text(code, change):
+    """Variația lunară cu unitatea ei: K (mii), pp, „pct.” (puncte de indice, UMCSENT) sau % (restul)."""
+    if code in FRED_CHANGE_K:
+        return f"{ro(change):+.0f}K"
+    unit = " pp" if code in FRED_CHANGE_PP else " pct." if code == "UMCSENT" else "%"
+    return f"{ro(change):+.2f}{unit}"
+
+
+def fred_change_tone(code, change):
+    """'bun' / 'slab' / 'neutru' după sensul economic al variației lunare; lipsă sau variație afișată ca 0 → 'neutru'."""
+    v = _finite(change)
+    if v is None or round(v, 0 if code in FRED_CHANGE_K else 2) == 0:
+        return "neutru"
+    if code in FRED_PRICE_LIMITS:
+        return "slab" if v > FRED_PRICE_LIMITS[code] else "neutru"
+    if code in FRED_RISE_GOOD:
+        return "bun" if v > 0 else "slab"
+    if code in FRED_RISE_BAD:
+        return "slab" if v > 0 else "bun"
+    return "neutru"
+
+
 def interpret_fred(df_macro):
     """Interpretarea Barometrului FED: reguli pe variațiile lunare din `get_fred_macro_data`.
     Un indicator lipsă nu mai e 0: regulile care au nevoie de el se sar (înainte, șomajul lipsă = 0 declanșa „Goldilocks”).
@@ -471,16 +542,18 @@ def interpret_fred(df_macro):
     real_rate_pct = real_rate(fed_rate, cpi_yoy) if has(fed_rate, cpi_yoy) else None
 
     if (pce is not None and pce > 0.2) or (cpi_core is not None and cpi_core > 0.3):
-        bullets.append("🔥 **INFLAȚIE REZISTENTĂ:** Core PCE (peste +0,2% pe lună) sau Core CPI (peste +0,3%) indică prețuri „lipicioase”. "
-                       "Fed-ul nu poate tăia dobânzile fără riscul unui al doilea val inflaționar.")
+        parts = [f"{name} {ro(v):+.2f}% pe lună (prag {lim})" for name, v, lim in
+                 (("Core PCE", pce, "+0,2%"), ("Core CPI", cpi_core, "+0,3%")) if v is not None]
+        bullets.append(f"🔥 **INFLAȚIE REZISTENTĂ:** {', '.join(parts)}. "
+                       "Reper: ținta Fed de 2% pe an înseamnă circa +0,17% pe lună.")
     elif pce is not None and pce <= 0.15 and real_rate_pct is not None and real_rate_pct > 2:
         bullets.append(f"❄️ **DEZINFLAȚIE CU DOBÂNZI REALE MARI:** inflația de bază încetinește, iar dobânda reală e {ro(real_rate_pct):.1f}%. "
-                       "Context în care Fed-ul are spațiu să taie dobânzile.")
+                       "Dobânda reală = dobânda Fed − inflația CPI pe 12 luni.")
 
     # 2. PIAȚA MUNCII
     nfp, adp, unrate, unrate_chg, jolts_chg = gc('PAYEMS'), gc(FRED_ADP), gv('UNRATE'), gc('UNRATE'), gc('JTSJOL')
     if has(nfp, adp) and nfp > 200 and adp < 100:
-        bullets.append("🔄 **DIVERGENȚĂ PRIVAT-STAT:** Angajările oficiale (NFP) sunt susținute de sectorul public, în timp ce sectorul privat (ADP) frânează. Semnal de ciclu târziu.")
+        bullets.append("🔄 **DIVERGENȚĂ PRIVAT-STAT:** NFP (total, oficial) peste +200 de mii, ADP (doar sectorul privat) sub +100 de mii în aceeași lună. Sunt sondaje diferite, deci o parte din diferență poate fi de metodă.")
     if has(unrate, unrate_chg) and unrate_chg > 0.1 and unrate > 4.0:
         bullets.append("🚨 **ȘOMAJ ÎN CREȘTERE:** Rata șomajului e peste 4% și a urcat cu peste 0,1 pp față de luna precedentă. "
                        "E o atenționare pe o singură lună, mai sensibilă decât regula Sahm (rândul de mai jos).")
@@ -495,22 +568,22 @@ def interpret_fred(df_macro):
             bullets.append(f"⚠️ **REGULA SAHM SE APROPIE DE PRAG:** {sahm_txt}, pragul e {ro(SAHM_TRIGGER):.2f} pp. "
                            f"Zona {ro(SAHM_WATCH):.2f}–{ro(SAHM_TRIGGER):.2f} pp e aleasă de noi ca atenționare, netestată.")
     if jolts_chg is not None and jolts_chg < -400:
-        bullets.append("📉 **SCĂDERE A LOCURILOR DE MUNCĂ VACANTE:** Peste 400 de mii de posturi vacante mai puțin (JOLTS) într-o lună: firmele își taie planurile de angajare. "
-                       "Presiunea pe salarii scade (ajută inflația), dar consumul poate încetini.")
+        bullets.append("📉 **SCĂDERE A LOCURILOR DE MUNCĂ VACANTE:** Peste 400 de mii de posturi vacante mai puțin (JOLTS) într-o lună. "
+                       "Seria e volatilă și se revizuiește: o singură lună nu arată o tendință.")
 
     # 3. CONSUMUL ȘI SENTIMENTUL
     retail, sentiment = gc('RSAFS'), gc('UMCSENT')
     if has(retail, sentiment) and retail < 0 and sentiment < 0:
         bullets.append("⚠️ **STAGNARE CONSUM:** Vânzările de retail și încrederea consumatorilor scad în aceeași lună. Consumul e ~70% din PIB-ul SUA.")
     elif has(retail, sentiment) and retail > 0.5 and sentiment < -2.0:
-        bullets.append("💸 **CHELTUIELI DE NECESITATE:** Vânzările cresc, dar încrederea scade: o parte din creștere poate fi doar efectul prețurilor.")
+        bullets.append("💸 **CONSUM ȘI ÎNCREDERE ÎN SENS OPUS:** Vânzările de retail cresc cu peste 0,5% într-o lună, iar încrederea scade cu peste 2 puncte. Vânzările sunt nominale: includ și creșterea prețurilor.")
 
     # 4. INDICATORI AVANSAȚI
     housing, ind_prod = gc('HOUST'), gc('INDPRO')
     if has(housing, ind_prod) and housing < -3.0 and ind_prod < -0.3:
-        bullets.append("🏗️ **FRÂNĂ INDUSTRIALĂ ȘI IMOBILIARĂ:** Construcțiile noi și producția industrială scad în aceeași lună; sunt sectoarele cele mai sensibile la dobânzi.")
+        bullets.append("🏗️ **FRÂNĂ INDUSTRIALĂ ȘI IMOBILIARĂ:** Construcțiile noi scad cu peste 3%, iar producția industrială cu peste 0,3% în aceeași lună.")
     elif housing is not None and housing > 2.0:
-        bullets.append("🏠 **REZILIENȚĂ IMOBILIARĂ:** Construcțiile noi cresc cu peste 2% într-o lună, în ciuda dobânzilor.")
+        bullets.append("🏠 **CONSTRUCȚII ÎN CREȘTERE:** Construcțiile noi cresc cu peste 2% într-o lună. Seria e volatilă de la o lună la alta.")
 
     # 5. SINTEZA (doar cu toate datele necesare)
     if has(unrate, pce, retail) and unrate < 4.0 and pce < 0.2 and retail > 0:

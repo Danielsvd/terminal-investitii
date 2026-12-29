@@ -58,3 +58,24 @@ def test_regula_sahm_zona_de_atentie():
 def test_regula_sahm_sub_zona_fara_mesaj():
     out = interpret_fred(_df([("SAHMREALTIME", 0.13, 0.0, None)]))
     assert not any("REGULA SAHM" in b for b in out)
+
+
+# --- P15 (27.12.2026): textele spun valoarea și pragul, fără cauze presupuse ---------------------------------------
+
+def test_inflatie_rezistenta_arata_valorile():
+    out = interpret_fred(_df([("PCEPILFE", 131.71, 0.25, None), ("CPILFESL", 340.73, 0.24, None)]))    # datele din 27.12.2026
+    b = next(x for x in out if "INFLAȚIE REZISTENTĂ" in x)
+    assert "Core PCE +0,25% pe lună (prag +0,2%), Core CPI +0,24% pe lună (prag +0,3%)" in b
+    assert round((1.02 ** (1 / 12) - 1) * 100, 2) == 0.17 and "+0,17% pe lună" in b
+    out = interpret_fred(_df([("CPILFESL", 340.73, 0.35, None)]))
+    assert any("INFLAȚIE REZISTENTĂ:** Core CPI +0,35%" in x for x in out)
+
+
+def test_fara_formularile_vechi():
+    rows = [("PCEPILFE", 1, 0.3, None), ("CPILFESL", 1, 0.4, None), ("PAYEMS", 1, 250, None), ("ADPMNUSNERSA", 1, 50, None),
+            ("JTSJOL", 1, -500, None), ("RSAFS", 1, 0.8, None), ("UMCSENT", 1, -3, None), ("HOUST", 1, -4, None), ("INDPRO", 1, -0.5, None)]
+    txt = " ".join(interpret_fred(_df(rows)) + interpret_fred(_df([("HOUST", 1, 3, None)])))
+    for label in ("DIVERGENȚĂ PRIVAT-STAT", "LOCURILOR DE MUNCĂ VACANTE", "ÎN SENS OPUS", "FRÂNĂ INDUSTRIALĂ", "CONSTRUCȚII ÎN CREȘTERE"):
+        assert label in txt, label
+    for old in ("val inflaționar", "ciclu târziu", "susținute de sectorul public", "planurile de angajare", "în ciuda dobânzilor"):
+        assert old not in txt, old

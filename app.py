@@ -66,6 +66,7 @@ from analytics import fundamentals as fund
 from analytics import ledger as ledger_calc
 from analytics import diversification as div_calc
 from analytics import diversification_deep as divdeep
+from analytics import model_portfolio as mp_calc
 from analytics.sic_sector import sic_sector as sic_to_sector
 from analytics import simulation
 from analytics import options as opt_calc
@@ -88,6 +89,7 @@ from data import prefetch
 from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
 from data.llm_client import config_from_mapping as llm_config_from_mapping
 from data.llm_job import JobBox, interpret_market
+from analytics import cross_asset as cross_asset_calc
 from analytics.market_page import balanced_news, build_market_snapshot, interleave
 from ui import llm_box
 import functools
@@ -2331,7 +2333,7 @@ def render_calendar_line():
     Globală”: FRED + calendarul oficial Fed pentru FOMC). Întoarce publicările de azi/mâine (pentru „3 lucruri”)."""
     today = now_ro().date()
     cal_data, cal_msg = get_fred_calendar(today)
-    src = ("Sursa: FRED, calendarul publicărilor (doar ziua, fără oră; majoritatea dimineața la New York, după-amiaza în "
+    src = ("Sursa: FRED, calendarul publicărilor, completat din programele oficiale unde FRED nu are încă data (doar ziua, fără oră; majoritatea dimineața la New York, după-amiaza în "
            "România) și calendarul oficial Fed pentru FOMC (14:00 New York). Calendarul pe 14 zile: „4. Piață Globală”.")
     if cal_data is None:
         st.markdown(f"📅 **Calendar macro SUA:** indisponibil acum ({cal_msg})", help=src)
@@ -3494,50 +3496,6 @@ def _render_div_stress(holdings, lt, betas, durations, bond_info, total, raw_bet
                    "Adaugă în foaia `Preturi_manuale` coloanele `Scadenta` (AAAA-LL-ZZ) și `Cupon` (% pe an).")
 
 
-def _render_div_simulator(holdings, lt, rets_all, cov_fn, before):
-    cash = float(holdings.loc[holdings["Class"] == div_calc.CLASS_CASH, "ValueRON"].sum())
-    st.markdown(f"**Ce face:** muți o parte din numerar ({format_ro(cash, 0)} RON disponibili) spre una sau mai "
-                "multe ținte și vezi indicatorii înainte și după. Nu se scrie nimic și nu se tranzacționează nimic.")
-    with st.form("div_sim_form"):
-        cols = st.columns(2)
-        alloc = {}
-        for i, (sym, spec) in enumerate(divdeep.SIM_TARGETS.items()):
-            alloc[sym] = cols[i % 2].number_input(f"{spec['label']} (RON)", min_value=0.0, max_value=max(cash, 0.0),
-                                                  value=0.0, step=1000.0, key=f"div_sim_{sym}")
-        go_sim = st.form_submit_button("Simulează")
-    if not go_sim or not any(alloc.values()):
-        st.caption("Alege sumele și apasă „Simulează”.")
-        return
-    after_h, msg = divdeep.simulate(holdings, alloc)
-    if msg:
-        st.warning(msg)
-        return
-    after = divdeep.summary_metrics(after_h, lt, rets_all, cov_fn)
-    pct = lambda v: "N/A" if v is None else f"{format_ro(v * 100, 1)}%"
-    num = lambda v, d=2: "N/A" if v is None else format_ro(v, d)
-    sec = lambda m: f"{div_calc.SECTOR_RO.get(m['top_sector'], m['top_sector'] or 'N/A')} {pct(m['top_sector_pct'])}"
-    rows = [("Expunere România", pct(before["ro_pct"]), pct(after["ro_pct"])),
-            ("Numerar", pct(before["cash_pct"]), pct(after["cash_pct"])),
-            ("Acțiuni + ETF", pct(before["stocks_pct"]), pct(after["stocks_pct"])),
-            ("Titluri de stat", pct(before["bonds_pct"]), pct(after["bonds_pct"])),
-            ("Aur", pct(before["gold_pct"]), pct(after["gold_pct"])),
-            ("Expunere USD", pct(before["usd_pct"]), pct(after["usd_pct"])),
-            ("Emitenți efectivi (1/HHI)", num(before["n_eff"], 1), num(after["n_eff"], 1)),
-            ("Cel mai mare sector (din acțiuni)", sec(before), sec(after)),
-            ("Volatilitate, partea riscantă", pct(before["sigma"]), pct(after["sigma"])),
-            ("Volatilitate, tot portofoliul", pct(before["sigma_total"]), pct(after["sigma_total"])),
-            ("Raport de diversificare", num(before["dr"]), num(after["dr"])),
-            ("Pariuri independente", num(before["enb"], 1), num(after["enb"], 1))]
-    st.dataframe(pd.DataFrame(rows, columns=["Indicator", "Acum", "După simulare"]), hide_index=True,
-                 use_container_width=True, height=36 * (len(rows) + 1) + 4)   # toate rândurile, fără derulare
-    used = after_h.attrs.get("cash_used") or []
-    if used:
-        st.caption("Numerar folosit (întâi valuta țintei la brokerul ei, leii la urmă): " + "; ".join(
-            f"{b} {c} {format_ro(v, 0)} RON" for b, c, v in sorted(used, key=lambda x: -x[2])) + ".")
-    st.caption("Riscul folosește covarianța ultimului an (Ledoit-Wolf), cu ținta inclusă; titlurile de stat și "
-               "numerarul nu au variație zilnică în calcul (proxy). Simulare, nu recomandare.")
-
-
 def _render_div_income(income, inc_sum, total):
     if income.empty:
         st.info("Nu există dividende sau cupoane în registrul `Tranzactii` în ultimele 12 luni.")
@@ -3593,7 +3551,8 @@ def _render_div_history(snap_msg):
 
 
 def render_diversification():
-    """Secțiunea „Diversificarea portofoliului”: rezumat, propuneri și câte un tab pe dimensiune."""
+    """Secțiunea „Diversificarea portofoliului”: rezumat, propuneri și câte un tab pe dimensiune.
+    Întoarce pozițiile evaluate în RON (None dacă nu există), refolosite de „Portofolii model” fără altă descărcare."""
     st.subheader("🧭 Diversificarea portofoliului")
     pf = load_portfolio()
     bonds, bond_problems = portfolio_sheet.parse_bond_holdings(load_manual_price_values())
@@ -3673,11 +3632,9 @@ def render_diversification():
     risky = holdings[holdings["Class"].isin(div_calc.RISKY_CLASSES)]
     risk, risk_excluded, hist = {"ok": False, "n_obs": 0, "n_assets": 0}, [], None
     rets_all, betas, raw_betas = None, {}, {}
-    sim_syms = [s for s in divdeep.SIM_TARGETS if s != "TITLURI_RO"]
     if len(risky) >= 2:
         try:
-            closes = _diversification_history(tuple(sorted(set(risky["Symbol"]) | set(sim_syms)
-                                                           | set(DIV_BENCHMARKS.values()))))
+            closes = _diversification_history(tuple(sorted(set(risky["Symbol"]) | set(DIV_BENCHMARKS.values()))))
             fx_cols = closes[[s for s in LEDGER_FX_SYMBOLS.values() if s in closes.columns]]
             fx_cols = fx_cols.rename(columns={sym: cur for cur, sym in LEDGER_FX_SYMBOLS.items()})
             ron_px = div_calc.ron_price_frame(closes[[s for s in risky["Symbol"] if s in closes.columns]],
@@ -3690,13 +3647,7 @@ def render_diversification():
             w = risky.set_index("Symbol")["ValueRON"].to_dict()
             risk = div_calc.risk_decomposition(rets, w, cov_fn=lambda r: simulation.shrunk_covariance(r)[0])
             hist = div_calc.historical_risk(rets, w) if risk.get("ok") else None
-            # Pentru simulator: aceleași randamente + ETF-urile țintă (în EUR)
-            cand = [c for c in sim_syms if c in closes.columns and c not in keep]
-            px_all = div_calc.ron_price_frame(closes[keep + cand],
-                                              {**dict(zip(risky["Symbol"], risky["Currency"])),
-                                               **{c: "EUR" for c in cand}}, fx_cols)
-            ra = px_all.pct_change(fill_method=None)
-            rets_all = ra[[c for c in ra.columns if ra[c].notna().sum() >= div_calc.MIN_RISK_OBS]].dropna()
+            rets_all = rets
             # Beta săptămânal față de piața acțiunii (BVB: BET prin TVBETETF; SUA: S&P 500), pentru testele de stres
             for rec in risky[risky["Class"] == div_calc.CLASS_STOCK].itertuples(index=False):
                 bench = DIV_BENCHMARKS.get("RO" if rec.Country == "Romania" else
@@ -3765,9 +3716,9 @@ def render_diversification():
                    "20.000 EUR (R11: informare de la 80%) · poziții < 1% · o valută străină (fără EUR) > 50% · "
                    "România (acțiuni + titluri + lei) > 50%.")
 
-    t_cls, t_ccy, t_reg, t_sec, t_conc, t_risk, t_brk, t_ro, t_str, t_sim, t_inc, t_hist = st.tabs(
+    t_cls, t_ccy, t_reg, t_sec, t_conc, t_risk, t_brk, t_ro, t_str, t_inc, t_hist = st.tabs(
         ["Clase", "Valută", "Regiuni", "Sectoare", "Concentrare", "Risc", "Brokeri", "România", "Stres",
-         "Simulator", "Venituri", "Istoric"])
+         "Venituri", "Istoric"])
     with t_cls:
         _div_bar(classes, "Clasă", key="div_cls")
         st.markdown("**Ce arată:** cum e împărțit tot portofoliul între clase de active cu comportament diferit în "
@@ -3909,8 +3860,6 @@ def render_diversification():
         _render_div_romania(ro_exp, total)
     with t_str:
         _render_div_stress(holdings, lt, betas, durations, bond_info, total, raw_betas)
-    with t_sim:
-        _render_div_simulator(holdings, lt, rets_all, cov_fn, metrics_now)
     with t_inc:
         _render_div_income(income, inc_sum, total)
     with t_hist:
@@ -3940,6 +3889,376 @@ def render_diversification():
                f"APROXIMATIVE din factsheet{f', la {asof}' if asof else ''}: de verificat pe site-ul emitentului.")
     if problems:
         with st.expander(f"⚠️ Date de verificat ({len(problems)})"):
+            for p in problems:
+                st.markdown(f"- {p}")
+    return holdings
+
+
+# --- PORTOFOLII MODEL (29.12.2026; propunere_portofolii_model_2026-12-29.md) ---
+# Calculele sunt în analytics/model_portfolio.py (testate în tests/test_model_portfolio.py). Aici: citirea foii și afișarea.
+MODEL_HELP = {
+    "fit": "Cât din portofoliu se suprapune cu modelul: suma, pe componente, a celei mai mici dintre ponderea ta și "
+           "țintă (= 100% − jumătate din suma abaterilor). 100% = identic. Acțiunile individuale umplu componenta lor: "
+           "o acțiune .RO intră la „Acțiuni România”. Numerarul din afara rezervei și cripto scad încadrarea.",
+    "fit_exact": "Același calcul, dar numai cu tickerele scrise în model. E mai mic când ții acțiuni individuale în "
+                 "locul ETF-urilor. Orice titlu de stat contează pentru TITLURI_RO.",
+    "y10": "Randamentul anual compus al ponderilor din model pe ultimii ~10 ani, în EUR, din indici, înainte de taxe și "
+           "comisioane. Perioadă favorabilă (BVB, SUA, aur); nu e o prognoză. N/A dacă un ticker nu are istoric în tabel.",
+    "y30": "La fel, pe ~30 de ani. Proxy: ETF-urile nu existau, iar BVB e înlocuită cu acțiunile globale. La titlurile "
+           "de stat, 4% pe an e o presupunere.",
+    "shock": "Estimare: toate componentele la minimul din 2008 deodată (acțiuni −58%, BVB −70%, emergente −65%, aur și "
+             "titluri 0%). Arată ordinul de mărime al unei crize, nu limita pierderii.",
+    "reserve": "Numerar pe care nu vrei să-l investești (fond de urgență). Iese din calcul: ponderile se raportează la "
+               "restul portofoliului. Se scade cel mult numerarul existent.",
+}
+MODEL_ROW_PX = 33     # înălțimea unui rând de tabel în tema aplicației (măsurată), ca să nu rămână un rând gol
+MODEL_STATE_ICON = {mp_calc.STATE_UNDER: "🔵", mp_calc.STATE_OK: "🟢", mp_calc.STATE_OVER: "🟠"}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_model_values():
+    """Conținutul brut al foii `Portofolii_model` (antet + rânduri); None dacă lipsește sau nu poate fi citită."""
+    ws = connect_to_gsheets(mp_calc.SHEET_NAME)
+    if ws is None:
+        return None
+    try:
+        return ws.get_all_values()
+    except gspread.exceptions.GSpreadException as e:
+        logger.warning(f"foaia {mp_calc.SHEET_NAME} nu a putut fi citită: {e}")
+        return None
+
+
+def _model_pct(v, decimals=1):
+    return "N/A" if v is None else f"{format_ro(v * 100, decimals)}%"
+
+
+def _model_signed(v, decimals, suffix=""):
+    text = format_ro(v, decimals)
+    return ("+" if v > 0 and text.strip("0,.") else "") + text + suffix
+
+
+def _model_returns(holdings, model):
+    """Randamente zilnice în lei pe ultimul an pentru pozițiile riscante + activele modelului; None dacă Yahoo nu răspunde.
+    Aceeași sursă și aceleași reguli ca în Diversificare."""
+    risky = holdings[holdings["Class"].isin(div_calc.RISKY_CLASSES)]
+    ccy = {s: div_calc.quote_currency(s) for s in model["Symbol"] if s != mp_calc.BONDS_SYMBOL}
+    ccy.update(zip(risky["Symbol"], risky["Currency"]))
+    try:
+        closes = _diversification_history(tuple(sorted(ccy)))
+        fx_cols = closes[[s for s in LEDGER_FX_SYMBOLS.values() if s in closes.columns]]
+        fx_cols = fx_cols.rename(columns={sym: cur for cur, sym in LEDGER_FX_SYMBOLS.items()})
+        px = div_calc.ron_price_frame(closes[[s for s in ccy if s in closes.columns]], ccy, fx_cols)
+        rets = px.pct_change(fill_method=None)
+        return rets[[c for c in rets.columns if rets[c].notna().sum() >= div_calc.MIN_RISK_OBS]].dropna()
+    except (ValueError, KeyError, requests.RequestException) as e:
+        logger.warning(f"portofolii model, istoric: {e}")
+        return None
+
+
+def _render_model_rebalance(holdings, model, name, res, reserve):
+    """Tabul „Rebalansare”: suma → împărțirea propusă de model, modificabilă → efectul asupra încadrării și riscului."""
+    st.markdown("**Ce face:** modelul propune cum se împart banii, fără vânzări; tu poți schimba orice sumă și vezi efectul. "
+                f"Nu se scrie și nu se tranzacționează nimic. Numerar disponibil în afara rezervei: {format_ro(res['cash'], 0)} RON.")
+    st.markdown("**1. Suma**")
+    with st.form("mp_buy_form"):
+        b1, b2 = st.columns(2)
+        from_cash = b1.number_input("Din numerarul existent (RON)", min_value=0.0, value=0.0, step=1000.0, key="mp_cash")
+        new_money = b2.number_input("Bani noi, din afară (RON)", min_value=0.0, value=0.0, step=1000.0, key="mp_new")
+        go_plan = st.form_submit_button("Propune împărțirea")
+    comps = model["Component"].tolist()
+    field = lambda sym: f"mp_amt_{name}_{sym}"
+    if go_plan:
+        plan, msg = mp_calc.plan_buys(res, from_cash=from_cash, new_money=new_money)
+        if msg:
+            st.session_state.pop("mp_prop", None)
+            st.warning(msg)
+            return
+        # Suma unei componente se împarte între tickerele ei după ponderea din model
+        comp_w = model.groupby("Component")["Weight"].sum()
+        orders = {s: round(plan["orders"].get(c, 0.0) * w / comp_w[c], 2)
+                  for c, s, w in zip(comps, model["Symbol"], model["Weight"])}
+        st.session_state["mp_prop"] = {"model": name, "reserve": reserve, "symbols": list(model["Symbol"]), "weights": list(model["Weight"]),
+                                       "new_money": new_money, "orders": orders, "skipped": plan["skipped"],
+                                       "leftover": plan["leftover"]}
+        for s, v in orders.items():
+            st.session_state[field(s)] = v
+    prop = st.session_state.get("mp_prop")
+    if not prop or prop["model"] != name or prop["reserve"] != reserve or prop["symbols"] != list(model["Symbol"]) \
+            or prop["weights"] != list(model["Weight"]):
+        st.caption("Introdu o sumă și apasă „Propune împărțirea”.")
+        return
+
+    st.markdown("**2. Împărțirea** (propusă de model; schimbă ce vrei, apoi „Recalculează”)")
+    with st.form("mp_amounts_form"):
+        buys = {}
+        for i, (c, s) in enumerate(zip(comps, model["Symbol"])):
+            if i % 2 == 0:
+                cols = st.columns(2)   # câte un rând la două câmpuri: pe telefon rămâne ordinea din model
+            st.session_state.setdefault(field(s), prop["orders"].get(s, 0.0))
+            buys[s] = cols[i % 2].number_input(f"{c}: {s} (RON)", min_value=0.0, step=100.0, key=field(s))
+        st.form_submit_button("Recalculează")
+    if prop["skipped"]:
+        st.caption(f"Propunerea lasă la 0 componentele cu ordin sub minimul de {format_ro(mp_calc.MIN_ORDER_RON, 0)} RON: "
+                   + ", ".join(prop["skipped"]) + ".")
+    if prop["leftover"] > 0.5:
+        st.caption(f"Din suma introdusă, propunerea lasă nefolosiți {format_ro(prop['leftover'], 0)} RON.")
+    small = [s for s, v in buys.items() if 0 < v < mp_calc.MIN_ORDER_RON - 0.5]
+    if small:
+        st.caption(f"ℹ️ Sub minimul tău de {format_ro(mp_calc.MIN_ORDER_RON, 0)} RON pe ordin: {', '.join(small)}.")
+
+    after_h, msg = mp_calc.apply_buys(holdings, model, buys, new_money=prop["new_money"], cash_reserve=reserve)
+    if msg:
+        st.warning(msg)
+        return
+    res2 = mp_calc.compare(after_h, model, cash_reserve=reserve)
+    with st.spinner("Rebalansare: istoricul de preț pentru risc..."):
+        rets = _model_returns(holdings, model)
+    lt = div_calc.load_lookthrough(load_lookthrough_frame())
+    m0, m1, notes = mp_calc.buy_metrics(holdings, after_h, buys, model, lt, rets,
+                                        lambda r: simulation.shrunk_covariance(r)[0], divdeep.summary_metrics)
+    st.markdown("**3. Efectul**")
+    st.markdown(f"Cumperi în total **{format_ro(sum(buys.values()), 0)} RON**. Încadrarea trece de la "
+                f"**{_model_pct(res['fit'])}** la **{_model_pct(res2['fit'])}**.")
+    num = lambda v, d: "N/A" if v is None else format_ro(v, d)
+    sec = lambda m: "N/A" if m["top_sector"] is None else \
+        f"{div_calc.SECTOR_RO.get(m['top_sector'], m['top_sector'])} {_model_pct(m['top_sector_pct'])}"
+    rows = [("Încadrare în model", _model_pct(res["fit"]), _model_pct(res2["fit"])),
+            ("Încadrare pe ticker exact", _model_pct(res["fit_exact"]), _model_pct(res2["fit_exact"])),
+            ("Numerar", _model_pct(m0["cash_pct"]), _model_pct(m1["cash_pct"])),
+            ("Expunere România", _model_pct(m0["ro_pct"]), _model_pct(m1["ro_pct"])),
+            ("Expunere USD", _model_pct(m0["usd_pct"]), _model_pct(m1["usd_pct"])),
+            ("Volatilitate, tot portofoliul", _model_pct(m0["sigma_total"]), _model_pct(m1["sigma_total"])),
+            ("Volatilitate, partea riscantă", _model_pct(m0["sigma"]), _model_pct(m1["sigma"])),
+            ("Emitenți efectivi (1/HHI)", num(m0["n_eff"], 1), num(m1["n_eff"], 1)),
+            ("Raport de diversificare", num(m0["dr"], 2), num(m1["dr"], 2)),
+            ("Pariuri independente", num(m0["enb"], 1), num(m1["enb"], 1)),
+            ("Cel mai mare sector (din acțiuni)", sec(m0), sec(m1))]
+    st.dataframe(pd.DataFrame(rows, columns=["Indicator", "Înainte", "După"]), hide_index=True,
+                 use_container_width=True, height=MODEL_ROW_PX * (len(rows) + 1) + 3)
+    t0, t1 = res["table"], res2["table"]
+    comp_buys = {}
+    for c, s in zip(comps, model["Symbol"]):
+        comp_buys[c] = comp_buys.get(c, 0.0) + buys[s]
+    comp_rows = [{"Componentă": c, "Înainte": _model_pct(a), "După": _model_pct(d), "Țintă": _model_pct(t),
+                  "Cumperi (RON)": format_ro(comp_buys[c], 0)}
+                 for c, a, d, t in zip(t0["Component"], t0["Current"], t1["Current"], t0["Target"])]
+    st.dataframe(pd.DataFrame(comp_rows), hide_index=True, use_container_width=True, height=MODEL_ROW_PX * (len(comp_rows) + 1) + 3)
+    used = after_h.attrs.get("cash_used") or []
+    if used:
+        st.caption("Bani folosiți (întâi banii noi, apoi valuta activului la brokerul lui, leii la urmă): " + "; ".join(
+            f"{b} {c} {format_ro(v, 0)} RON" for b, c, v in sorted(used, key=lambda x: -x[2])) + ".")
+    if rets is None:
+        notes = ["Yahoo nu a trimis istoricul de preț, deci indicatorii de risc sunt N/A."] + \
+                [n for n in notes if not n.startswith("Fără istoric")]
+    for n in notes:
+        st.caption(f"ℹ️ {n}")
+    with st.expander("Ce înseamnă fiecare indicator"):
+        st.markdown(f"- **Încadrare în model:** {MODEL_HELP['fit']}\n"
+                    "- **Numerar, România, USD:** pondere din tot portofoliul, inclusiv rezerva. România = acțiuni "
+                    "românești, titluri de stat și numerarul în lei. USD = valuta de care depinde valoarea, nu cea de "
+                    "cotare; la ETF-uri e aproximativă (MSCI World: ~70%, de verificat pe factsheet).\n"
+                    "- **Volatilitate:** cât oscilează valoarea într-un an, din ultimul an de prețuri. Mai mare = oscilații "
+                    "mai mari. Titlurile de stat și numerarul intră cu 0, deci riscul e puțin subestimat.\n"
+                    "- **Emitenți efectivi:** câte poziții egale ar da aceeași concentrare. Mai mulți = mai puțin concentrat. "
+                    "Un ETF contează ca o singură poziție, deci o cumpărare mare de ETF poate scădea cifra.\n"
+                    "- **Raport de diversificare:** 1 = fără diversificare; mai mare = activele se compensează mai bine.\n"
+                    "- **Pariuri independente:** câte surse de risc diferite ai de fapt.")
+    st.caption("Nu include comisioane, schimb valutar și impozit. Simulare, nu recomandare.")
+
+
+def _missing_prices(symbols):
+    """Tickerele pentru care Yahoo nu dă niciun preț (nici live, nici ultima închidere)."""
+    if not symbols:
+        return []
+    live = get_fast_live_prices(symbols)
+    rest = tuple(sorted(s for s in symbols if not live.get(s)))
+    closes = get_last_closes(rest) if rest else {}
+    return [s for s in rest if not closes.get(s)]
+
+
+def _save_model(name, model, baseline):
+    """Scrie modelul în `Portofolii_model` (doar rândurile lui) și îl recitește. Întoarce (reușit, mesaj).
+    `baseline` = modelul de la care a pornit editarea: dacă foaia s-a schimbat între timp, nu se scrie nimic."""
+    try:
+        ws = connect_to_gsheets(mp_calc.SHEET_NAME)
+        if ws is None:
+            return False, f"Foaia `{mp_calc.SHEET_NAME}` nu e accesibilă; nu s-a salvat nimic."
+        values = ws.get_all_values()
+        current = mp_calc.parse_models(values, portfolio_sheet.cell_number)[0].get(name)
+        if current is None or not mp_calc.same_model(current, baseline):
+            load_model_values.clear()
+            return False, "Modelul s-a schimbat în foaie între timp; nu s-a salvat nimic. Verifică-l și salvează din nou."
+        cells = mp_calc.sheet_cells(values, name, model, now_ro().date())
+        is_date = lambda v: hasattr(v, "isoformat")
+        ws.batch_update([{"range": gspread.utils.rowcol_to_a1(r, c), "values": [[v]]} for r, c, v in cells if not is_date(v)],
+                        value_input_option="RAW")
+        load_model_values.clear()
+        # Data, separat: cu USER_ENTERED foaia o ține ca dată (cu RAW ar rămâne text); restul rămâne RAW, neinterpretat
+        dates = [{"range": gspread.utils.rowcol_to_a1(r, c), "values": [[v.isoformat()]]} for r, c, v in cells if is_date(v)]
+        try:
+            if dates:
+                ws.batch_update(dates, value_input_option="USER_ENTERED")
+        except (gspread.exceptions.GSpreadException, requests.RequestException) as exc:
+            logger.warning("%s, data modificării nescrisă: %s", mp_calc.SHEET_NAME, exc)   # modelul e deja scris corect
+        saved = mp_calc.parse_models(ws.get_all_values(), portfolio_sheet.cell_number)[0].get(name)
+    except ValueError as exc:
+        return False, f"Nu s-a salvat: {exc}"
+    except (gspread.exceptions.GSpreadException, requests.RequestException) as exc:
+        logger.warning("%s, scriere eșuată: %s", mp_calc.SHEET_NAME, exc)
+        load_model_values.clear()
+        return False, "Scrierea în foaie a eșuat (detalii în log). Verifică foaia înainte să încerci din nou."
+    if saved is None or not mp_calc.same_model(saved, model):
+        return False, "S-a scris, dar la recitire modelul din foaie diferă. Verifică foaia."
+    return True, f"„{name}” e salvat în `{mp_calc.SHEET_NAME}` și recitit corect."
+
+
+def _render_model_editor(name, model, sheet_model):
+    """Tabul „Editează modelul”: tickere și ponderi. „Aplică” ține în sesiune; salvarea în foaie cere MODEL_EDIT."""
+    edits = st.session_state.setdefault("mp_edits", {})
+    version = st.session_state.get("mp_editor_version", 0)
+    can_save = (sec_secret("MODEL_EDIT") or "").lower() == "true"
+
+    def finish(level, message):
+        st.session_state["mp_editor_version"] = version + 1      # editorul repornește de la modelul curent
+        st.session_state["mp_editor_msg"] = (level, message)
+        st.rerun()
+
+    st.markdown("**Ce face:** schimbi tickerele și ponderile modelului ales. „Aplică” recalculează toate taburile, doar în "
+                "sesiunea ta; foaia nu se schimbă până nu apeși „Salvează în foaie”.")
+    with st.form("mp_edit_form"):
+        edited = st.data_editor(
+            pd.DataFrame({"Componentă": model["Component"], "Ticker": model["Symbol"], "Pondere %": model["Weight"]}),
+            key=f"mp_editor_{name}_{version}", num_rows="dynamic", hide_index=True, use_container_width=True,
+            column_config={
+                "Componentă": st.column_config.SelectboxColumn(options=mp_calc.COMPONENTS, required=True),
+                "Ticker": st.column_config.TextColumn(help="Simbolul Yahoo, de ex. VWCE.DE. Pentru titluri de stat: TITLURI_RO."),
+                "Pondere %": st.column_config.NumberColumn(min_value=0.0, max_value=100.0, format="%.2f")})
+        apply = st.form_submit_button("Aplică")
+    if apply:
+        new = mp_calc.editor_model(edited[["Componentă", "Ticker", "Pondere %"]].itertuples(index=False, name=None))
+        errors = mp_calc.validate_model(new)
+        if errors:
+            st.warning("Modelul nu a fost aplicat. " + " ".join(errors))
+        else:
+            fresh = sorted(set(new["Symbol"]) - set(sheet_model["Symbol"]) - {mp_calc.BONDS_SYMBOL})
+            missing = _missing_prices(fresh)
+            if mp_calc.same_model(new, sheet_model):
+                edits.pop(name, None)
+                finish("info", "Modelul e identic cu cel din foaie.")
+            edits[name] = new
+            finish("warning" if missing else "info", "Modificările sunt aplicate în sesiune."
+                   + (f" Yahoo nu dă preț pentru {', '.join(missing)}: verifică tickerul." if missing else ""))
+
+    b1, b2, b3 = st.columns(3)
+    if b1.button("Renunță la modificări", key="mp_edit_discard"):
+        edits.pop(name, None)
+        finish("info", "Ai revenit la modelul din foaie.")
+    if name in mp_calc.DEFAULT_MODELS and b2.button("Revino la modelul inițial", key="mp_edit_default"):
+        base = mp_calc.default_model(name)
+        if mp_calc.same_model(base, sheet_model):
+            edits.pop(name, None)
+            finish("info", "Modelul din foaie este chiar cel inițial.")
+        edits[name] = base
+        finish("info", "Modelul inițial e aplicat în sesiune; foaia nu s-a schimbat încă.")
+    if can_save and b3.button("Salvează în foaie", key="mp_edit_save", type="primary", disabled=name not in edits):
+        ok, message = _save_model(name, model, sheet_model)
+        if ok:
+            edits.pop(name, None)
+        finish("success" if ok else "warning", message)
+    level, message = st.session_state.pop("mp_editor_msg", (None, None))
+    if level:
+        {"info": st.info, "warning": st.warning, "success": st.success}[level](message)
+    if not can_save:
+        st.caption("Pe această instanță salvarea în foaie e oprită (cheia `MODEL_EDIT` lipsește din `secrets.toml`); "
+                   "modificările țin cât e deschisă sesiunea.")
+    st.caption("Suma ponderilor trebuie să fie 100%. La un ticker fără istoric în tabelul de referință, randamentele și "
+               "șocul devin N/A. Un model cu totul nou se adaugă direct în foaia `Portofolii_model`.")
+
+
+def render_model_portfolios(holdings):
+    """Secțiunea „Portofolii model”: încadrarea în model, abaterile și împărțirea banilor noi, fără vânzări."""
+    st.subheader("🎯 Portofolii model")
+    if holdings is None or holdings.empty:
+        st.info("Nu există poziții evaluate în lei, deci nu se poate face comparația cu un model.")
+        return
+    sheet_models, problems = mp_calc.parse_models(load_model_values(), portfolio_sheet.cell_number)
+    edits = st.session_state.get("mp_edits", {})
+    models = {n: edits.get(n, m) for n, m in sheet_models.items()}
+    names = list(models)
+    s1, s2 = st.columns(2)
+    name = s1.selectbox("Model", names, key="mp_model",
+                        help="Modelele vin din foaia `Portofolii_model`. Le compari mai jos pe toate.")
+    reserve = s2.number_input("Rezervă de numerar în afara modelului (RON)", min_value=0.0, value=0.0, step=1000.0,
+                              key="mp_reserve", help=MODEL_HELP["reserve"])
+    model = models[name]
+    # Locuri rezervate: dacă un rând ar apărea doar uneori deasupra taburilor, Streamlit le-ar reseta pe primul
+    note_edit, note_reserve = st.empty(), st.empty()
+    if name in edits:
+        note_edit.caption("✏️ Modelul are modificări nesalvate în foaie (tabul „Editează modelul”).")
+    results = {n: mp_calc.compare(holdings, m, cash_reserve=reserve) for n, m in models.items()}
+    res = results[name]
+    if res is None:
+        st.info("După scăderea rezervei nu mai rămâne nimic de comparat cu modelul.")
+        return
+    if reserve > res["reserve"] + 0.5:
+        note_reserve.caption(f"ℹ️ Rezerva depășește numerarul; s-au scăzut {format_ro(res['reserve'], 0)} RON.")
+
+    c1, c2 = st.columns(2)
+    c1.metric("Încadrare în model", _model_pct(res["fit"]), help=MODEL_HELP["fit"])
+    c2.metric("Încadrare pe ticker exact", _model_pct(res["fit_exact"]), help=MODEL_HELP["fit_exact"])
+    d1, d2, d3 = st.columns(3)
+    d1.metric("Randament pe an, 10 ani", _model_pct(mp_calc.reference_return(model, mp_calc.REF_10Y)), help=MODEL_HELP["y10"])
+    d2.metric("Randament pe an, 30 de ani", _model_pct(mp_calc.reference_return(model, mp_calc.REF_30Y)), help=MODEL_HELP["y30"])
+    d3.metric("Șoc ca în 2008", _model_pct(mp_calc.reference_shock(model), 0), help=MODEL_HELP["shock"])
+
+    t_cmp, t_buy, t_all, t_edit = st.tabs(["Actual față de țintă", "Rebalansare", "Toate modelele", "Editează modelul"])
+    table = res["table"]
+    with t_cmp:
+        chart = pd.concat([
+            pd.DataFrame({"Componentă": table["Component"], "Țintă %": table["Target"] * 100, "Acum %": table["Current"] * 100}),
+            pd.DataFrame([{"Componentă": k if k == mp_calc.OUT_NO_SLOT else f"{k} (în afara modelului)", "Țintă %": 0.0, "Acum %": v * 100}
+                          for k, v in res["outside"].items() if v > 0])], ignore_index=True)
+        _div_pair_bar(chart, "Componentă", "Țintă %", "Acum %", "Țintă", "Acum", key="mp_pair")
+        rows = [{"Componentă": r.Component, "Acum": _model_pct(r.Current), "Țintă": _model_pct(r.Target),
+                 "Stare": f"{MODEL_STATE_ICON[r.State]} {r.State}", "Abatere (pp)": _model_signed(r.Gap * 100, 1),
+                 "Abatere (RON)": _model_signed(r.GapRON, 0), "Ce ai": ", ".join(r.Symbols) or "nimic"}
+                for r in table.itertuples(index=False)]
+        for k, v in res["outside"].items():
+            if v > 0:
+                held = res["positions"].loc[res["positions"]["Component"] == k, "Symbol"].tolist()
+                rows.append({"Componentă": k, "Acum": _model_pct(v), "Țintă": "0,0%", "Abatere (pp)": _model_signed(v * 100, 1),
+                             "Abatere (RON)": _model_signed(v * res["base"], 0), "Stare": "⚪ În afara modelului",
+                             "Ce ai": ", ".join(held)})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=MODEL_ROW_PX * (len(rows) + 1) + 3)
+        st.caption(f"Baza de calcul: {format_ro(res['base'], 0)} RON"
+                   + (f" (fără rezerva de {format_ro(res['reserve'], 0)} RON)" if res["reserve"] else "")
+                   + ". Abatere pozitivă = ai mai mult decât ținta. Semnalul 🔵 / 🟠 apare când abaterea trece de 5 pp sau de "
+                     f"25% din țintă, cea mai mică dintre ele ({div_calc.RULE_NOTE}).")
+    with t_buy:
+        _render_model_rebalance(holdings, model, name, res, reserve)
+    with t_all:
+        fit_df = pd.DataFrame([{"Model": n, "Pondere %": r["fit"] * 100} for n, r in results.items()])
+        _div_bar(fit_df, "Model", key="mp_fit_all")
+        st.caption("Încadrarea portofoliului tău în fiecare model, pe componente.")
+        all_rows = [{"Model": n, "Încadrare": _model_pct(results[n]["fit"]),
+                     "10 ani, pe an": _model_pct(mp_calc.reference_return(m, mp_calc.REF_10Y)),
+                     "30 de ani, pe an": _model_pct(mp_calc.reference_return(m, mp_calc.REF_30Y)),
+                     "Șoc 2008": _model_pct(mp_calc.reference_shock(m), 0)} for n, m in models.items()]
+        aw = mp_calc.ALL_WEATHER
+        all_rows.append({"Model": aw["name"], "Încadrare": "–", "10 ani, pe an": _model_pct(aw["y10"]),
+                         "30 de ani, pe an": _model_pct(aw["y30"]), "Șoc 2008": "N/A"})
+        st.dataframe(pd.DataFrame(all_rows), hide_index=True, use_container_width=True, height=MODEL_ROW_PX * (len(all_rows) + 1) + 3)
+        st.markdown(f"**Compoziția modelului „{name}”**")
+        st.dataframe(pd.DataFrame({"Componentă": model["Component"], "Ticker": model["Symbol"],
+                                   "Pondere": [f"{format_ro(w, 1)}%" for w in model["Weight"]]}),
+                     hide_index=True, use_container_width=True, height=MODEL_ROW_PX * (len(model) + 1) + 3)
+    with t_edit:
+        _render_model_editor(name, model, sheet_models[name])
+    st.caption("Randamentele sunt istorice, din indici, în EUR, cu perioade care nu coincid exact; modelele au fost alese "
+               "după ce s-au văzut datele. **Netestat în aplicație**: testul istoric urmează.")
+    problems = problems + res["problems"]
+    if problems:
+        with st.expander(f"⚠️ Portofolii model: date de verificat ({len(problems)})"):
             for p in problems:
                 st.markdown(f"- {p}")
 
@@ -4515,6 +4834,7 @@ def get_cross_asset_correlation():
     """
     Descarcă ETF-urile majore pentru a calcula corelația claselor de active.
     SPY = Acțiuni, TLT = Obligațiuni (20Y+), GLD = Aur, USO = Petrol, UUP = Dolar
+    Întoarce (matricea de corelație, randamentele pe aceeași perioadă).
     Un ETF lipsă sau sub 30 de zile comune → excepție (nu se salvează în cache).
     """
     tickers = {
@@ -4536,7 +4856,7 @@ def get_cross_asset_correlation():
     corr_matrix, days = common_day_correlation(data, min_obs=30)
     if corr_matrix.empty:
         raise ValueError(f"Yahoo: doar {days} zile comune pentru corelațiile Cross-Asset (minimum 30)")
-    return corr_matrix
+    return corr_matrix, cross_asset_calc.period_returns(data)
 
 import pandas_datareader.data as web
 
@@ -4588,15 +4908,11 @@ def get_fred_macro_data():
                 val_curr = col_data.iloc[-1]
                 val_prev = col_data.iloc[-2]
                 
-                if code in ['PAYEMS', macro_calc.FRED_ADP, 'JTSJOL']:
+                if code in ['PAYEMS', macro_calc.FRED_ADP, 'JTSJOL', 'UNRATE', 'FEDFUNDS', 'UMCSENT', macro_calc.FRED_SAHM]:
                     change = val_curr - val_prev
-                    trend = f"{ro(change):+.0f}K"
-                elif code in ['UNRATE', 'FEDFUNDS', 'UMCSENT', macro_calc.FRED_SAHM]:
-                    change = val_curr - val_prev
-                    trend = f"{ro(change):+.2f} pct."
                 else:
                     change = ((val_curr - val_prev) / val_prev) * 100
-                    trend = f"{ro(change):+.2f}%"
+                trend = macro_calc.fred_change_text(code, change)   # K, pp, puncte de indice sau %
                 
                 yoy = yoy_pct(col_data) if code in yoy_codes else None
                     
@@ -10104,11 +10420,18 @@ def main():
         df_pf = ledger_calc.tab_frame(ledger_positions)
         st.markdown("---")
         # Diversificarea: deasupra taburilor pe monedă (foile Portofoliu, Preturi_manuale, Cash; Daniel, 14.12.2026)
+        div_holdings = None
         try:
-            render_diversification()
+            div_holdings = render_diversification()
         except Exception as e:  # o eroare neprevăzută în secțiunea nouă nu oprește restul paginii
             logger.exception("diversificare: %s", e)
             st.warning("Secțiunea „Diversificarea portofoliului” nu a putut fi afișată. Detaliile sunt în log.")
+        st.markdown("---")
+        try:
+            render_model_portfolios(div_holdings)
+        except Exception as e:  # la fel: secțiunea nouă nu oprește restul paginii
+            logger.exception("portofolii model: %s", e)
+            st.warning("Secțiunea „Portofolii model” nu a putut fi afișată. Detaliile sunt în log.")
         st.markdown("---")
 
         if df_pf.empty:
@@ -10608,7 +10931,7 @@ def main():
     # =================================================================
     elif sectiune == "4. Piață Globală":
         st.title("🌐 Pulsul Pieței Globale")
-        st.caption("Date în timp real și macroeconomie instituțională.")
+        st.caption("Date de piață cu întârziere; unele se păstrează până la 6 ore. Seriile macro, la ultima publicare.")
         # Timpul rulării complete (Etapa 5): se scrie la final, ca viteza paginii să se poată măsura.
         # Fără st.fragment aici (09.11, decizia lui Daniel): după o sesiune nouă pe server (telefonul deconectat > 2 min,
         # containerul repornit) clicurile din fragmente se pierd fără mesaj, iar pagina completă rulează în ~3 s cu cache.
@@ -10638,10 +10961,10 @@ def main():
                 logger.warning("Piață Globală credit HYG/IEF: %s", exc)
                 macro_risk_ratio = pd.Series(dtype="float64")
             try:
-                macro_corr = get_cross_asset_correlation()
+                macro_corr, macro_corr_returns = get_cross_asset_correlation()
             except Exception as exc:
                 logger.warning("Piață Globală Cross-Asset: %s", exc)
-                macro_corr = pd.DataFrame()
+                macro_corr, macro_corr_returns = pd.DataFrame(), {}
             try:
                 macro_tickers, macro_data = get_macro_data_visuals()
             except Exception as exc:
@@ -10688,9 +11011,9 @@ def main():
         m_label = mv["label"] or "N/A"
         m_col = {"FAVORABIL": "#3FB950", "MIXT": "#D29922", "DEFAVORABIL": "#F85149"}.get(mv["label"], "#8B949E")
         m_desc = {
-            "FAVORABIL": "Majoritatea pilonilor ponderați (credit, volatilitate, dolar, sectoare, curbă, sentiment) indică un mediu de piață favorabil.",
-            "MIXT": "Pilonii dau semnale contradictorii; mediul de piață nu înclină clar într-o parte.",
-            "DEFAVORABIL": "Majoritatea pilonilor ponderați indică stres: credit în retragere, volatilitate mare sau rotație defensivă.",
+            "FAVORABIL": f"Media ponderată a pilonilor (credit, volatilitate, dolar, sectoare, curbă, sentiment) e de cel puțin {macro_calc.MACRO_FAVORABLE:.0f}.",
+            "MIXT": f"Media ponderată a pilonilor e între {macro_calc.MACRO_ADVERSE:.0f} și {macro_calc.MACRO_FAVORABLE:.0f}.",
+            "DEFAVORABIL": f"Media ponderată a pilonilor e sub {macro_calc.MACRO_ADVERSE:.0f}.",
         }.get(mv["label"], f"Prea puține date: doar {mv['weight_used']}% din ponderi au valori (minimum {macro_calc.MACRO_MIN_WEIGHT}%).")
         m_score_txt = score_ro(m_score)  # o zecimală, tăiat: eticheta vine din pragurile 60/40 (#153)
 
@@ -11013,7 +11336,7 @@ def main():
                     f"{name} Δ 3 luni": None if cs["d3m"] is None else f"{ro(cs['d3m']):+.2f} pp",
                     f"{name} percentila în ~3 ani": None if cs["value"] is None else f"{ro(cs['pctile']):.0f}%"})
         c_st1.metric("VIX / VIX3M", "N/A" if vterm is None else f"{ro(vterm['ratio']):.2f}",
-                     None if vterm is None else state_txt[vterm["state"]], delta_color="off",
+                     None if vterm is None else state_txt[vterm["state"]], delta_color="off", delta_arrow="off",
                      help=MARKET_HELP["vix_term"]
                           + ("" if vterm is None else f"\n\n**Acum:** VIX {ro(vterm['vix']):.2f}, VIX3M {ro(vterm['vix3m']):.2f}, {vterm['date']:%d.%m.%Y}."))
         for col, code, name in ((c_st2, "BAMLH0A0HYM2", "Spread high yield SUA"), (c_st3, "BAMLC0A0CM", "Spread investment grade SUA")):
@@ -11137,7 +11460,7 @@ def main():
             macro_msg = {
                 "creste": "🚨 **RANDAMENTE ÎN CREȘTERE:** peste +25 pb într-o lună. Presiune pe acțiunile de creștere (Tehnologie) și cost mai mare al creditării.",
                 "scade": "🟢 **REDUCERE COST CAPITAL:** peste −25 pb într-o lună. Mediu favorabil acțiunilor și refinanțării datoriilor companiilor.",
-                "stabil": "⚖️ **STABILITATE DOBÂNZI:** sub ±25 pb într-o lună. Piața nu anticipează schimbări majore de politică monetară.",
+                "stabil": "⚖️ **STABILITATE DOBÂNZI:** randamentul s-a mișcat cu cel mult 25 pb într-o lună.",
             }[tnx_trend]
             st.info(f"{macro_msg}\n\n{tnx_txt} Prag orientativ (±25 pb pe o lună), netestat.")
                 
@@ -11293,14 +11616,14 @@ def main():
             with col_c1:
                 st.success("**🏢 Companii Large-Cap (Gigant)**")
                 st.markdown("""
-                * **Performanță optimă:** În medii cu dobânzi **MARI** (Higher for Longer).
-                * **Avantaj:** Rezerve de cash care produc dobândă și rezistență la inflație.
+                * **De obicei**, mai puțin sensibile la dobânzi **mari** (regulă generală, netestată).
+                * **De ce:** multe au rezerve de numerar care produc dobândă și datorii pe termen lung.
                 """)
             with col_c2:
                 st.warning("**🚜 Companii Small-Cap (Mici)**")
                 st.markdown("""
-                * **Performanță optimă:** Când dobânzile încep să **SCADĂ** (Pivot).
-                * **Avantaj:** Accesul la capital ieftin repornește motoarele de creștere și expansiune.
+                * **De obicei**, mai sensibile la dobânzi și ajutate când acestea **scad** (regulă generală, netestată).
+                * **De ce:** depind mai mult de credite, adesea cu dobândă variabilă.
                 """)
         with st.expander("📖 Vezi Minighid de Macroeconomie"):
             st.markdown("""
@@ -11380,8 +11703,9 @@ def main():
                     
             with c_inf1:
                 # Păstrăm logica de determinare a statusului
-                rot_status = "🚀 CREȘTERE (Nasdaq)" if rot_change > 0 else "🏭 VALUE (Dow Jones)"
-                delta_color = "#3FB950" if rot_change > 0 else "#F85149"
+                rot_state = macro_calc.rotation_state(rot_change)   # aceeași bandă ±1,5% ca în mesajul din dreapta
+                rot_status, delta_color = {"nasdaq": ("🚀 CREȘTERE (Nasdaq)", "#3FB950"), "dow": ("🏭 VALUE (Dow Jones)", "#F85149"),
+                                           "echilibru": ("⚖️ ECHILIBRU", "#8B949E")}[rot_state]
                         
                 # Randăm cardul consolidat cu HTML/CSS
                 st.markdown(f"""
@@ -11404,9 +11728,9 @@ def main():
                 """, unsafe_allow_html=True)
                         
             with c_inf2:
-                if rot_change > 1.5:
+                if rot_state == "nasdaq":
                     st.success("🔥 **DOMINANȚĂ TECH:** Într-o lună, Nasdaq a mers mai bine decât Dow Jones cu peste 1,5%: companiile de creștere au condus.")
-                elif rot_change < -1.5:
+                elif rot_state == "dow":
                     st.warning("🛡️ **MOD DEFENSIV:** Într-o lună, Nasdaq a mers mai slab decât Dow Jones cu peste 1,5%: companiile mature au condus.")
                 else:
                     st.info("⚖️ **ECHILIBRU:** Într-o lună, raportul Nasdaq / Dow s-a mișcat cu cel mult 1,5%: niciunul nu conduce clar.")
@@ -11484,43 +11808,21 @@ def main():
                             for lbl, part in (("Cele mai bune", top_3), ("Cele mai slabe", bottom_3))
                             for n, (_, r_) in enumerate(part.iterrows(), 1)}
                     
-                    # 1. Filtrăm doar sectoarele care au crescut REA (pe verde) din TOATĂ piața
-                    sectoare_verzi = df_sectors[df_sectors['Variație %'] > 0]
-                    
-                    # Definim categoriile macro
-                    defensive = ['Utilități', 'Consum de Bază', 'Sănătate', 'Imobiliare']
-                    aggressive = ['Tehnologie', 'Consum Discreționar', 'Comunicații', 'Financiar']
-                    
-                    # 2. Logică Financiară Avansată
-                    top_sector = top_3.iloc[0] # Liderul absolut al perioadei alese
-                    
-                    if len(sectoare_verzi) == 0:
-                        # Dacă absolut totul e pe roșu
-                        st.markdown("<div style='background:rgba(248, 81, 73, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #F85149;'><b>🩸 SELL-OFF GENERAL:</b><br>Niciun sector nu este pe plus în perioada aleasă.</div>", unsafe_allow_html=True)
-                    
-                    elif top_sector['Sector'] == 'Energie' and top_sector['Variație %'] > 1.0 and len(sectoare_verzi) <= 3:
-                        # Dacă energia explodează, iar restul pieței sângerează (Șoc de inflație)
-                        st.markdown("<div style='background:rgba(210, 153, 34, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #D29922;'><b>🛢️ TRADE DE INFLAȚIE (Commodity Shock):</b><br>Energia conduce, cu peste +1%, iar cel mult 3 sectoare sunt pe plus. Tiparul apare uneori la șocuri de inflație sau geopolitice.</div>", unsafe_allow_html=True)
-                    
-                    else:
-                        # --- AICI ESTE MODIFICAREA NOUĂ (FINE-TUNING) ---
-                        # Ne uităm STRICT la cine conduce piața AZI (Top 3 lideri care sunt și pe verde)
-                        lideri_verzi = top_3[top_3['Variație %'] > 0]
-                        
-                        # Numărăm câți lideri sunt agresivi și câți defensivi
-                        def_count = sum(1 for s in lideri_verzi['Sector'] if s in defensive)
-                        agg_count = sum(1 for s in lideri_verzi['Sector'] if s in aggressive)
-                        
-                        # Cine are mai mulți lideri în Top 3 câștigă direcția zilei
-                        if agg_count > def_count:
-                            st.markdown("<div style='background:rgba(63, 185, 80, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #3FB950;'><b>🚀 RISK-ON (Atac):</b><br>Printre primele 3 sectoare, cele agresive sunt mai multe decât cele defensive.</div>", unsafe_allow_html=True)
-                        
-                        elif def_count > agg_count:
-                            st.markdown("<div style='background:rgba(248, 81, 73, 0.15); padding:15px; border-radius:10px; border-left: 5px solid #F85149;'><b>🛡️ RISK-OFF (Apărare):</b><br>Printre primele 3 sectoare, cele defensive sunt mai multe decât cele agresive.</div>", unsafe_allow_html=True)
-                        
-                        else:
-                            # Dacă e 1 la 1 sau 0 la 0
-                            st.markdown("<div style='background:#21262D; padding:15px; border-radius:10px; border-left: 5px solid #8B949E;'><b>🔄 ROTAȚIE MIXTĂ / TRANZIȚIE:</b><br>Printre primele 3 sectoare, cele agresive și cele defensive sunt la egalitate.</div>", unsafe_allow_html=True)
+                    # Eticheta: ciclice − defensive, aceeași diferență ca pilonul „Rotația sectorială” (macro_calc, P7)
+                    sec_band = macro_calc.SECTOR_MAP_BAND_DAY if heat_hz == "Azi" else macro_calc.SECTOR_MAP_BAND_MONTH
+                    sec_read = macro_calc.sector_map_reading(
+                        dict(zip(df_sectors['Sector'], df_sectors['Variație %'] / 100)), sec_band)
+                    sec_title, sec_text, sec_color, sec_bg = {
+                        "risk_on": ("🚀 RISK-ON", "Sectoarele ciclice au mers mai bine decât cele defensive.", "#3FB950", "rgba(63, 185, 80, 0.15)"),
+                        "risk_off": ("🛡️ RISK-OFF", "Sectoarele ciclice au mers mai slab decât cele defensive.", "#F85149", "rgba(248, 81, 73, 0.15)"),
+                        "echilibru": ("⚖️ ECHILIBRU", "Diferența dintre ciclice și defensive e sub prag.", "#8B949E", "rgba(139, 148, 158, 0.15)"),
+                        None: ("N/A", "Eticheta cere toate cele 6 sectoare ciclice și defensive.", "#8B949E", "rgba(139, 148, 158, 0.15)"),
+                    }[sec_read["state"]]
+                    st.markdown(f"<div style='background:{sec_bg}; padding:15px; border-radius:10px; border-left: 5px solid {sec_color};'>"
+                                f"<b>{sec_title}</b><br>{sec_text}<br>{sec_read['detail']} (prag ±{ro(sec_band * 100):.1f} pp)</div>",
+                                unsafe_allow_html=True)
+                    for sec_note in sec_read["notes"]:
+                        st.caption(f"ℹ️ {sec_note}")
                     
                     st.markdown("---")
                     
@@ -11540,8 +11842,8 @@ def main():
                         else:
                             # E "codaș", dar e pe plus -> Săgeată galbenă (neutră)
                             st.write(f"<span style='color:#D29922;'>▲</span> {row['Sector']} <span style='color:#8B949E; font-size:12px;'>({ro(row['Variație %']):+.2f}%)</span>", unsafe_allow_html=True)
-        st.caption("Clasificarea (risk-on / risk-off / rotație / trade de inflație) numără sectoarele agresive și defensive din primele 3 "
-                   "ale perioadei alese. Reguli orientative, netestate; pe „Azi” reflectă o singură ședință.")
+        st.caption("Eticheta = media ciclicelor (Tehnologie, Consum Discreționar, Financiar, Comunicații) − media defensivelor (Utilități, Consum de Bază), "
+                   "ca la pilonul „Rotația sectorială”. Prag: ±0,8 pp pe o lună (pilonul la 60 / 40), ±0,2 pp pe „Azi” (o singură ședință, zgomotos). Orientativ, netestat.")
         # „Radar de Risc Sistemic” (HYG/IEF) a fost scos (05.11, decizia lui Daniel): graficul HYG/IEF cu regula
         # pilonului și spread-urile de credit sunt acum în „Stresul pieței”.
         # =================================================================
@@ -11549,7 +11851,7 @@ def main():
         # =================================================================
         st.markdown("---")
         st.subheader("🕸️ Matricea Cross-Asset (Lichiditate & Refugiu)")
-        st.markdown("Analizează cum interacționează marile clase de active în ultimele 3 luni. Corelațiile neobișnuite trădează mișcările tectonice din economie.")
+        st.markdown("Corelațiile randamentelor zilnice pe ultimele 3 luni între aur, acțiuni, obligațiuni, petrol și dolar (prin ETF-uri): cine s-a mișcat împreună și cine invers.")
 
         with st.spinner("Se construiește matricea quant..."):
             corr_matrix = macro_corr
@@ -11595,33 +11897,14 @@ def main():
                     plot_ro(fig_corr, width='stretch')
                     
                 with c_cross2:
-                    st.markdown("#### 🧠 Radiografia Fluxului Global")
+                    st.markdown("#### 🧠 Ce arată corelațiile")
                     
-                    # AI-ul trage concluzii automate pe baza intersecțiilor critice
-                    try:
-                        spy_tlt = corr_matrix.loc['Acțiuni (SPY)', 'Bonduri (TLT)']
-                        spy_uup = corr_matrix.loc['Acțiuni (SPY)', 'Dolar (UUP)']
-                        gld_uup = corr_matrix.loc['Aur (GLD)', 'Dolar (UUP)']
-                        
-                        # Regula 1: Risc vs Siguranță (SPY vs TLT)
-                        if spy_tlt > 0.4:
-                            st.error(f"🚨 **Șoc Inflaționist:** Acțiunile și Obligațiunile se mișcă împreună (Corelație +{ro(spy_tlt):.2f}). Diversificarea clasică (60/40) nu te protejează. Cash-ul este rege.")
-                        elif spy_tlt < -0.4:
-                            st.success(f"✅ **Piață Normală:** Corelația Acțiuni/Bonduri este negativă ({ro(spy_tlt):.2f}). Banii se mută ordonat între Risc și Siguranță.")
-                        else:
-                            st.warning(f"⚖️ **Tranziție:** Fără direcție clară între Acțiuni și Bonduri ({ro(spy_tlt):.2f}).")
-                        
-                        # Regula 2: Dolarul (Wrecking Ball)
-                        if spy_uup < -0.5:
-                            st.info(f"💵 **Dolarul dictează:** Dolarul puternic lovește acțiunile (Corelație {ro(spy_uup):.2f}). Urmărește moneda americană; dacă ea scade, bursa explodează.")
-                            
-                        # Regula 3: Aurul ca panică pură
-                        if gld_uup > 0.3:
-                            st.warning(f"🥇 **Frică Extremă:** Aurul crește ÎMPREUNĂ cu Dolarul (Corelație {ro(gld_uup):.2f}). Marile fonduri cumpără masiv orice activ de refugiu, ignorând matematica standard.")
-                    except Exception as exc:  # înainte: except: gol
-                        logger.warning("render_portfolio_tab: %s", exc)
+                    corr_msgs = cross_asset_calc.messages(corr_matrix, macro_corr_returns)
+                    for kind_, msg_ in corr_msgs:
+                        {"error": st.error, "success": st.success, "info": st.info, "warning": st.warning}[kind_](msg_)
+                    if not corr_msgs:
                         st.write("Date insuficiente pentru diagnoza automată.")
-                        
+
                     with st.expander("📖 Cum citești matricea?"):
                         st.write("""
                         * **Pătrate portocalii (+0,5 la +1,0):** activele se mișcă împreună. Dacă unul crește, crește și celălalt.
@@ -11644,12 +11927,14 @@ def main():
                 pg_shown["calendar"] = [{"data": f"{r['date']:%d.%m.%Y}", "eveniment": r["label"], "in_days": r["in_days"]}
                                         for r in cal_rows if not fred_cal.is_past(r, now_ro())]
             if not cal_rows:
-                st.info("Nicio publicare urmărită în următoarele zile.")
+                st.info("Nicio publicare urmărită în următoarele zile"
+                        + (", dar calendarul FRED pare incomplet." if fred_cal.fred_incomplete(cal_data, cal_today) else "."))
             else:
                 st_dataframe_aligned(
                     pd.DataFrame([{"Data": f"{r['date']:%d.%m.%Y}", "Ziua": r["weekday"],
                                    "Peste": "azi" if r["in_days"] == 0 else ("mâine" if r["in_days"] == 1 else f"{r['in_days']} zile"),
-                                   "Publicare": r["label"], "Actualizează în tabelul de mai jos": r["updates"]} for r in cal_rows]),
+                                   "Publicare": r["label"], "Actualizează în tabelul de mai jos": r["updates"],
+                                   "Sursă": r["source"]} for r in cal_rows]),
                     hide_index=True, width='stretch',
                     column_config={
                         "Data": st.column_config.Column(help="Ziua publicării în SUA, după calendarul FRED. FRED nu dă ora; "
@@ -11660,10 +11945,19 @@ def main():
                         "Actualizează în tabelul de mai jos": st.column_config.Column(
                             help="Rândurile din „Barometrul Economiei Reale” care primesc valoarea nouă. FRED preia valoarea "
                                  "de obicei în aceeași zi sau a doua zi; tabelul de mai jos are cache."),
+                        "Sursă": st.column_config.Column(
+                            help="FRED = calendarul FRED. Program oficial = data din programul anual al instituției (BLS, BEA, Census, "
+                                 "Fed, ADP, U. Mich), folosită când FRED nu are încă publicarea; o amânare anunțată între timp nu se vede."),
                     })
             st.caption("Sursa: FRED, calendarul publicărilor (releases/dates). Doar ziua, fără oră și fără estimări de consens. "
                        "Deciziile FOMC: calendarul oficial federalreserve.gov (ședințele programate; FRED le listează zilnic). "
                        + (f"Fără dată în interval: {', '.join(cal_missing)}. " if cal_missing else ""))
+            if fred_cal.fred_incomplete(cal_data, cal_today):
+                st.caption("ℹ️ FRED nu are încă încărcat tot calendarul pentru acest interval; publicările urmărite care lipsesc sunt "
+                           "completate din programele oficiale (coloana „Sursă”).")
+                if fred_cal.official_outdated(cal_today):
+                    st.warning("⚠️ Lista programelor oficiale din aplicație nu acoperă tot intervalul: trebuie adăugat anul nou "
+                               "(data/fred_calendar.py, OFFICIAL_RELEASES).")
             if fred_cal.fomc_outdated(cal_today):
                 st.warning("⚠️ Lista ședințelor FOMC din aplicație nu acoperă tot intervalul: trebuie adăugat programul "
                            "nou de pe federalreserve.gov (data/fred_calendar.py, FOMC_DECISIONS).")
@@ -11689,7 +11983,7 @@ def main():
         # =================================================================
         st.markdown("---")
         st.subheader("🏛️ Barometrul Economiei Reale (Date Oficiale FED)")
-        st.markdown("Aceste date dictează politica Rezervei Federale (dobânzile). Piața reacționează violent la publicarea lor (NFP, CPI).")
+        st.markdown("Indicatori lunari oficiali ai economiei SUA (prețuri, muncă, consum, producție), la ultima publicare. Mandatul Fed: prețuri stabile și ocupare maximă.")
         
         with st.spinner("Se interoghează baza de date a Rezervei Federale SUA..."):
             df_macro = get_fred_macro_data()
@@ -11698,13 +11992,10 @@ def main():
                 col_tab, col_ai = st.columns([1.2, 1])
                 
                 with col_tab:
-                    # Stilizare tabel: Evidențiem creșterile/scăderile
-                    def color_macro_trend(val):
-                        if isinstance(val, str):
-                            if '+' in val: return f'color: {DF_UP}; font-weight: bold'
-                            elif '-' in val: return f'color: {DF_DOWN}; font-weight: bold'
-                        return ''
-                    
+                    # Culoarea după sensul economic, nu după semn (P13): șomajul în scădere e verde
+                    tone_css = {"bun": f'color: {DF_UP}; font-weight: bold', "slab": f'color: {DF_DOWN}; font-weight: bold', "neutru": ''}
+                    trend_css = [tone_css[macro_calc.fred_change_tone(c_, v_)] for c_, v_ in zip(df_macro['_simbol'], df_macro['_change_raw'])]
+
                     # Format românesc cu punct la mii; numărătorii (NFP, ADP, JOLTS, retail, locuințe) fără zecimale.
                     # Valorile rămân numerice dedesubt (Styler), deci sortarea pe coloană rămâne corectă.
                     val_cols = ['Valoare Curentă', 'Lună Precedentă']
@@ -11714,12 +12005,13 @@ def main():
                             ro_spec(",.0f" if i in count_rows else ",.2f")(v) for i, v in df_macro[c].items()] for c in val_cols})
                     st_dataframe_aligned(
                         df_macro[['Indicator', 'Valoare Curentă', 'Lună Precedentă', 'Evoluție (MoM)', 'Evoluție (An/An)']].style
-                        .map(color_macro_trend, subset=['Evoluție (MoM)'])
+                        .apply(lambda _col: trend_css, subset=['Evoluție (MoM)'])
                         .format(ro_spec(',.2f'), subset=val_cols)
                         .format(ro_spec(',.0f'), subset=pd.IndexSlice[count_rows, val_cols]),
                         width='stretch', hide_index=True
                     )
                     st.caption("Sursa: Federal Reserve Economic Data (FRED). MoM = față de luna precedentă. An/An = față de aceeași lună a anului trecut; pentru indicii de prețuri, aceasta este rata inflației. "
+                               "Culoarea MoM arată sensul economic: verde = favorabil, roșu = nefavorabil (la prețuri, doar peste +0,2% pe lună la CPI și Core PCE, +0,3% la Core CPI); dobânda Fed nu se colorează. Orientativ, netestat. "
                                "Regula Sahm (FRED SAHMREALTIME): media pe 3 luni a șomajului minus minimul mediilor pe 3 luni din ultimele 12 luni, în pp; de la 0,50 pp semnalul e declanșat.")
                 
                 with col_ai:

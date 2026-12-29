@@ -15,6 +15,7 @@ from datetime import date, datetime
 from analytics import options as opt_calc
 from analytics.options import max_pain
 from analytics.macro import period_return, pillar_credit, credit_sentence, VIX_PANIC
+from analytics.stress import vix_state
 from analytics.decision import SENT_EXTREME, finbert_contribution
 from data.helpers import num, now_ro, ro
 from analytics.technical import regime_hit_rates
@@ -645,7 +646,7 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
     # STRATUL 1: SUPRA-CORELAȚII (BOMBE MACROECONOMICE)
     # =========================================================
     if ok(oil_trend, cpi_change) and oil_trend > 0.05 and cpi_change > 0.2:
-        bullets.append({"icon": "🌪️", "color": "#F85149", "text": f"BUCLA INFLAȚIEI: Petrolul crește violent (+{ro(oil_trend*100):.1f}% într-o lună), iar datele CPI confirmă scumpirile. FED este blocată. Mediu toxic pentru acțiunile de creștere (Growth)."})
+        bullets.append({"icon": "🌪️", "color": "#F85149", "text": f"PETROL ȘI INFLAȚIE: Petrolul a crescut ({ro(oil_trend*100):+.1f}% într-o lună), iar CPI e peste prag ({ro(cpi_change):+.2f}% pe lună)."})
         cross_asset_flags += 1
         
     if ok(cpi_change, unrate_change) and cpi_change > 0.2 and unrate_change > 0:
@@ -662,7 +663,7 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
         cross_asset_flags += 1
 
     if ok(copper_trend, indpro_change) and copper_trend < -0.04 and indpro_change < -0.5:
-        bullets.append({"icon": "📉", "color": "#F85149", "text": "CONTRACȚIE EXTREMĂ: Scăderea cuprului se aliniază cu prăbușirea producției industriale (FRED). Motorul global frânează puternic."})
+        bullets.append({"icon": "📉", "color": "#F85149", "text": f"CUPRU ȘI INDUSTRIE: Cuprul a scăzut ({ro(copper_trend*100):+.1f}% într-o lună), iar producția industrială la fel ({ro(indpro_change):+.2f}% pe lună)."})
         cross_asset_flags += 1
 
     # =========================================================
@@ -672,43 +673,43 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
     if cpi_change is None:
         pass  # CPI indisponibil: fără bullet
     elif cpi_change > 0.2:
-        bullets.append({"icon": "🔥", "color": "#F85149", "text": f"INFLAȚIE (CPI): Accelerare ({ro(cpi_change):+.2f}% pe lună). Prețurile nu cedează, menținând presiunea pe consumatori și pe dobânzile FED."})
+        bullets.append({"icon": "🔥", "color": "#F85149", "text": f"INFLAȚIE (CPI): {ro(cpi_change):+.2f}% pe lună, peste pragul de 0,2%."})
     elif cpi_change <= 0:
-        bullets.append({"icon": "❄️", "color": "#3FB950", "text": f"INFLAȚIE (CPI): Prețuri în scădere sau stagnare ({ro(cpi_change):+.2f}% pe lună). Oferă băncii centrale motive să reducă dobânzile (Dovish)."})
+        bullets.append({"icon": "❄️", "color": "#3FB950", "text": f"INFLAȚIE (CPI): {ro(cpi_change):+.2f}% pe lună, prețuri în scădere ușoară sau stabile."})
     else:
-        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"INFLAȚIE (CPI): Creștere sub control ({ro(cpi_change):+.2f}% pe lună). Prețurile se stabilizează fără șocuri majore."})
+        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"INFLAȚIE (CPI): {ro(cpi_change):+.2f}% pe lună, sub pragul de 0,2%."})
 
     # Piața Muncii
     if not ok(unrate_curr, unrate_change, nfp_change):
         pass  # șomaj sau NFP indisponibil: fără bullet (înainte NFP lipsă = 0 < 50 → „se răcește”)
     elif unrate_change > 0 and nfp_change < 50:
-        bullets.append({"icon": "⚠️", "color": "#D29922", "text": f"PIAȚA MUNCII: Se răcește. Șomajul a crescut la {ro(unrate_curr):.1f}% ({ro(unrate_change):+.2f} pp), iar joburile noi sunt puține ({ro(nfp_change):+.0f}K). Risc de recesiune dacă trendul continuă."})
+        bullets.append({"icon": "⚠️", "color": "#D29922", "text": f"PIAȚA MUNCII: Se răcește. Șomajul a crescut la {ro(unrate_curr):.1f}% ({ro(unrate_change):+.2f} pp), iar joburile noi sunt puține ({ro(nfp_change):+.0f}K)."})
     elif unrate_change > 0 or nfp_change < 50:
         som = "a crescut" if unrate_change > 0 else "a scăzut" if unrate_change < 0 else "a stagnat"
         bullets.append({"icon": "⚖️", "color": "#D29922", "text": f"PIAȚA MUNCII: Semnale mixte. Șomajul {som} la {ro(unrate_curr):.1f}% ({ro(unrate_change):+.2f} pp), iar joburile noi sunt la {ro(nfp_change):+.0f}K."})
     elif nfp_change > 150:
-        bullets.append({"icon": "💪", "color": "#3FB950", "text": f"PIAȚA MUNCII: Robustă (Soft Landing). Crearea a {ro(nfp_change):+.0f}K joburi arată o economie de fier care ignoră dobânzile mari."})
+        bullets.append({"icon": "💪", "color": "#3FB950", "text": f"PIAȚA MUNCII: Solidă. {ro(nfp_change):+.0f}K joburi, șomaj {ro(unrate_curr):.1f}%."})
     else:
-        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"PIAȚA MUNCII: Echilibrată ({ro(nfp_change):+.0f}K joburi adăugate). Angajările sunt la un nivel sustenabil, fără surprize."})
+        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"PIAȚA MUNCII: Echilibrată ({ro(nfp_change):+.0f}K joburi, șomaj {ro(unrate_curr):.1f}%)."})
 
     # Consum
     if retail_change is None:
         pass
     elif retail_change < -0.5:
-        bullets.append({"icon": "🛒", "color": "#F85149", "text": f"CONSUM: Fragil. Vânzările de retail au scăzut ({ro(retail_change):+.2f} pct). Motorul economiei americane dă semne de oboseală."})
+        bullets.append({"icon": "🛒", "color": "#F85149", "text": f"CONSUM: În scădere. Vânzările de retail {ro(retail_change):+.2f}% pe lună."})
     elif retail_change > 0.5:
-        bullets.append({"icon": "🛍️", "color": "#3FB950", "text": f"CONSUM: Puternic. Populația cheltuie masiv ({ro(retail_change):+.2f} pct), ceea ce va susține direct profiturile companiilor."})
+        bullets.append({"icon": "🛍️", "color": "#3FB950", "text": f"CONSUM: În creștere. Vânzările de retail {ro(retail_change):+.2f}% pe lună."})
     else:
-        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"CONSUM: Stabil. Vânzările de retail sunt constante ({ro(retail_change):+.2f} pct). Fără anomalii în comportamentul de cumpărare."})
+        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"CONSUM: Stabil. Vânzările de retail {ro(retail_change):+.2f}% pe lună."})
 
     # Decizia FED (intervalul țintă zilnic, nu media lunară FEDFUNDS)
     fed_rng = "N/A" if fed_target is None else f"{ro(fed_target['low']):.2f}–{ro(fed_target['high']):.2f}%"
     if fed_change is None:
         pass
     elif fed_change < -0.1:
-        bullets.append({"icon": "💸", "color": "#3FB950", "text": f"POLITICA FED: Ciclu de relaxare. Intervalul țintă a scăzut cu {ro(abs(fed_change)):.2f} pp în {fed_target['months']} luni, la {fed_rng}. Banii mai ieftini sunt de obicei un sprijin pentru acțiuni."})
+        bullets.append({"icon": "💸", "color": "#3FB950", "text": f"POLITICA FED: Dobândă redusă. Intervalul țintă a scăzut cu {ro(abs(fed_change)):.2f} pp în {fed_target['months']} luni, la {fed_rng}."})
     elif fed_change > 0.1:
-        bullets.append({"icon": "🏦", "color": "#F85149", "text": f"POLITICA FED: Restrictivă. Intervalul țintă a crescut cu {ro(fed_change):.2f} pp în {fed_target['months']} luni, la {fed_rng}. Dobânzile mari atrag capitalul dinspre acțiuni spre depozite și obligațiuni."})
+        bullets.append({"icon": "🏦", "color": "#F85149", "text": f"POLITICA FED: Dobândă crescută. Intervalul țintă a crescut cu {ro(fed_change):.2f} pp în {fed_target['months']} luni, la {fed_rng}."})
     else:
         bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"POLITICA FED: Dobânda menținută. Intervalul țintă e neschimbat de {fed_target['months']} luni, la {fed_rng}."})
 
@@ -716,14 +717,20 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
     # STRATUL 3: PIAȚA FINANCIARĂ (Dolar, Petrol, Cupru, Opțiuni)
     # =========================================================
     
+    # Corelația SPY/UUP pe 3 luni (aceeași ca în pilonul „Dolar”); lipsă → propoziția nu apare
+    try:
+        spy_uup = float(corr_matrix.loc['Acțiuni (SPY)', 'Dolar (UUP)'])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        spy_uup = None
+    dxy_tail = f" Corelația cu S&P 500 pe 3 luni: {ro(spy_uup):+.2f}." if spy_uup is not None and np.isfinite(spy_uup) else ""
     if dxy_trend is None:
         pass
     elif dxy_trend > 0.015:   # și când regula aur + dolar s-a declanșat: înainte cădea pe „Consolidare … neutru”
-        bullets.append({"icon": "💵", "color": "#F85149", "text": f"DOLAR: Puternic (+{ro(dxy_trend*100):.1f}% într-o lună). Moneda americană acționează ca un obstacol major pentru S&P 500."})
+        bullets.append({"icon": "💵", "color": "#8B949E", "text": f"DOLAR: În creștere ({ro(dxy_trend*100):+.1f}% într-o lună).{dxy_tail}"})
     elif dxy_trend < -0.015:
-        bullets.append({"icon": "💸", "color": "#3FB950", "text": f"DOLAR: Slab (-{ro(abs(dxy_trend)*100):.1f}%). Oferă o fereastră de oportunitate masivă pentru piețele globale și cripto."})
+        bullets.append({"icon": "💸", "color": "#3FB950", "text": f"DOLAR: În scădere ({ro(dxy_trend*100):+.1f}% într-o lună).{dxy_tail}"})
     else:
-        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"DOLAR: Consolidare ({ro(dxy_trend*100):+.1f}%). Valuta se tranzacționează în interval neutru."})
+        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"DOLAR: Stabil ({ro(dxy_trend*100):+.1f}% într-o lună).{dxy_tail}"})
 
     if oil_trend is None:
         pass
@@ -731,20 +738,20 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
         bullets.append({
             "icon": "🛢️", 
             "color": "#F85149", # Schimbăm în Roșu (era Galben) pentru că +40% e critic
-            "text": f"ȘOC PETROLIER: Țițeiul a urcat cu {ro(oil_trend*100):+.1f}% într-o lună. Această creștere violentă a costurilor la energie va pune o presiune imensă pe inflație și va forța FED-ul să rămână Hawkish."
+            "text": f"PETROL: Creștere mare ({ro(oil_trend*100):+.1f}% într-o lună). Poate împinge inflația în sus."
         })
     elif oil_trend < -0.06:
         bullets.append({
             "icon": "⛽", 
             "color": "#3FB950", 
-            "text": f"RELAXARE ENERGETICĂ: Petrolul scade cu {ro(oil_trend*100):.1f}% într-o lună. Este un semnal puternic de dezinflație care ajută marjele de profit ale companiilor."
+            "text": f"PETROL: Scădere mare ({ro(oil_trend*100):+.1f}% într-o lună). Poate reduce presiunea pe inflație."
         })
     else:
         # Mesajul de stabilitate apare DOAR dacă variația e mică
         bullets.append({
             "icon": "⚖️", 
             "color": "#8B949E", 
-            "text": f"PETROL: Preț stabil ({ro(oil_trend*100):+.1f}% într-o lună). Sectorul energetic nu prezintă șocuri imediate pe lanțul global."
+            "text": f"PETROL: Preț stabil ({ro(oil_trend*100):+.1f}% într-o lună)."
         })
 
     # Concluzia despre credit vine din pilonul „Piața de credit” (HYG/IEF față de media pe 50 de ședințe), nu din curbă:
@@ -758,19 +765,16 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
                             "color": "#F85149" if credit_p["score"] == 0 else "#3FB950" if credit_p["score"] == 100 else "#8B949E",
                             "text": f"OBLIGAȚIUNI: {credit_txt}"})
     elif yield_spread < 0:
-        bullets.append({"icon": "🚨", "color": "#F85149", "text": f"OBLIGAȚIUNI: Curba 10Y-3M rămâne inversată ({ro(yield_spread):.2f}). Semnalul istoric de recesiune este în continuare aprins.{credit_tail}"})
+        bullets.append({"icon": "🚨", "color": "#F85149", "text": f"OBLIGAȚIUNI: Curba 10 ani − 3 luni e inversată ({ro(yield_spread):+.2f} pp). În trecut, inversarea a precedat adesea recesiunile SUA.{credit_tail}"})
     else:
         curve_col = "#D29922" if credit_p["score"] == 0 else "#3FB950"  # curbă normală, dar credit în retragere = semnal mixt
-        bullets.append({"icon": "📈", "color": curve_col, "text": f"OBLIGAȚIUNI: Curba dobânzilor e normală ({ro(yield_spread):.2f}).{credit_tail}"})
+        bullets.append({"icon": "📈", "color": curve_col, "text": f"OBLIGAȚIUNI: Curba 10 ani − 3 luni e pozitivă ({ro(yield_spread):+.2f} pp).{credit_tail}"})
 
-    if vix_val is None:
-        pass  # VIX indisponibil: fără bullet
-    elif vix_val > 22:
-        bullets.append({"icon": "⚡", "color": "#F85149", "text": f"VIX (OPȚIUNI): Panică ({ro(vix_val):.1f}). Cererea pentru contracte Put explodează. Volatilitatea e la putere."})
-    elif vix_val < 14:
-        bullets.append({"icon": "🧘", "color": "#3FB950", "text": f"VIX (OPȚIUNI): Liniște absolută ({ro(vix_val):.1f}). Piața e calmă, dar favorizează apariția unor „Black Swans”."})
-    else:
-        bullets.append({"icon": "⚖️", "color": "#8B949E", "text": f"VIX (OPȚIUNI): Moderație ({ro(vix_val):.1f}). Investitorii nu evaluează riscuri imediate majore."})
+    vix_lbl = vix_state(vix_val)   # aceleași benzi ca în cardul „VIX azi” (analytics/stress.py); None = fără bullet
+    if vix_lbl is not None:
+        icon, color = {"calm": ("🧘", "#3FB950"), "normal": ("⚖️", "#8B949E"), "tensiune": ("⚠️", "#D29922"),
+                       "frică": ("⚡", "#F85149")}[vix_lbl]
+        bullets.append({"icon": icon, "color": color, "text": f"VIX: {vix_lbl} ({ro(vix_val):.1f})."})
 
     # =========================================================
     # SORTARE (Sistem Profesional de Prioritizare Vizuală)

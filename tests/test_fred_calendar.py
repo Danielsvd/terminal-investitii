@@ -5,7 +5,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from data.fred_calendar import (CALENDAR_DAYS, FOMC_DECISIONS, FOMC_LABEL, TRACKED, all_release_names, error_text,
-                                RELEASE_TIMES, fomc_in_window, fomc_outdated, is_past, upcoming, window)
+                                RELEASE_TIMES, fomc_in_window, fomc_outdated, is_past, upcoming, window,
+                                OFFICIAL_RELEASES, SOURCE_FRED, SOURCE_OFFICIAL, fred_incomplete, official_outdated)
 
 TODAY = date(2026, 11, 5)   # joi
 
@@ -128,3 +129,50 @@ def test_publicarea_a_trecut(key, day, now, past):
 
 def test_fiecare_publicare_are_ora():
     assert set(RELEASE_TIMES) == {t[0] for t in TRACKED} | {"fomc"}
+
+
+# --- P14 (27.12.2026): FRED fără calendarul 2027 -----------------------------------------------------------------
+
+DEC27 = date(2026, 12, 27)
+# numărul de publicări pe zi din răspunsul real al FRED, rulat de Daniel pe 27.12.2026
+FRED_COUNTS = {"2026-12-27": 3, "2026-12-28": 37, "2026-12-29": 36, "2026-12-30": 38, "2026-12-31": 36, "2027-01-01": 2,
+               "2027-01-02": 1, "2027-01-03": 1, "2027-01-04": 1, "2027-01-05": 2, "2027-01-06": 1, "2027-01-07": 5,
+               "2027-01-08": 1, "2027-01-09": 1}
+
+
+def _fred(counts):
+    return [{"release_name": f"zilnica {i}", "date": d} for d, n in counts.items() for i in range(n)]
+
+
+def test_raspunsul_din_27_12_e_completat():
+    rows, missing = upcoming(_fred(FRED_COUNTS), DEC27)
+    assert [(r["date"], r["key"], r["source"]) for r in rows] == [
+        (date(2027, 1, 5), "jolts", SOURCE_OFFICIAL), (date(2027, 1, 6), "adp", SOURCE_OFFICIAL),
+        (date(2027, 1, 8), "nfp", SOURCE_OFFICIAL), (date(2027, 1, 8), "umich", SOURCE_OFFICIAL)]
+    assert "Piața muncii (NFP, șomaj)" not in missing and "Inflația CPI" in missing      # CPI: 13.01, după interval
+    assert fred_incomplete(_fred(FRED_COUNTS), DEC27)
+
+
+def test_data_fred_are_prioritate():
+    # amânare: FRED mută NFP de pe 08.01 pe 09.01 → rămâne doar data FRED
+    data = _fred(FRED_COUNTS) + [{"release_name": "Employment Situation", "date": "2027-01-09"}]
+    rows, _ = upcoming(data, DEC27)
+    assert [(r["date"], r["source"]) for r in rows if r["key"] == "nfp"] == [(date(2027, 1, 9), SOURCE_FRED)]
+
+
+def test_calendar_incomplet_sau_doar_sarbatori():
+    full = {f"2026-12-{d:02d}": 37 for d in range(14, 28)}
+    assert not fred_incomplete(_fred(full), date(2026, 12, 14))
+    assert not fred_incomplete(_fred(full | {"2026-12-24": 5, "2026-12-25": 2}), date(2026, 12, 14))   # două zile libere
+    assert fred_incomplete(_fred(full | {"2026-12-23": 5, "2026-12-24": 5, "2026-12-25": 2}), date(2026, 12, 14))
+    assert fred_incomplete(None, date(2026, 12, 14))
+
+
+def test_programele_oficiale_2027():
+    assert set(OFFICIAL_RELEASES) == {t[0] for t in TRACKED}
+    for key, dates in OFFICIAL_RELEASES.items():
+        assert list(dates) == sorted(set(dates)) and all(d.year == 2027 and d.weekday() < 5 for d in dates), key
+        assert len(dates) == (24 if key == "umich" else 12), key
+    assert all(d.weekday() == 4 for d in OFFICIAL_RELEASES["nfp"])                       # NFP: vineri
+    assert [d for d in OFFICIAL_RELEASES["umich"] if d.weekday() != 4] == [date(2027, 3, 25)]   # singura joi
+    assert not official_outdated(date(2027, 12, 18)) and official_outdated(date(2027, 12, 19))
