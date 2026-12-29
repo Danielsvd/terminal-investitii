@@ -1175,13 +1175,31 @@ def main():
             assert str(fit.value) not in ("N/A", "0,0%"), f"Portofolii model: încadrare {fit.value}"
             assert any("Portofolii model: date de verificat" in str(e.label) for e in at.expander), "modelul invalid nu e semnalat"
             at.number_input(key="mp_new").set_value(20000.0)
-            next(b for b in at.button if b.label == "Calculează").click()
+            next(b for b in at.button if b.label == "Propune împărțirea").click()
             at.run()
             check(at, "3. Portofoliu, rebalansare pe model")
-            buys = next((d.value for d in at.dataframe if "Ticker în model" in getattr(d.value, "columns", [])), None)
-            assert buys is not None and any(v != "0" for v in buys["Sumă (RON)"]), "Portofolii model: lipsesc sumele"
-            print("Portofolii model:", str(fit.value), [str(m.value) for m in at.markdown if "Încadrarea trece" in str(m.value)],
-                  dict(zip(buys["Componentă"], buys["Sumă (RON)"])))
+
+            def effect():
+                t = next((d.value for d in at.dataframe if list(getattr(d.value, "columns", [])) ==
+                          ["Indicator", "Înainte", "După"]), None)
+                assert t is not None and len(t) == 11, "Rebalansare: lipsește tabelul înainte/după"
+                return t.set_index("Indicator")
+
+            eff = effect()
+            assert at.number_input(key="mp_amt_Al meu_TVBETETF.RO").value == 20000.0, "propunerea nu a completat câmpul"
+            assert eff.loc["Volatilitate, tot portofoliul", "După"] != "N/A", dict(eff["După"])
+            assert eff.loc["Cel mai mare sector (din acțiuni)", "După"] == "N/A", "sector calculat fără defalcarea ETF-ului"
+            print("Rebalansare:", eff["Înainte"].to_dict(), eff["După"].to_dict())
+            # suma schimbată de utilizator: jumătate, apoi peste disponibil
+            at.number_input(key="mp_amt_Al meu_TVBETETF.RO").set_value(10000.0)
+            next(b for b in at.button if b.label == "Recalculează").click()
+            at.run()
+            check(at, "3. Portofoliu, sumă schimbată")
+            assert effect().loc["Numerar", "După"] != eff.loc["Numerar", "După"], "suma schimbată nu are efect"
+            at.number_input(key="mp_amt_Al meu_TVBETETF.RO").set_value(9e9)
+            next(b for b in at.button if b.label == "Recalculează").click()
+            at.run()
+            assert any("disponibili" in str(w.value) for w in at.warning), "suma peste disponibil nu e refuzată"
             at.selectbox(key="mp_model").set_value("Dinamic").run()
             check(at, "3. Portofoliu, alt model")
             y10 = next(m for m in at.metric if m.label == "Randament pe an, 10 ani")

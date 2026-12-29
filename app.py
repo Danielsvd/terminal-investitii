@@ -3990,6 +3990,134 @@ def _model_signed(v, decimals, suffix=""):
     return ("+" if v > 0 and text.strip("0,.") else "") + text + suffix
 
 
+def _model_returns(holdings, model):
+    """Randamente zilnice în lei pe ultimul an pentru pozițiile riscante + activele modelului; None dacă Yahoo nu răspunde.
+    Aceeași sursă și aceleași reguli ca în Diversificare."""
+    risky = holdings[holdings["Class"].isin(div_calc.RISKY_CLASSES)]
+    ccy = {s: div_calc.quote_currency(s) for s in model["Symbol"] if s != mp_calc.BONDS_SYMBOL}
+    ccy.update(zip(risky["Symbol"], risky["Currency"]))
+    try:
+        closes = _diversification_history(tuple(sorted(ccy)))
+        fx_cols = closes[[s for s in LEDGER_FX_SYMBOLS.values() if s in closes.columns]]
+        fx_cols = fx_cols.rename(columns={sym: cur for cur, sym in LEDGER_FX_SYMBOLS.items()})
+        px = div_calc.ron_price_frame(closes[[s for s in ccy if s in closes.columns]], ccy, fx_cols)
+        rets = px.pct_change(fill_method=None)
+        return rets[[c for c in rets.columns if rets[c].notna().sum() >= div_calc.MIN_RISK_OBS]].dropna()
+    except (ValueError, KeyError, requests.RequestException) as e:
+        logger.warning(f"portofolii model, istoric: {e}")
+        return None
+
+
+def _render_model_rebalance(holdings, model, name, res, reserve):
+    """Tabul „Rebalansare”: suma → împărțirea propusă de model, modificabilă → efectul asupra încadrării și riscului."""
+    st.markdown("**Ce face:** modelul propune cum se împart banii, fără vânzări; tu poți schimba orice sumă și vezi efectul. "
+                f"Nu se scrie și nu se tranzacționează nimic. Numerar disponibil în afara rezervei: {format_ro(res['cash'], 0)} RON.")
+    st.markdown("**1. Suma**")
+    with st.form("mp_buy_form"):
+        b1, b2 = st.columns(2)
+        from_cash = b1.number_input("Din numerarul existent (RON)", min_value=0.0, value=0.0, step=1000.0, key="mp_cash")
+        new_money = b2.number_input("Bani noi, din afară (RON)", min_value=0.0, value=0.0, step=1000.0, key="mp_new")
+        go_plan = st.form_submit_button("Propune împărțirea")
+    comps = model["Component"].tolist()
+    field = lambda sym: f"mp_amt_{name}_{sym}"
+    if go_plan:
+        plan, msg = mp_calc.plan_buys(res, from_cash=from_cash, new_money=new_money)
+        if msg:
+            st.session_state.pop("mp_prop", None)
+            st.warning(msg)
+            return
+        # Suma unei componente se împarte între tickerele ei după ponderea din model
+        comp_w = model.groupby("Component")["Weight"].sum()
+        orders = {s: round(plan["orders"].get(c, 0.0) * w / comp_w[c], 2)
+                  for c, s, w in zip(comps, model["Symbol"], model["Weight"])}
+        st.session_state["mp_prop"] = {"model": name, "reserve": reserve, "symbols": list(model["Symbol"]),
+                                       "new_money": new_money, "orders": orders, "skipped": plan["skipped"],
+                                       "leftover": plan["leftover"]}
+        for s, v in orders.items():
+            st.session_state[field(s)] = v
+    prop = st.session_state.get("mp_prop")
+    if not prop or prop["model"] != name or prop["reserve"] != reserve or prop["symbols"] != list(model["Symbol"]):
+        st.caption("Introdu o sumă și apasă „Propune împărțirea”.")
+        return
+
+    st.markdown("**2. Împărțirea** (propusă de model; schimbă ce vrei, apoi „Recalculează”)")
+    with st.form("mp_amounts_form"):
+        buys = {}
+        for i, (c, s) in enumerate(zip(comps, model["Symbol"])):
+            if i % 2 == 0:
+                cols = st.columns(2)   # câte un rând la două câmpuri: pe telefon rămâne ordinea din model
+            st.session_state.setdefault(field(s), prop["orders"].get(s, 0.0))
+            buys[s] = cols[i % 2].number_input(f"{c}: {s} (RON)", min_value=0.0, step=100.0, key=field(s))
+        st.form_submit_button("Recalculează")
+    if prop["skipped"]:
+        st.caption(f"Propunerea lasă la 0 componentele cu ordin sub minimul de {format_ro(mp_calc.MIN_ORDER_RON, 0)} RON: "
+                   + ", ".join(prop["skipped"]) + ".")
+    if prop["leftover"] > 0.5:
+        st.caption(f"Din suma introdusă, propunerea lasă nefolosiți {format_ro(prop['leftover'], 0)} RON.")
+    small = [s for s, v in buys.items() if 0 < v < mp_calc.MIN_ORDER_RON - 0.5]
+    if small:
+        st.caption(f"ℹ️ Sub minimul tău de {format_ro(mp_calc.MIN_ORDER_RON, 0)} RON pe ordin: {', '.join(small)}.")
+
+    after_h, msg = mp_calc.apply_buys(holdings, model, buys, new_money=prop["new_money"], cash_reserve=reserve)
+    if msg:
+        st.warning(msg)
+        return
+    res2 = mp_calc.compare(after_h, model, cash_reserve=reserve)
+    with st.spinner("Rebalansare: istoricul de preț pentru risc..."):
+        rets = _model_returns(holdings, model)
+    lt = div_calc.load_lookthrough(load_lookthrough_frame())
+    m0, m1, notes = mp_calc.buy_metrics(holdings, after_h, buys, model, lt, rets,
+                                        lambda r: simulation.shrunk_covariance(r)[0], divdeep.summary_metrics)
+    st.markdown("**3. Efectul**")
+    st.markdown(f"Cumperi în total **{format_ro(sum(buys.values()), 0)} RON**. Încadrarea trece de la "
+                f"**{_model_pct(res['fit'])}** la **{_model_pct(res2['fit'])}**.")
+    num = lambda v, d: "N/A" if v is None else format_ro(v, d)
+    sec = lambda m: "N/A" if m["top_sector"] is None else \
+        f"{div_calc.SECTOR_RO.get(m['top_sector'], m['top_sector'])} {_model_pct(m['top_sector_pct'])}"
+    rows = [("Încadrare în model", _model_pct(res["fit"]), _model_pct(res2["fit"])),
+            ("Încadrare pe ticker exact", _model_pct(res["fit_exact"]), _model_pct(res2["fit_exact"])),
+            ("Numerar", _model_pct(m0["cash_pct"]), _model_pct(m1["cash_pct"])),
+            ("Expunere România", _model_pct(m0["ro_pct"]), _model_pct(m1["ro_pct"])),
+            ("Expunere USD", _model_pct(m0["usd_pct"]), _model_pct(m1["usd_pct"])),
+            ("Volatilitate, tot portofoliul", _model_pct(m0["sigma_total"]), _model_pct(m1["sigma_total"])),
+            ("Volatilitate, partea riscantă", _model_pct(m0["sigma"]), _model_pct(m1["sigma"])),
+            ("Emitenți efectivi (1/HHI)", num(m0["n_eff"], 1), num(m1["n_eff"], 1)),
+            ("Raport de diversificare", num(m0["dr"], 2), num(m1["dr"], 2)),
+            ("Pariuri independente", num(m0["enb"], 1), num(m1["enb"], 1)),
+            ("Cel mai mare sector (din acțiuni)", sec(m0), sec(m1))]
+    st.dataframe(pd.DataFrame(rows, columns=["Indicator", "Înainte", "După"]), hide_index=True,
+                 use_container_width=True, height=35 * (len(rows) + 1) + 3)
+    t0, t1 = res["table"], res2["table"]
+    comp_buys = {}
+    for c, s in zip(comps, model["Symbol"]):
+        comp_buys[c] = comp_buys.get(c, 0.0) + buys[s]
+    comp_rows = [{"Componentă": c, "Înainte": _model_pct(a), "După": _model_pct(d), "Țintă": _model_pct(t),
+                  "Cumperi (RON)": format_ro(comp_buys[c], 0)}
+                 for c, a, d, t in zip(t0["Component"], t0["Current"], t1["Current"], t0["Target"])]
+    st.dataframe(pd.DataFrame(comp_rows), hide_index=True, use_container_width=True, height=35 * (len(comp_rows) + 1) + 3)
+    used = after_h.attrs.get("cash_used") or []
+    if used:
+        st.caption("Bani folosiți (întâi banii noi, apoi valuta activului la brokerul lui, leii la urmă): " + "; ".join(
+            f"{b} {c} {format_ro(v, 0)} RON" for b, c, v in sorted(used, key=lambda x: -x[2])) + ".")
+    if rets is None:
+        notes = ["Yahoo nu a trimis istoricul de preț, deci indicatorii de risc sunt N/A."] + \
+                [n for n in notes if not n.startswith("Fără istoric")]
+    for n in notes:
+        st.caption(f"ℹ️ {n}")
+    with st.expander("Ce înseamnă fiecare indicator"):
+        st.markdown(f"- **Încadrare în model:** {MODEL_HELP['fit']}\n"
+                    "- **Numerar, România, USD:** pondere din tot portofoliul, inclusiv rezerva. România = acțiuni "
+                    "românești, titluri de stat și numerarul în lei. USD = valuta de care depinde valoarea, nu cea de "
+                    "cotare; la ETF-uri e aproximativă (MSCI World: ~70%, de verificat pe factsheet).\n"
+                    "- **Volatilitate:** cât oscilează valoarea într-un an, din ultimul an de prețuri. Mai mare = oscilații "
+                    "mai mari. Titlurile de stat și numerarul intră cu 0, deci riscul e puțin subestimat.\n"
+                    "- **Emitenți efectivi:** câte poziții egale ar da aceeași concentrare. Mai mulți = mai puțin concentrat. "
+                    "Un ETF contează ca o singură poziție, deci o cumpărare mare de ETF poate scădea cifra.\n"
+                    "- **Raport de diversificare:** 1 = fără diversificare; mai mare = activele se compensează mai bine.\n"
+                    "- **Pariuri independente:** câte surse de risc diferite ai de fapt.")
+    st.caption("Nu include comisioane, schimb valutar și impozit. Simulare, nu recomandare.")
+
+
 def render_model_portfolios(holdings):
     """Secțiunea „Portofolii model”: încadrarea în model, abaterile și împărțirea banilor noi, fără vânzări."""
     st.subheader("🎯 Portofolii model")
@@ -4044,33 +4172,7 @@ def render_model_portfolios(holdings):
                    + ". Abatere pozitivă = ai mai mult decât ținta. Semnalul 🔵 / 🟠 apare când abaterea trece de 5 pp sau de "
                      f"25% din țintă, cea mai mică dintre ele ({div_calc.RULE_NOTE}).")
     with t_buy:
-        st.markdown("**Ce face:** împarte banii către componentele aflate sub țintă, fără vânzări. Nu se scrie și nu se "
-                    f"tranzacționează nimic. Numerar disponibil în afara rezervei: {format_ro(res['cash'], 0)} RON.")
-        with st.form("mp_buy_form"):
-            b1, b2 = st.columns(2)
-            from_cash = b1.number_input("Din numerarul existent (RON)", min_value=0.0, value=0.0, step=1000.0, key="mp_cash")
-            new_money = b2.number_input("Bani noi, din afară (RON)", min_value=0.0, value=0.0, step=1000.0, key="mp_new")
-            go_buy = st.form_submit_button("Calculează")
-        if not go_buy:
-            st.caption("Introdu o sumă și apasă „Calculează”.")
-        else:
-            plan, msg = mp_calc.plan_buys(res, from_cash=from_cash, new_money=new_money)
-            if msg:
-                st.warning(msg)
-            else:
-                tickers = model.groupby("Component")["Symbol"].agg(", ".join).to_dict()
-                buy_rows = [{"Componentă": c, "Ticker în model": tickers[c], "Sumă (RON)": format_ro(plan["orders"].get(c, 0.0), 0),
-                             "Înainte": _model_pct(cur), "După": _model_pct(plan["after"][c]), "Țintă": _model_pct(tgt)}
-                            for c, cur, tgt in zip(table["Component"], table["Current"], table["Target"])]
-                st.markdown(f"**Încadrarea trece de la {_model_pct(res['fit'])} la {_model_pct(plan['fit_after'])}.**")
-                st.dataframe(pd.DataFrame(buy_rows), hide_index=True, use_container_width=True, height=35 * (len(buy_rows) + 1) + 3)
-                if plan["skipped"]:
-                    st.caption(f"Sub minimul de {format_ro(mp_calc.MIN_ORDER_RON, 0)} RON pe ordin, deci fără sumă acum: "
-                               + ", ".join(plan["skipped"]) + ".")
-                if plan["leftover"] > 0.5:
-                    st.caption(f"Rămân nefolosiți {format_ro(plan['leftover'], 0)} RON.")
-        st.caption("Împărțire proporțională cu lipsa fiecărei componente. Nu include comisioane, schimb valutar și impozit. "
-                   "Simulare, nu recomandare.")
+        _render_model_rebalance(holdings, model, name, res, reserve)
     with t_all:
         fit_df = pd.DataFrame([{"Model": n, "Pondere %": r["fit"] * 100} for n, r in results.items()])
         _div_bar(fit_df, "Model", key="mp_fit_all")

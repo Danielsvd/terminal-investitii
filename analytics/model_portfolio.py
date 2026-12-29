@@ -360,3 +360,147 @@ def plan_buys(comparison, from_cash=0.0, new_money=0.0, min_order=MIN_ORDER_RON)
     fit_after = sum(min(after[c], targets[c]) for c in targets)
     return {"orders": orders, "used": used, "leftover": amount - used, "base": base, "after": after,
             "fit_after": fit_after, "skipped": [c for c in need if c not in orders]}, None
+
+
+# =====================================================================================================================
+# 4. Efectul cumpărărilor (Simulatorul din Diversificare, extins la toate activele modelului; 29.12.2026)
+# =====================================================================================================================
+NEW_MONEY_LABEL = "Bani noi"
+BONDS_SIM_LABEL = "Titluri RO (simulat)"
+SUM_TOLERANCE = 0.05      # RON, pentru rotunjirea sumelor propuse la bani
+RISK_KEYS = ("sigma", "sigma_total", "dr", "enb")
+
+# Valuta de care depinde valoarea ETF-urilor fără defalcare în data/etf_lookthrough.csv. Fără ea, summary_metrics ar
+# lua valuta de cotare (EUR) și ar subestima expunerea pe dolar. PROXY: World ~70% SUA, de verificat pe factsheet.
+MODEL_CURRENCY = {
+    "EUNL.DE": {"USD": 0.70, "Alte valute dezvoltate": 0.30},
+    "SXR8.DE": {"USD": 1.0},
+    "XD9U.DE": {"USD": 1.0},
+    "SXRV.DE": {"USD": 1.0},
+    "ZPRV.DE": {"USD": 1.0},
+    "EXSA.DE": {"Valute europene": 1.0},
+    "IS3N.DE": {"Valute emergente": 1.0},
+}
+
+
+def model_lookthrough(lookthrough):
+    """Tabelul de defalcare completat cu MODEL_CURRENCY, doar unde valuta lipsește. Tabelul primit nu se modifică."""
+    out = {k: dict(v) for k, v in (lookthrough or {}).items()}
+    for sym, split in MODEL_CURRENCY.items():
+        out.setdefault(sym, {}).setdefault("Valuta", dict(split))
+    return out
+
+
+def _new_position(symbol, component):
+    """Rândul (fără valoare) pentru un activ din model care nu e deținut încă."""
+    row = {"Symbol": symbol, "Value": float("nan"), "ValueRON": 0.0, "Sector": None, "Country": None,
+           "Currency": dv.quote_currency(symbol), "Broker": "IBKR", "PriceSource": "simulat"}
+    if component == C_BOND:
+        row.update(Symbol=BONDS_SIM_LABEL, Class=dv.CLASS_BOND, Currency="EUR", Broker="Tradeville", Country="Romania")
+    elif component == C_GOLD:
+        row["Class"] = dv.CLASS_GOLD
+    elif component == C_RO or symbol.endswith(".RO"):
+        row.update(Class=dv.CLASS_STOCK, Country="Romania", Broker="Tradeville")   # TVBETETF: ca în restul aplicației
+    elif "." not in symbol:
+        row.update(Class=dv.CLASS_STOCK, Country="United States")
+    else:
+        row["Class"] = dv.CLASS_ETF
+    row["Issuer"] = dv.issuer_of(row["Symbol"], row["Class"])
+    return row
+
+
+def apply_buys(holdings, model, buys, new_money=0.0, cash_reserve=0.0):
+    """Pozițiile după cumpărări: (DataFrame, None) sau (None, mesaj). Fără vânzări; pozițiile primite nu se modifică.
+
+    buys      : dict ticker din model → RON. new_money intră întâi în numerar, iar cumpărările se plătesc din el.
+    Ordinea plății: banii noi, apoi valuta activului la brokerul lui, aceeași valută la alți brokeri, alte valute,
+    leii la urmă. Ce s-a folosit e în `attrs["cash_used"]`: (broker, valută, RON).
+    """
+    components = dict(zip(model["Symbol"], model["Component"]))
+    new_money = float(new_money or 0.0)
+    amounts = {}
+    for sym, v in (buys or {}).items():
+        v = float(v or 0.0)
+        if sym not in components:
+            return None, f"{sym} nu e în model."
+        if not math.isfinite(v) or v < 0:
+            return None, "Sumele trebuie să fie pozitive."
+        if v > 0:
+            amounts[sym] = v
+    if not math.isfinite(new_money) or new_money < 0:
+        return None, "Sumele trebuie să fie pozitive."
+    h = holdings.reset_index(drop=True).copy()
+    h[["Value", "ValueRON"]] = h[["Value", "ValueRON"]].astype(float)
+    cash = float(h.loc[h["Class"] == dv.CLASS_CASH, "ValueRON"].sum())
+    reserve = min(max(float(cash_reserve or 0.0), 0.0), max(cash, 0.0))
+    available, total = cash - reserve + new_money, sum(amounts.values())
+    if total > available + SUM_TOLERANCE:
+        return None, (f"Sumele adună {dv._fmt(total, 0)} RON, peste cei {dv._fmt(available, 0)} RON disponibili "
+                      "(numerarul din afara rezervei + banii noi).")
+    if new_money > 0:
+        h = pd.concat([h, pd.DataFrame([{
+            "Symbol": f"{NEW_MONEY_LABEL} (simulat)", "Class": dv.CLASS_CASH, "Currency": "RON", "Value": new_money,
+            "ValueRON": new_money, "Issuer": NEW_MONEY_LABEL, "Broker": NEW_MONEY_LABEL, "Country": None,
+            "Sector": None, "PriceSource": "simulat"}])], ignore_index=True)
+    used = {}
+    for sym, ron in amounts.items():
+        new = _new_position(sym, components[sym])
+        held = h.index[(h["Symbol"].str.upper() == new["Symbol"].upper()) & (h["Class"] != dv.CLASS_CASH)]
+        cur, broker = (h.at[held[0], "Currency"], h.at[held[0], "Broker"]) if len(held) else (new["Currency"], new["Broker"])
+
+        def rank(i):
+            row_cur, row_broker = h.at[i, "Currency"], h.at[i, "Broker"]
+            level = (0 if row_broker == NEW_MONEY_LABEL else 1 if row_cur == cur and row_broker == broker
+                     else 2 if row_cur == cur else 4 if row_cur == "RON" else 3)
+            return level, -h.at[i, "ValueRON"]
+
+        need = ron
+        for i in sorted(h.index[h["Class"] == dv.CLASS_CASH], key=rank):
+            have = float(h.at[i, "ValueRON"])
+            take = min(need, have)
+            if take <= 0:
+                continue
+            h.at[i, "Value"] = h.at[i, "Value"] * (1 - take / have)
+            h.at[i, "ValueRON"] = have - take
+            key = (h.at[i, "Broker"], h.at[i, "Currency"])
+            used[key] = used.get(key, 0.0) + take
+            need -= take
+        if len(held):
+            h.at[held[0], "ValueRON"] += ron
+        else:
+            h = pd.concat([h, pd.DataFrame([{**new, "ValueRON": ron}])], ignore_index=True)
+    h.attrs["cash_used"] = [(b, c, v) for (b, c), v in used.items()]
+    return h, None
+
+
+def buy_metrics(before, after, buys, model, lookthrough, returns, cov_fn, metrics_fn):
+    """Indicatorii înainte și după: (dict, dict, note). `metrics_fn` = diversification_deep.summary_metrics.
+
+    Un indicator care nu poate ține cont de activele cumpărate devine None (N/A) după, nu o cifră incompletă:
+    riscul, dacă un activ nu are istoric; expunerea USD și sectorul, dacă un ETF nu are defalcarea respectivă."""
+    lt = model_lookthrough(lookthrough)
+    m0 = metrics_fn(before, lt, returns, cov_fn)
+    m1 = metrics_fn(after, lt, returns, cov_fn)
+    notes = []
+    components = dict(zip(model["Symbol"], model["Component"]))
+    held = {str(s).upper() for s in before["Symbol"]}
+    bought = [s for s, v in buys.items() if v and v > 0]
+    columns = set(returns.columns) if returns is not None else set()
+    no_history = [s for s in bought if components[s] != C_BOND and s not in columns]
+    if no_history:
+        m1.update({k: None for k in RISK_KEYS})
+        notes.append("Fără istoric suficient de preț, deci riscul după cumpărare e N/A: " + ", ".join(no_history) + ".")
+    classes = {s: _new_position(s, components[s])["Class"] for s in bought}
+    etfs = [s for s in bought if classes[s] == dv.CLASS_ETF and s not in held]
+    no_ccy = [s for s in etfs if "Valuta" not in lt.get(s, {})]
+    if no_ccy:
+        m1["usd_pct"] = None
+        notes.append("Fără valuta expunerii, deci expunerea pe USD după cumpărare e N/A: " + ", ".join(no_ccy) + ".")
+    equity = [s for s in bought if classes[s] in dv.EQUITY_CLASSES]
+    no_sector = [s for s in equity if "Sector" not in lt.get(s, {})
+                 and (s not in held or not before.loc[before["Symbol"].str.upper() == s, "Sector"].notna().any())]
+    if no_sector:
+        m1["top_sector"] = m1["top_sector_pct"] = None
+        notes.append("Fără defalcare pe sectoare, deci cel mai mare sector după cumpărare e N/A: "
+                     + ", ".join(no_sector) + ".")
+    return m0, m1, notes

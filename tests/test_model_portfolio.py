@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from analytics import diversification as dv
+from analytics import diversification_deep as dd
 from analytics import model_portfolio as mp
 from data.portfolio_sheet import cell_number
 
@@ -240,3 +241,118 @@ def test_model_propriu_stricat_e_omis():
 def test_foaie_lipsa_goala_sau_fara_coloane(values):
     models, problems = mp.parse_models(values, cell_number)
     assert list(models) == list(mp.DEFAULT_MODELS) and problems
+
+
+# --- efectul cumpărărilor ---------------------------------------------------------------------------------------------
+@pytest.fixture
+def multi_cash(holdings):
+    """Numerarul de 2.000 împărțit: EUR la IBKR 600, EUR la Tradeville 500, USD la IBKR 400, RON la Tradeville 500."""
+    h = holdings[holdings["Class"] != dv.CLASS_CASH]
+    rows = [("EUR", "IBKR", 600), ("EUR", "Tradeville", 500), ("USD", "IBKR", 400), ("RON", "Tradeville", 500)]
+    cash = [{**_row(f"Numerar {c} ({b})", dv.CLASS_CASH, v), "Currency": c, "Broker": b} for c, b, v in rows]
+    return pd.concat([h, pd.DataFrame(cash)], ignore_index=True)
+
+
+def _cash(h):
+    c = h[(h["Class"] == dv.CLASS_CASH)]
+    return {(r.Broker, r.Currency): r.ValueRON for r in c.itertuples(index=False)}
+
+
+def test_cumparare_platita_intai_din_valuta_si_brokerul_activului(multi_cash):
+    m = mp.default_model("Guda adaptat")
+    h, msg = mp.apply_buys(multi_cash, m, {"SXR8.DE": 1600})
+    # EUR la IBKR 600, apoi EUR la Tradeville 500, apoi USD 400, iar leii la urmă: 100
+    assert msg is None and _cash(h) == pytest.approx({("IBKR", "EUR"): 0, ("Tradeville", "EUR"): 0, ("IBKR", "USD"): 0,
+                                                      ("Tradeville", "RON"): 400})
+    assert h.loc[h["Symbol"] == "SXR8.DE", "ValueRON"].tolist() == [1600]
+    assert h["ValueRON"].sum() == pytest.approx(multi_cash["ValueRON"].sum())
+    assert _cash(multi_cash)[("IBKR", "EUR")] == 600          # pozițiile primite rămân neschimbate
+
+
+def test_banii_noi_se_folosesc_primii_si_restul_ramane_numerar(multi_cash, model):
+    h, _ = mp.apply_buys(multi_cash, model, {"VWCE.DE": 700}, new_money=1000)
+    assert h.attrs["cash_used"] == [(mp.NEW_MONEY_LABEL, "RON", 700)]
+    assert _cash(h)[(mp.NEW_MONEY_LABEL, "RON")] == pytest.approx(300)
+    assert h["ValueRON"].sum() == pytest.approx(11000)
+    assert h.loc[h["Symbol"] == "VWCE.DE", "ValueRON"].tolist() == [2700]      # poziția existentă crește
+
+
+@pytest.mark.parametrize("cash,new", [(1250, 0), (2000, 0), (0, 10000), (1500, 3000)])
+def test_acelasi_rezultat_ca_planul(holdings, model, cash, new):
+    r = mp.compare(holdings, model)
+    plan, _ = mp.plan_buys(r, from_cash=cash, new_money=new, min_order=0)
+    sym = dict(zip(model["Component"], model["Symbol"]))
+    h, msg = mp.apply_buys(holdings, model, {sym[c]: v for c, v in plan["orders"].items()}, new_money=new)
+    assert msg is None and mp.compare(h, model)["fit"] == pytest.approx(plan["fit_after"])
+
+
+def test_active_noi_clasa_tara_valuta(holdings):
+    m = mp.default_model("Guda adaptat")
+    h, _ = mp.apply_buys(holdings, m, {"TVBETETF.RO": 100, mp.BONDS_SYMBOL: 200, "SXRV.DE": 300})
+    p = h.set_index("Symbol")
+    assert p.loc["TVBETETF.RO", ["Class", "Country", "Currency"]].tolist() == [dv.CLASS_STOCK, "Romania", "RON"]
+    assert p.loc[mp.BONDS_SIM_LABEL, ["Class", "Country", "Currency"]].tolist() == [dv.CLASS_BOND, "Romania", "EUR"]
+    assert p.loc["SXRV.DE", ["Class", "Currency"]].tolist() == [dv.CLASS_ETF, "EUR"]
+
+
+@pytest.mark.parametrize("buys,new,reserve,fragment", [
+    ({"VWCE.DE": 2001}, 0, 0, "disponibili"), ({"VWCE.DE": 1600}, 0, 500, "disponibili"),
+    ({"VWCE.DE": -1}, 0, 0, "pozitive"), ({"VWCE.DE": 1}, -5, 0, "pozitive"), ({"ALTUL": 1}, 0, 0, "nu e în model")])
+def test_cumparari_refuzate(holdings, model, buys, new, reserve, fragment):
+    h, msg = mp.apply_buys(holdings, model, buys, new_money=new, cash_reserve=reserve)
+    assert h is None and fragment in msg
+
+
+def _returns(cols, n=120):
+    rng = np.random.default_rng(1)
+    return pd.DataFrame(rng.normal(0, 0.01, (n, len(cols))), columns=cols)
+
+
+def test_indicatori_inainte_si_dupa(holdings, model):
+    rets = _returns(["VWCE.DE", "AAA", "BBB.RO", "PPFB.DE", "CCC-USD"])
+    buys = {"PPFB.DE": 1000}
+    after, _ = mp.apply_buys(holdings, model, buys)
+    m0, m1, notes = mp.buy_metrics(holdings, after, buys, model, {}, rets, None, dd.summary_metrics)
+    assert notes == [] and m0["cash_pct"] == pytest.approx(0.20) and m1["cash_pct"] == pytest.approx(0.10)
+    assert m0["gold_pct"] == pytest.approx(0.05) and m1["gold_pct"] == pytest.approx(0.15)
+    # România: BBB.RO 1.500 + titlu 2.500 = 40%, neschimbată (numerarul e în EUR)
+    assert m0["ro_pct"] == pytest.approx(0.40) and m1["ro_pct"] == pytest.approx(0.40)
+    # identic cu apelul direct al funcției din Diversificare
+    assert m1["sigma_total"] == pytest.approx(dd.summary_metrics(after, {}, rets, None)["sigma_total"])
+
+
+def test_expunerea_usd_a_etf_urilor_cotate_in_eur(holdings):
+    m = mp.default_model("Guda adaptat")
+    buys = {"SXRV.DE": 1000, "EUNL.DE": 500}
+    after, _ = mp.apply_buys(holdings, m, buys)
+    m0, m1, _ = mp.buy_metrics(holdings, after, buys, m, {}, None, None, dd.summary_metrics)
+    assert m1["usd_pct"] - m0["usd_pct"] == pytest.approx((1000 + 0.70 * 500) / 10000)
+
+
+def test_fara_istoric_sau_defalcare_da_none_nu_o_cifra(holdings):
+    m = mp.model_frame([(mp.C_US, "NOU.DE", 60), (mp.C_GOLD, "PPFB.DE", 40)])
+    rets = _returns(["VWCE.DE", "AAA", "BBB.RO", "PPFB.DE", "CCC-USD"])
+    buys = {"NOU.DE": 500, "PPFB.DE": 0}
+    after, _ = mp.apply_buys(holdings, m, buys)
+    m0, m1, notes = mp.buy_metrics(holdings, after, buys, m, {}, rets, None, dd.summary_metrics)
+    assert m0["sigma"] is not None and all(m1[k] is None for k in mp.RISK_KEYS)
+    assert m1["usd_pct"] is None and m1["top_sector"] is None and len(notes) == 3
+
+
+def test_defalcarea_primita_are_prioritate_si_nu_se_modifica():
+    lt = {"SXR8.DE": {"Valuta": {"USD": 0.9, "EUR": 0.1}}}
+    out = mp.model_lookthrough(lt)
+    assert out["SXR8.DE"]["Valuta"] == {"USD": 0.9, "EUR": 0.1} and "SXRV.DE" in out and list(lt) == ["SXR8.DE"]
+
+
+def test_aceleasi_cifre_ca_simulatorul_din_diversificare(multi_cash, model):
+    """Aceleași cumpărări prin Simulator (divdeep.simulate) și prin Rebalansare dau aceiași indicatori."""
+    rets = _returns(["VWCE.DE", "AAA", "BBB.RO", "PPFB.DE", "CCC-USD"])
+    buys = {"VWCE.DE": 900, "PPFB.DE": 300, mp.BONDS_SYMBOL: 200}
+    sim, msg = dd.simulate(multi_cash.astype({"Value": float, "ValueRON": float}), buys)
+    after, _ = mp.apply_buys(multi_cash, model, buys)
+    assert msg is None
+    _, m1, notes = mp.buy_metrics(multi_cash, after, {**buys}, model, {}, rets, None, dd.summary_metrics)
+    old = dd.summary_metrics(sim, mp.model_lookthrough({}), rets, None)
+    for k in ("cash_pct", "ro_pct", "usd_pct", "hhi", "n_eff", "sigma", "sigma_total", "dr", "enb"):
+        assert m1[k] == pytest.approx(old[k]), k
