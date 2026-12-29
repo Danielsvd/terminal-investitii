@@ -67,9 +67,11 @@ def test_episoade_si_rezumat():
     assert sf.episodes(sig.iloc[:2])[0][2] == 2                          # episod încă deschis la final
 
 
-def test_regulile_copiate_sunt_cele_din_aplicatie():
-    assert b"cpi_change > 0.2 and unrate_change > 0:" in (ROOT / "ai_engine.py").read_bytes()
-    assert "unrate > 4.2 and pce > 0.25" in (ROOT / "analytics" / "macro.py").read_text(encoding="utf-8")
+def test_regula_din_aplicatie_e_una_dintre_cele_masurate():
+    from analytics.macro import SAHM_WATCH, STAGFLATION_CORE_PCE
+    assert STAGFLATION_CORE_PCE in sf.INFLATION_LEVELS and SAHM_WATCH in sf.UNEMPLOYMENT_RISES
+    app = (ROOT / "ai_engine.py").read_bytes() + (ROOT / "analytics" / "macro.py").read_bytes()
+    assert b"cpi_change > 0.2 and unrate_change > 0:" not in app and b"unrate > 4.2 and pce > 0.25" not in app
     for name in ("app.py", "ai_engine.py"):
         assert b"analytics.stagflation" not in (ROOT / name).read_bytes()
 

@@ -14,7 +14,7 @@ from datetime import date, datetime
 
 from analytics import options as opt_calc
 from analytics.options import max_pain
-from analytics.macro import period_return, pillar_credit, credit_sentence, VIX_PANIC
+from analytics.macro import period_return, pillar_credit, credit_sentence, stagflation_alert, FRED_SAHM, VIX_PANIC
 from analytics.stress import vix_state
 from analytics.decision import SENT_EXTREME, finbert_contribution
 from data.helpers import num, now_ro, ro
@@ -649,8 +649,9 @@ def generate_macro_ai_summary(vix_val, yield_spread, credit_ratio_series, df_sec
         bullets.append({"icon": "🌪️", "color": "#F85149", "text": f"PETROL ȘI INFLAȚIE: Petrolul a crescut ({ro(oil_trend*100):+.1f}% într-o lună), iar CPI e peste prag ({ro(cpi_change):+.2f}% pe lună)."})
         cross_asset_flags += 1
         
-    if ok(cpi_change, unrate_change) and cpi_change > 0.2 and unrate_change > 0:
-        bullets.append({"icon": "☠️", "color": "#F85149", "text": "ALERTĂ STAGFLAȚIE: Șomajul crește, dar prețurile (CPI) refuză să scadă. Este cel mai prost mediu economic: acțiunile și obligațiunile pot pierde valoare simultan."})
+    stagflation = stagflation_alert(fv('PCEPILFE', '_yoy'), fv(FRED_SAHM, 'Valoare Curentă'))   # aceeași regulă ca în Barometru
+    if stagflation:
+        bullets.append({"icon": "☠️", "color": "#F85149", "text": f"ALERTĂ STAGFLAȚIE: {stagflation}"})
         cross_asset_flags += 1
 
     if ok(gold_trend, dxy_trend) and gold_trend > 0.03 and dxy_trend > 0.015:

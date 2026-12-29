@@ -23,6 +23,21 @@ FRED_SAHM = "SAHMREALTIME"
 SAHM_TRIGGER = 0.50
 SAHM_WATCH = 0.30
 
+# Alerta de stagflație (P5, aleasă de Daniel la 29.12.2026 din tools/stagflatie.py): Core PCE pe 12 luni ≥ 3,5% și regula
+# Sahm ≥ SAHM_WATCH. Din 1983: aprinsă 16 luni din 527, în 3 episoade; regulile vechi, 86 și 123 de luni. Pragurile
+# sunt alese după ce s-au văzut datele, iar randamentele de după alertă nu au fost măsurate.
+STAGFLATION_CORE_PCE = 3.5
+
+
+def stagflation_alert(core_pce_yoy, sahm):
+    """Textul alertei, același în Sinteză și în Barometru, sau None (sub prag ori valoare lipsă).
+    core_pce_yoy: Core PCE pe 12 luni, în %. sahm: SAHMREALTIME, în pp."""
+    if core_pce_yoy is None or sahm is None or not (core_pce_yoy >= STAGFLATION_CORE_PCE and sahm >= SAHM_WATCH):
+        return None                                        # NaN: comparația e falsă, deci tot None
+    return (f"Inflația de bază (Core PCE) e {ro(core_pce_yoy):.2f}% pe 12 luni (prag {ro(STAGFLATION_CORE_PCE):.1f}%), iar media pe 3 luni "
+            f"a șomajului e cu {ro(sahm):.2f} pp peste minimul din ultimele 12 luni (prag {ro(SAHM_WATCH):.2f} pp). "
+            "Inflație mare și piața muncii în slăbire, în același timp. Regulă netestată pe randamente.")
+
 
 def fred_decimals(code):
     """Zecimalele afișate pentru valoarea unei serii FRED: 0 la numărători, 2 în rest."""
@@ -586,14 +601,18 @@ def interpret_fred(df_macro):
         bullets.append("🏠 **CONSTRUCȚII ÎN CREȘTERE:** Construcțiile noi cresc cu peste 2% într-o lună. Seria e volatilă de la o lună la alta.")
 
     # 5. SINTEZA (doar cu toate datele necesare)
-    if has(unrate, pce, retail) and unrate < 4.0 and pce < 0.2 and retail > 0:
+    pce_yoy = _f(m['PCEPILFE'].get('_yoy')) if 'PCEPILFE' in m else None
+    stagflation = stagflation_alert(pce_yoy, sahm)
+    if stagflation:
+        bullets.append(f"🌪️ **ALERTĂ STAGFLAȚIE:** {stagflation}")
+    elif has(unrate, pce, retail) and unrate < 4.0 and pce < 0.2 and retail > 0:
         bullets.append("🌟 **REGIM GOLDILOCKS:** Șomaj sub 4%, inflație de bază sub +0,2% pe lună, consum în creștere.")
-    elif has(unrate, pce) and unrate > 4.2 and pce > 0.25:
-        bullets.append("🌪️ **RISC DE STAGFLAȚIE:** Șomaj peste 4,2% și inflație de bază peste +0,25% pe lună. Mediul în care și acțiunile, și obligațiunile suferă.")
 
     missing = [n for n, v in (("Core PCE", pce), ("Core CPI", cpi_core), ("șomaj", unrate), ("NFP", nfp), ("ADP", adp),
                                ("JOLTS", jolts_chg), ("retail", retail), ("sentiment", sentiment), ("construcții", housing),
                                ("producție industrială", ind_prod), ("regula Sahm", sahm)) if v is None]
+    if pce is not None and pce_yoy is None:
+        missing.append("Core PCE pe 12 luni")
     if bullets or missing:
         bullets.append("ℹ️ Reguli orientative, netestate, pe ultima lună publicată."
                        + (f" Fără date: {', '.join(missing)} (regulile lor nu s-au evaluat)." if missing else ""))

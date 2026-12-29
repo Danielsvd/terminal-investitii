@@ -34,7 +34,7 @@ echo "main: $before -> $after"
 echo "Compilare app.py și ai_engine.py: OK"
 
 if curl -fs "http://127.0.0.1:$PORT/_stcore/health" >/dev/null 2>&1; then
-    echo "ATENȚIE: aplicația rulează încă pe codul vechi. Oprește-o (Ctrl + C în fereastra ei) și pornește:"
+    echo "ATENȚIE: aplicația rulează încă pe codul vechi. Oprește-o (Quit pe iconița „Terminal Mac” sau Ctrl + C în fereastra ei) și pornește-o din iconiță sau cu:"
 else
     echo "Pornește aplicația:"
 fi
