@@ -8,6 +8,7 @@ import pytest
 
 from analytics import diversification as dv
 from analytics import model_portfolio as mp
+from data.portfolio_sheet import cell_number
 
 
 def _row(symbol, cls, value, country=None):
@@ -198,3 +199,44 @@ def test_sume_refuzate(holdings, model, kw):
 def test_componenta_sub_minim_raportata_fara_ordine(holdings, model):
     p, _ = mp.plan_buys(mp.compare(holdings, model), from_cash=100)
     assert p["orders"] == {} and p["leftover"] == pytest.approx(100) and p["fit_after"] == pytest.approx(0.75)
+
+
+# --- citirea foii -----------------------------------------------------------------------------------------------------
+HEAD = ["Model", "Componenta", "Symbol", "Pondere", "Data"]
+
+
+def _sheet(name):
+    return [[name, c, s, str(w), "2026-12-29"] for c, s, w in mp.DEFAULT_MODELS[name]]
+
+
+def test_foaia_cu_modelele_implicite_da_aceleasi_modele():
+    models, problems = mp.parse_models([HEAD] + [r for n in mp.DEFAULT_MODELS for r in _sheet(n)], cell_number)
+    assert problems == [] and list(models) == list(mp.DEFAULT_MODELS)
+    for name, model in models.items():
+        pd.testing.assert_frame_equal(model, mp.default_model(name))
+
+
+def test_ponderi_in_format_romanesc_si_coloane_in_alta_ordine():
+    models, problems = mp.parse_models([["Pondere", "Model", "Symbol", "Componenta"],
+                                        ["62,5", "Al meu", "sxr8.de", mp.C_US], ["37,5%", "Al meu", "PPFB.DE", mp.C_GOLD],
+                                        ["", "", "", ""]], cell_number)
+    assert problems == [] and models["Al meu"]["Weight"].tolist() == [62.5, 37.5]
+
+
+def test_model_implicit_stricat_in_foaie_revine_la_varianta_implicita():
+    rows = _sheet("Dinamic")
+    rows[0][3] = "abc"
+    models, problems = mp.parse_models([HEAD] + rows + _sheet("Echilibrat"), cell_number)
+    pd.testing.assert_frame_equal(models["Dinamic"], mp.default_model("Dinamic"))
+    assert len(problems) == 1 and "Dinamic" in problems[0] and "varianta implicită" in problems[0]
+
+
+def test_model_propriu_stricat_e_omis():
+    models, problems = mp.parse_models([HEAD] + _sheet("Dinamic") + [["Al meu", mp.C_US, "SXR8.DE", "90", ""]], cell_number)
+    assert list(models) == ["Dinamic"] and "omis" in problems[0]
+
+
+@pytest.mark.parametrize("values", [None, [], [HEAD], [["Model", "Symbol"], ["X", "Y"]]])
+def test_foaie_lipsa_goala_sau_fara_coloane(values):
+    models, problems = mp.parse_models(values, cell_number)
+    assert list(models) == list(mp.DEFAULT_MODELS) and problems
