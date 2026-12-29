@@ -2332,7 +2332,7 @@ def render_calendar_line():
     Globală”: FRED + calendarul oficial Fed pentru FOMC). Întoarce publicările de azi/mâine (pentru „3 lucruri”)."""
     today = now_ro().date()
     cal_data, cal_msg = get_fred_calendar(today)
-    src = ("Sursa: FRED, calendarul publicărilor (doar ziua, fără oră; majoritatea dimineața la New York, după-amiaza în "
+    src = ("Sursa: FRED, calendarul publicărilor, completat din programele oficiale unde FRED nu are încă data (doar ziua, fără oră; majoritatea dimineața la New York, după-amiaza în "
            "România) și calendarul oficial Fed pentru FOMC (14:00 New York). Calendarul pe 14 zile: „4. Piață Globală”.")
     if cal_data is None:
         st.markdown(f"📅 **Calendar macro SUA:** indisponibil acum ({cal_msg})", help=src)
@@ -11602,12 +11602,14 @@ def main():
                 pg_shown["calendar"] = [{"data": f"{r['date']:%d.%m.%Y}", "eveniment": r["label"], "in_days": r["in_days"]}
                                         for r in cal_rows if not fred_cal.is_past(r, now_ro())]
             if not cal_rows:
-                st.info("Nicio publicare urmărită în următoarele zile.")
+                st.info("Nicio publicare urmărită în următoarele zile"
+                        + (", dar calendarul FRED pare incomplet." if fred_cal.fred_incomplete(cal_data, cal_today) else "."))
             else:
                 st_dataframe_aligned(
                     pd.DataFrame([{"Data": f"{r['date']:%d.%m.%Y}", "Ziua": r["weekday"],
                                    "Peste": "azi" if r["in_days"] == 0 else ("mâine" if r["in_days"] == 1 else f"{r['in_days']} zile"),
-                                   "Publicare": r["label"], "Actualizează în tabelul de mai jos": r["updates"]} for r in cal_rows]),
+                                   "Publicare": r["label"], "Actualizează în tabelul de mai jos": r["updates"],
+                                   "Sursă": r["source"]} for r in cal_rows]),
                     hide_index=True, width='stretch',
                     column_config={
                         "Data": st.column_config.Column(help="Ziua publicării în SUA, după calendarul FRED. FRED nu dă ora; "
@@ -11618,10 +11620,19 @@ def main():
                         "Actualizează în tabelul de mai jos": st.column_config.Column(
                             help="Rândurile din „Barometrul Economiei Reale” care primesc valoarea nouă. FRED preia valoarea "
                                  "de obicei în aceeași zi sau a doua zi; tabelul de mai jos are cache."),
+                        "Sursă": st.column_config.Column(
+                            help="FRED = calendarul FRED. Program oficial = data din programul anual al instituției (BLS, BEA, Census, "
+                                 "Fed, ADP, U. Mich), folosită când FRED nu are încă publicarea; o amânare anunțată între timp nu se vede."),
                     })
             st.caption("Sursa: FRED, calendarul publicărilor (releases/dates). Doar ziua, fără oră și fără estimări de consens. "
                        "Deciziile FOMC: calendarul oficial federalreserve.gov (ședințele programate; FRED le listează zilnic). "
                        + (f"Fără dată în interval: {', '.join(cal_missing)}. " if cal_missing else ""))
+            if fred_cal.fred_incomplete(cal_data, cal_today):
+                st.caption("ℹ️ FRED nu are încă încărcat tot calendarul pentru acest interval; publicările urmărite care lipsesc sunt "
+                           "completate din programele oficiale (coloana „Sursă”).")
+                if fred_cal.official_outdated(cal_today):
+                    st.warning("⚠️ Lista programelor oficiale din aplicație nu acoperă tot intervalul: trebuie adăugat anul nou "
+                               "(data/fred_calendar.py, OFFICIAL_RELEASES).")
             if fred_cal.fomc_outdated(cal_today):
                 st.warning("⚠️ Lista ședințelor FOMC din aplicație nu acoperă tot intervalul: trebuie adăugat programul "
                            "nou de pe federalreserve.gov (data/fred_calendar.py, FOMC_DECISIONS).")

@@ -5,6 +5,9 @@ FRED dă doar ziua publicării, fără oră. Valorile publicate rămân în tabe
 
 Excepție: deciziile FOMC. Publicarea FRED „FOMC Press Release” conține seriile zilnice ale intervalului țintă
 (DFEDTARU/DFEDTARL), deci FRED o listează în fiecare zi; datele ședințelor se iau din calendarul oficial al Fed.
+
+FRED își încarcă calendarul anului următor târziu: pe 27.12.2026 avea 36–38 de publicări pe zi până pe 31.12 și 1–5 pe
+zi din ianuarie, fără JOLTS (05.01) și NFP (08.01). De aceea `OFFICIAL_RELEASES` completează ce lipsește.
 """
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -43,6 +46,43 @@ FOMC_DECISIONS = (
     date(2027, 7, 28), date(2027, 9, 15), date(2027, 10, 27), date(2027, 12, 8),
 )
 
+def _dates_2027(*month_days):
+    return tuple(date(2027, m, d) for m, d in month_days)
+
+
+def _monthly_2027(*days):
+    """Câte o publicare pe lună, ianuarie–decembrie."""
+    assert len(days) == 12
+    return _dates_2027(*enumerate(days, 1))
+
+
+# Programul oficial al fiecărei publicări urmărite, folosit DOAR când FRED nu are nicio dată pentru ea în interval.
+# Citit pe 27.12.2026 de la: BLS (bls.gov/schedule/2027), BEA (bea.gov/news/schedule/next-year), Census
+# (census.gov/retail/release_schedule.html, census.gov/construction/soc/schedule.html), Fed (federalreserve.gov/releases/
+# g17/release_dates.htm), ADP (adpemploymentreport.com), U. Mich (data.sca.isr.umich.edu, „2027 Release Dates”).
+# BLS, BEA, Census și Fed verificate și cu programul OMB pe 2027 (FY2027-PFEI.pdf). O amânare anunțată ulterior nu
+# apare aici până când o listează FRED. Lista se actualizează anual; `official_outdated` semnalează sfârșitul ei.
+_BEA_2027 = _monthly_2027(28, 25, 31, 29, 27, 25, 29, 25, 30, 28, 24, 22)     # PIB și PCE, în aceeași zi
+OFFICIAL_RELEASES = {
+    "cpi": _monthly_2027(13, 11, 10, 13, 12, 10, 14, 11, 14, 14, 10, 10),
+    "ppi": _monthly_2027(14, 12, 12, 14, 13, 11, 15, 10, 10, 15, 12, 15),
+    "pce": _BEA_2027,
+    "nfp": _monthly_2027(8, 5, 5, 2, 7, 4, 2, 6, 3, 8, 5, 3),
+    "adp": _dates_2027((1, 6), (2, 3), (3, 3), (3, 31), (5, 5), (6, 3), (6, 30), (8, 4), (9, 1), (10, 6), (11, 3), (12, 1)),
+    "jolts": _dates_2027((1, 5), (2, 2), (3, 9), (3, 30), (5, 4), (6, 2), (6, 29), (8, 3), (8, 31), (10, 5), (11, 2), (12, 1)),
+    "gdp": _BEA_2027,
+    "retail": _monthly_2027(15, 17, 16, 16, 14, 16, 16, 16, 16, 15, 16, 15),
+    "indpro": _monthly_2027(15, 17, 15, 15, 17, 16, 16, 17, 16, 18, 17, 16),
+    "houst": _monthly_2027(20, 18, 17, 20, 18, 17, 20, 17, 21, 19, 17, 16),
+    "umich": _dates_2027((1, 8), (1, 22), (2, 12), (2, 26), (3, 12), (3, 25), (4, 9), (4, 23), (5, 7), (5, 21), (6, 11), (6, 25),
+                         (7, 16), (7, 30), (8, 13), (8, 27), (9, 10), (9, 24), (10, 8), (10, 22), (11, 5), (11, 19), (12, 3), (12, 17)),
+}
+OFFICIAL_UNTIL = date(2027, 12, 31)
+SOURCE_FRED, SOURCE_OFFICIAL, SOURCE_FED = "FRED", "program oficial", "calendarul Fed"
+# O zi lucrătoare cu calendarul încărcat are ~37 de publicări în FRED (seriile zilnice sunt listate și în viitor).
+# Sărbătorile au puține, deci semnalul cere cel puțin 3 zile lucrătoare sub prag. Praguri alese pe răspunsul din 27.12.2026.
+SPARSE_DAY, SPARSE_MIN_DAYS = 10, 3
+
 # Ora obișnuită a publicării, New York (BLS, BEA, Census, Fed, ADP, U. Mich; verificat 24.12.2026). FRED nu dă ora.
 NY_TZ = ZoneInfo("America/New_York")
 RELEASE_TIMES = {
@@ -79,12 +119,30 @@ def fomc_outdated(today, days=CALENDAR_DAYS, decisions=FOMC_DECISIONS):
     return not decisions or window(today, days)[1] > max(decisions)
 
 
-def upcoming(release_dates, today, days=CALENDAR_DAYS):
+def fred_incomplete(release_dates, today, days=CALENDAR_DAYS):
+    """True dacă FRED pare să nu aibă încă încărcat calendarul pentru o parte din interval: cel puțin `SPARSE_MIN_DAYS`
+    zile lucrătoare cu mai puțin de `SPARSE_DAY` publicări (de orice fel)."""
+    start, _ = window(today, days)
+    counts = {start + timedelta(days=i): 0 for i in range(days)}
+    for item in release_dates or []:
+        d = _to_date(item.get("date")) if isinstance(item, dict) else None
+        if d in counts:
+            counts[d] += 1
+    return sum(n < SPARSE_DAY for d, n in counts.items() if d.weekday() < 5) >= SPARSE_MIN_DAYS
+
+
+def official_outdated(today, days=CALENDAR_DAYS, until=OFFICIAL_UNTIL):
+    """True când intervalul trece de ultima zi acoperită de `OFFICIAL_RELEASES`: lista trebuie actualizată."""
+    return window(today, days)[1] > until
+
+
+def upcoming(release_dates, today, days=CALENDAR_DAYS, official=OFFICIAL_RELEASES):
     """Publicările urmărite din interval: cele din FRED (TRACKED) plus deciziile FOMC (FOMC_DECISIONS).
+    O publicare fără nicio dată FRED în interval se completează din `official`; dacă FRED are una, doar FRED contează.
 
     release_dates: lista `release_dates` din răspunsul FRED (dict cu release_name și date „AAAA-LL-ZZ”).
     „FOMC Press Release” din FRED e ignorată (apare zilnic, vezi docstring-ul modulului).
-    Întoarce (rows, missing): rows = dict date, weekday, in_days, label, fred_name, updates, sortate după dată
+    Întoarce (rows, missing): rows = dict date, weekday, in_days, label, fred_name, updates, key, source, sortate după dată
     (o publicare apare o singură dată pe zi); missing = numele afișate ale publicărilor urmărite fără dată în interval.
     """
     start, end = window(today, days)
@@ -99,10 +157,16 @@ def upcoming(release_dates, today, days=CALENDAR_DAYS):
             continue
         seen.add((hit[0], d))
         rows.append({"date": d, "weekday": WEEKDAYS_RO[d.weekday()], "in_days": (d - today).days,
-                     "label": hit[1], "fred_name": hit[2], "updates": hit[3], "key": hit[0]})
+                     "label": hit[1], "fred_name": hit[2], "updates": hit[3], "key": hit[0], "source": SOURCE_FRED})
+    in_fred = {key for key, _ in seen}
+    for key, label, fred, upd in TRACKED:
+        for d in (official or {}).get(key, ()):
+            if key not in in_fred and start <= d <= end:
+                rows.append({"date": d, "weekday": WEEKDAYS_RO[d.weekday()], "in_days": (d - today).days,
+                             "label": label, "fred_name": fred, "updates": upd, "key": key, "source": SOURCE_OFFICIAL})
     for d in fomc_in_window(today, days):
         rows.append({"date": d, "weekday": WEEKDAYS_RO[d.weekday()], "in_days": (d - today).days,
-                     "label": FOMC_LABEL, "fred_name": None, "updates": FOMC_UPDATES, "key": "fomc"})
+                     "label": FOMC_LABEL, "fred_name": None, "updates": FOMC_UPDATES, "key": "fomc", "source": SOURCE_FED})
     rows.sort(key=lambda r: (r["date"], r["label"]))
     found = {r["key"] for r in rows}
     missing = [label for key, label, _, _ in TRACKED if key not in found]
