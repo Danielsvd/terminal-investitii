@@ -67,7 +67,7 @@ CHAPTERS = [
             ("Inflația și activele", """
 - **Inflație moderată și stabilă (2–3%)**: bună pentru acțiuni (companiile își cresc prețurile).
 - **Inflație ridicată sau în accelerare**: rău pentru obligațiunile cu cupon fix și pentru acțiunile scumpe; bine pentru mărfuri, energie, companii cu putere de preț. Din notițele tale: în perioade de inflație, mărfurile (inclusiv aurul) tind să se aprecieze.
-- **Stagflația** (inflație + creștere slabă): cel mai greu regim pentru portofoliile clasice acțiuni + obligațiuni (vezi 1970 și 2022).
+- **Stagflația** (inflație mare + economie slabă, cu șomaj în creștere): cel mai greu regim pentru portofoliile clasice acțiuni + obligațiuni (vezi anii 1970). În 2022 au scăzut și acțiunile, și obligațiunile, cu inflație mare și dobânzi în urcare, dar șomajul scădea: nu a fost stagflație. Alerta din aplicație cere Core PCE de cel puțin 3,5% pe 12 luni și regula Sahm de cel puțin 0,30 pp.
 - **Deflația / recesiunea**: câștigă titlurile de stat și monedele de refugiu; mărfurile și aurul pot scădea temporar.
 """),
         ],
