@@ -1,10 +1,11 @@
 """Cât de des s-ar fi aprins alerta de stagflație pe istoricul SUA, după regula folosită (P5).
 Pur (fără `st.*`, fără rețea). Folosit doar de `tools/stagflatie.py`; aplicația NU importă acest modul.
 
-Regulile de azi, diferite între ele:
+Regulile folosite până la 29.12.2026, diferite între ele:
 - „sinteza” (ai_engine): CPI peste +0,2% pe lună și șomaj în creștere față de luna precedentă;
 - „barometru” (analytics/macro.interpret_fred): șomaj peste 4,2% și Core PCE peste +0,25% pe lună.
 Candidatele cer inflație de bază mare pe 12 luni și șomaj în urcare pe media de 3 luni, deci nu depind de o singură lună.
+Aleasă: Core PCE ≥ 3,5% și ≥ 0,3 pp, în analytics/macro.stagflation_alert (acolo cu regula Sahm în timp real).
 Se numără aprinderile; nu se măsoară ce au făcut piețele după.
 """
 import numpy as np
