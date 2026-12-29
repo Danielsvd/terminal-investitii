@@ -4089,9 +4089,17 @@ def _save_model(name, model, baseline):
             load_model_values.clear()
             return False, "Modelul s-a schimbat în foaie între timp; nu s-a salvat nimic. Verifică-l și salvează din nou."
         cells = mp_calc.sheet_cells(values, name, model, now_ro().date())
-        ws.batch_update([{"range": gspread.utils.rowcol_to_a1(r, c), "values": [[v]]} for r, c, v in cells],
+        is_date = lambda v: hasattr(v, "isoformat")
+        ws.batch_update([{"range": gspread.utils.rowcol_to_a1(r, c), "values": [[v]]} for r, c, v in cells if not is_date(v)],
                         value_input_option="RAW")
         load_model_values.clear()
+        # Data, separat: cu USER_ENTERED foaia o ține ca dată (cu RAW ar rămâne text); restul rămâne RAW, neinterpretat
+        dates = [{"range": gspread.utils.rowcol_to_a1(r, c), "values": [[v.isoformat()]]} for r, c, v in cells if is_date(v)]
+        try:
+            if dates:
+                ws.batch_update(dates, value_input_option="USER_ENTERED")
+        except (gspread.exceptions.GSpreadException, requests.RequestException) as exc:
+            logger.warning("%s, data modificării nescrisă: %s", mp_calc.SHEET_NAME, exc)   # modelul e deja scris corect
         saved = mp_calc.parse_models(ws.get_all_values(), portfolio_sheet.cell_number)[0].get(name)
     except ValueError as exc:
         return False, f"Nu s-a salvat: {exc}"
@@ -4142,7 +4150,7 @@ def _render_model_editor(name, model, sheet_model):
                    + (f" Yahoo nu dă preț pentru {', '.join(missing)}: verifică tickerul." if missing else ""))
 
     b1, b2, b3 = st.columns(3)
-    if b1.button("Renunță la modificări", key="mp_edit_discard", disabled=name not in edits):
+    if b1.button("Renunță la modificări", key="mp_edit_discard"):
         edits.pop(name, None)
         finish("info", "Ai revenit la modelul din foaie.")
     if name in mp_calc.DEFAULT_MODELS and b2.button("Revino la modelul inițial", key="mp_edit_default"):
