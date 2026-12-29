@@ -65,6 +65,10 @@ foi; joburile programate (IV, Pilon II, SEC, Telegram) rămân DOAR pe server. A
 - Pornire (manuală, decizia D3): `"$HOME/Documente Pyton/Aplicatie Financiara/terminal-investitii/deploy/mac/run-mac.sh"`; oprire: Ctrl + C.
   Scriptul ridică limita de fișiere deschise la 10240 (implicit pe macOS: 256), altfel descărcările în paralel
   de la Yahoo cad cu `unable to open database file` și erori curl (77)/(6)/(27).
+- Pornire din Dock: `deploy/mac/install-app.sh` (o singură dată) creează `Terminal Mac.app` în folderul aplicației. Clic pe
+  iconiță = pornește aplicația și deschide fereastra; Quit pe iconiță (clic dreapta sau Cmd + Q) = o oprește. Închiderea
+  ferestrei Chrome NU oprește aplicația. Nimic nu pornește la login. Jurnalul: `data/log/terminal-mac.log`.
+  O instanță pornită din terminal nu e oprită de iconiță. După o schimbare a lui `app-mac.sh` se rulează din nou instalarea.
 - Actualizare din `main`: `"$HOME/Documente Pyton/Aplicatie Financiara/terminal-investitii/deploy/mac/update-mac.sh"`, apoi repornire cu `run-mac.sh`.
   Refuză dacă nu ești pe `main` sau dacă ai modificări locale.
 - Testarea unui branch de funcție: `git switch feat/...` și `run-mac.sh`; la final `git switch main`.
