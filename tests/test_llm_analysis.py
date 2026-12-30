@@ -56,6 +56,7 @@ def test_raspuns_corect(snap):
     (("verdict", "argumente_pro"), ["VIX 17,1."], ("verdict.argumente_pro[0]", "numar")),
     (("scenarii", 1, "consecinte"), "Indicele la 8.000.", ("scenarii[1].consecinte", "numar")),
     (("teme", 0, "ce_vedem"), "Spread-ul e la percentila 91%, deci stres.", ("teme[0].ce_vedem", "percentila")),
+    (("teme", 0, "ce_ar_infirma"), "stres.spread_high_yield crește.", ("teme[0].ce_ar_infirma", "cheie_text")),
     (("teme", 0, "ce_ar_infirma"), "", ("teme[0].ce_ar_infirma", "lipsa")),
     (("verdict", "argument_contra"), " ", ("verdict.argument_contra", "lipsa")),
     (("verdict", "postura"), "cumpără", ("verdict.postura", "format")),
@@ -81,6 +82,47 @@ def test_cheile(snap):
     assert kinds(data, snap) == []
     data["teme"][0]["fapte"] = ["azi.vix"] * 7
     assert kinds(data, snap) == [("teme[0]", "prea_multe")]
+
+
+@pytest.fixture
+def broad():
+    """RSP înaintea SPY, IWM în urmă: situația din 30.12.2026, cu valori sintetice."""
+    s = PageSnapshot(date="18.12.2026")
+    s.add_metrics("azi", "Azi", {"VIX": "15,20"})
+    s.add_metrics("stres", "Stres", {"Spread high yield": "3,50 pp", "Spread high yield percentila în ~3 ani": "91%"})
+    s.add_table("latime", "Lățime", [{"Pereche": "RSP / SPY", "Diferență 3 luni": "+7,0 pp", "Diferență 12 luni": "+5,0 pp"},
+                                     {"Pereche": "IWM / SPY", "Diferență 3 luni": "-1,0 pp", "Diferență 12 luni": "-0,5 pp"}],
+                ["Pereche"], ["Diferență 3 luni", "Diferență 12 luni"])
+    s.add_calendar([{"data": "23.12.2026", "eveniment": "Cereri inițiale de șomaj"}])
+    s.add_headlines(["Oil slides 5% for third week"])
+    return prepare(s)
+
+
+def test_ipotezele_nu_sunt_contradictii(broad):
+    data = good()
+    data["teme"][0]["ce_ar_infirma"] = "Dacă RSP ar rămâne în urma SPY."
+    data["scenarii"][1]["conditii"] = "IWM depășește SPY pe 3 luni."
+    data["contradictii"][0]["text"] = "VIX normal."
+    assert kinds(data, broad) == []
+    data["teme"][0]["ce_inseamna"] = "RSP a rămas în urma SPY."                    # afirmație despre azi: se verifică
+    assert ("teme[0].ce_inseamna", "sens") in kinds(data, broad)
+
+
+@pytest.mark.parametrize("text, wrong", [
+    ("Participarea e îngustă.", True), ("Trend slab și participare îngustă.", True), ("Participarea nu e îngustă.", False),
+    ("Nu e o piață îngustă.", False), ("Spread-ul s-a îngustat.", False)])
+def test_participare_ingusta_cand_rsp_e_inainte(broad, text, wrong):
+    data = good()
+    data["contradictii"][0]["text"] = "VIX normal."
+    data["teme"][0]["ce_inseamna"] = text
+    assert (("teme[0].ce_inseamna", "sens") in kinds(data, broad)) is wrong
+
+
+def test_percentila_perioada_o_data_in_camp(snap):
+    data = good()
+    data["teme"][0]["ce_vedem"] = "Percentila 91% în ultimii ~3 ani. Percentila 91% rămâne sus."
+    data["verdict"]["motivare"] = "Creditul e scump în percentile."                # fără cifră: nimic de datat
+    assert kinds(data, snap) == []
 
 
 def test_scenariu_lipsa_si_raspuns_gol(snap):
@@ -139,7 +181,7 @@ def test_compara_variante_reluare_si_raport(folder, monkeypatch, capsys):
     monkeypatch.setattr(tool, "chat", fake_chat(calls))
     args = ["--secrets", "/nu/exista"]
     assert tool.main(args) == 0
-    assert calls == [(16384, False), (32768, False), (32768, True)] * 2           # 2 ședințe distincte × 3 variante
+    assert calls == [(16384, False), (49152, False), (49152, True)] * 2           # 2 ședințe distincte × 3 variante
     names = sorted(p.name for p in (folder / "evaluare" / "comparatie").glob("*.json"))
     assert len(names) == 6 and not any("2026-12-18_100000" in n for n in names)   # doar ultimul fișier al ședinței
     text = (folder / "evaluare" / "comparatie" / "raport.md").read_text(encoding="utf-8")
@@ -154,3 +196,26 @@ def test_compara_esecuri(folder, monkeypatch, capsys):
     assert "fără răspuns valid: răspuns gol" in capsys.readouterr().out
     monkeypatch.setattr(tool, "chat", fake_chat([], fail="conexiune (ConnectionError)"))
     assert tool.main(["--secrets", "/nu/exista", "--refa"]) == 3
+
+
+def test_proba_verdictului(folder, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(tool, "chat", fake_chat(calls))
+    assert tool.main(["--secrets", "/nu/exista", "--proba-verdict"]) == 0
+    assert calls == [(49152, True)] * 2
+    assert (folder / "evaluare" / "comparatie" / "raport_verdict.md").exists()
+    crisis, boom = (prepare(s).facts() for _, s in tool.probe_sources())
+    assert crisis["relatii.semne_de_stres_financiar"].startswith("4 din 4")
+    assert boom["relatii.semne_de_stres_financiar"].startswith("0 din 4")
+
+
+def test_variante_si_contextul_depasit(folder, monkeypatch):
+    calls = []
+    monkeypatch.setattr(tool, "chat", fake_chat(calls))
+    assert tool.main(["--secrets", "/nu/exista", "--variante", "nou-gandire", "--sedinte", "1"]) == 0
+    assert calls == [(49152, True)]
+    with pytest.raises(SystemExit):
+        tool.main(["--variante", "altceva"])
+    # cazul real din 30.12.2026: 11.527 + 25.103 = 36.630 > 32.768
+    assert "36630 din 32768" in tool.context_note({"tokeni_intrare": 11527, "tokeni_iesire": 25103, "num_ctx": 32768})
+    assert tool.context_note({"tokeni_intrare": 11527, "tokeni_iesire": 25103, "num_ctx": 49152}) == ""

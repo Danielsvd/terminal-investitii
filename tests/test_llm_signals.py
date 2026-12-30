@@ -2,7 +2,7 @@
 import pytest
 
 from analytics.llm_guard import fact_pack, verify_numbers
-from analytics.llm_signals import SECTION_ID, derived_signals, with_signals
+from analytics.llm_signals import MARKS_ID, SECTION_ID, derived_signals, with_signals
 from analytics.market_snapshot import PageSnapshot
 from tools.llm_market_run import example_snapshot
 
@@ -90,7 +90,7 @@ def test_trendul_pe_regiuni(t, text):
 
 def test_latimea():
     s = derived_signals({"latime.rsp_spy_diferenta_3_luni": "+4,0 pp", "latime.iwm_spy_diferenta_3_luni": "-1,0 pp"})
-    assert "nu și companiile mici" in s["Lățimea pieței SUA pe 3 luni"]
+    assert "participarea NU e îngustă" in s["Lățimea pieței SUA pe 3 luni"]
 
 
 def test_semnele_de_stres():
@@ -109,4 +109,9 @@ def test_with_signals_nu_modifica_originalul_si_acopera_numerele():
     assert with_signals(out).to_dict() == out.to_dict()                    # aplicat de două ori: același rezultat
     pack = fact_pack(out.facts())
     assert all(not verify_numbers(v, pack, allowed=out.allowed) for v in out.sections[SECTION_ID]["valori"].values())
-    assert SECTION_ID not in with_signals(PageSnapshot(date="x")).sections
+    assert list(with_signals(PageSnapshot(date="x")).sections) == [MARKS_ID]
+
+
+def test_bvb_mai_scumpa_decat_titlurile():
+    s = derived_signals({"prima_risc.bvb_prima_de_risc_pp": "-1,55"})
+    assert "cu 1,55 pp mai puțin" in s["BVB față de titlurile de stat"] and "mai scumpe decât titlurile" in s["BVB față de titlurile de stat"]

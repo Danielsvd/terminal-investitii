@@ -17,6 +17,19 @@ from data.helpers import ro
 
 SECTION_ID = "relatii"
 SECTION_TITLE = "Relații calculate de aplicație din valorile de mai sus"
+MARKS_ID = "repere"
+MARKS_TITLE = "Repere fixe (praguri și ținte, nu date de azi)"
+# Pragurile pe care pagina și glosarul le folosesc deja. La proba din 30.12.2026, fără ele, modelul a scris că o
+# inflație de 2,70% e sub ținta BCE, că NFCI în scădere e rău și că regula Sahm se declanșează peste 0.
+MARKS = {
+    "Ținta de inflație Fed (PCE)": "2%", "Ținta de inflație BCE": "2%", "Ținta de inflație BNR": "2,5% ± 1 pp",
+    "VIX": "sub 15 calm, 15–20 normal, 20–30 tensiune, peste 30 frică",
+    "VIX / VIX3M": "peste 1 = stres acut pe termen scurt",
+    "Regula Sahm": "se declanșează de la 0,50 pp; o valoare pozitivă mai mică nu e semnal de recesiune",
+    "CFNAI-MA3": "0 = creștere la trend; sub −0,70 = zona care a însoțit recesiunile",
+    "NFCI": "sub 0 = condiții financiare mai relaxate decât media, peste 0 = mai strânse; când SCADE, condițiile se relaxează",
+    "Trend n/3": "peste SMA 50, peste SMA 200, SMA 50 peste SMA 200",
+}
 # Pilonii cu metodologia în discuție (M1, M2 din verificarea paginii, 27.12.2026)
 DEBATED = ("dolar", "curba")
 SCORE_TOLERANCE = 1.0      # pilonii sunt afișați rotunjit la întreg
@@ -132,11 +145,14 @@ def _rate_relations(num):
     if dfed is not None and dcpi is not None and dfed != 0 and dcpi != 0:
         word = lambda d: "a crescut" if d > 0 else "a scăzut"
         out["Fed și inflația pe 3 luni"] = f"dobânda Fed {word(dfed)} ({_pp(dfed)}), inflația CPI {word(dcpi)} ({_pp(dcpi)})"
-    erp = num("prima_risc.s_p_500_prima_de_risc_pp")
-    if erp is not None and erp != 0:
-        out["S&P 500 față de titlurile de stat"] = f"profiturile la prețul de azi dau cu {_pp(abs(erp), False)} " + (
-            "mai puțin decât titlurile pe 10 ani: prețul se justifică doar prin creșterea profiturilor" if erp < 0
-            else "mai mult decât titlurile pe 10 ani, înainte de creșterea profiturilor")
+    for name in ("S&P 500", "BVB"):
+        erp = num(f"prima_risc.{slug(name)}_prima_de_risc_pp")
+        if erp:
+            out[f"{name} față de titlurile de stat"] = f"profiturile la prețul de azi dau cu {_pp(abs(erp), False)} " + (
+                "mai puțin decât titlurile pe 10 ani: acțiunile sunt mai scumpe decât titlurile, prețul se justifică "
+                "doar prin creșterea profiturilor" if erp < 0 else
+                "mai mult decât titlurile pe 10 ani: acțiunile sunt mai ieftine decât titlurile, înainte de creșterea "
+                "profiturilor")
     return out
 
 
@@ -154,9 +170,10 @@ def _market_relations(num, facts):
     rsp, iwm = num("latime.rsp_spy_diferenta_3_luni"), num("latime.iwm_spy_diferenta_3_luni")
     if rsp and iwm:
         out["Lățimea pieței SUA pe 3 luni"] = {
-            (True, True): "și RSP, și IWM înaintea SPY: participare largă",
+            (True, True): "și RSP, și IWM înaintea SPY: participare largă, scăderea sau creșterea nu ține de câteva companii mari",
             (False, False): "și RSP, și IWM în urma SPY: piața e dusă de companiile mari",
-            (True, False): "RSP înaintea SPY, IWM în urma SPY: participă companiile din indice, nu și companiile mici",
+            (True, False): "RSP înaintea SPY, IWM în urma SPY: compania medie din S&P 500 merge mai bine decât indicele, deci "
+                           "companiile foarte mari îl trag în jos; participarea NU e îngustă, dar companiile mici rămân în urmă",
             (False, True): "RSP în urma SPY, IWM înaintea SPY: companiile mici merg mai bine decât media indicelui",
         }[(rsp > 0, iwm > 0)]
     return out
@@ -190,10 +207,11 @@ def derived_signals(facts):
 
 
 def with_signals(snapshot):
-    """O copie a instantaneului, cu secțiunea `relatii` adăugată la sfârșit. Originalul nu se modifică."""
+    """O copie a instantaneului, cu secțiunile `relatii` și `repere` la sfârșit. Originalul nu se modifică."""
     snap = PageSnapshot.from_dict(snapshot.to_dict())
-    snap.sections = {k: v for k, v in snap.sections.items() if k != SECTION_ID}
+    snap.sections = {k: v for k, v in snap.sections.items() if k not in (SECTION_ID, MARKS_ID)}
     signals = derived_signals(snap.facts())
     if signals:
         snap.add_metrics(SECTION_ID, SECTION_TITLE, signals)
+    snap.add_metrics(MARKS_ID, MARKS_TITLE, MARKS)
     return snap

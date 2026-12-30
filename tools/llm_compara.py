@@ -10,6 +10,8 @@ O rulare întreruptă se reia: ce s-a făcut deja se sare (`--refa` rulează din
 Utilizare (din rădăcina repo-ului):
     .venv/bin/python -m tools.llm_compara                     # ultimele 2 ședințe, modelul din secrets.toml
     .venv/bin/python -m tools.llm_compara --sedinte 1 --model qwen3.8:27b-mlx
+    .venv/bin/python -m tools.llm_compara --variante nou-gandire
+    .venv/bin/python -m tools.llm_compara --proba-verdict     # criză și piață bună, sintetice: se schimbă verdictul?
     .venv/bin/python -m tools.llm_compara --raport            # doar raportul, fără model
 
 Raportul măsoară corectitudinea și timpul. Calitatea interpretării o judecă cititorul.
@@ -29,11 +31,50 @@ if str(ROOT) not in sys.path:
 
 from analytics import llm_analysis as new, llm_market as old  # noqa: E402
 from analytics.llm_eval import session_of  # noqa: E402
+from analytics.market_snapshot import PageSnapshot  # noqa: E402
 from data.helpers import now_ro  # noqa: E402
 from data.llm_client import LlmConfig, LlmError, chat, load_config, ping  # noqa: E402
 from tools.llm_eval import MODEL_FAILURES, load_sources, loaded_gb, read_settings, unload, write_json  # noqa: E402
 
 VARIANTS = ("vechi", "nou", "nou-gandire")
+
+
+def _probe(day, score, label, vix, vix_label, vterm, vterm_label, hy, trend, mom, from_high, rsp, iwm, erp, fed, cpi, cpi_3m,
+           sahm, sahm_label, cfnai, effect):
+    s = PageSnapshot(date=day)
+    s.add_metrics("macro", "Scorul macro", {"Scor": score, "Eticheta": label, "Ponderi cu date": "100%"})
+    s.add_metrics("azi", "VIX azi", {"VIX": vix, "VIX stare": vix_label})
+    s.add_table("piete", "Piețele: regimul tehnic", [
+        {"Piață": n, "Trend": trend, "Momentum 12-1": mom, "De la maximul pe 52 săpt.": from_high, "Data": day}
+        for n in ("S&P 500", "Nasdaq Composite", "STOXX Europe 600", "DAX", "BET (prin ETF TVBETETF)")],
+        ["Piață"], ["Trend", "Momentum 12-1", "De la maximul pe 52 săpt.", "Data"])
+    s.add_table("latime", "Lățimea pieței SUA", [{"Pereche": "RSP / SPY", "Diferență 3 luni": rsp},
+                                                {"Pereche": "IWM / SPY", "Diferență 3 luni": iwm}], ["Pereche"], ["Diferență 3 luni"])
+    s.add_table("dobanzi", "Dobânzi", [
+        {"Piață": "SUA", "Indicator": "Dobânda Fed (efectivă)", "Valoare (%)": fed[0], "Δ 3 luni (pp)": fed[1]},
+        {"Piață": "SUA", "Indicator": "Inflația CPI, an/an", "Valoare (%)": cpi, "Δ 3 luni (pp)": cpi_3m}],
+        ["Piață", "Indicator"], ["Valoare (%)", "Δ 3 luni (pp)"])
+    s.add_table("prima_risc", "Prima de risc (proxy)", [{"Piață": "S&P 500", "Prima de risc (pp)": erp}], ["Piață"], ["Prima de risc (pp)"])
+    s.add_metrics("stres", "Stresul pieței", {
+        "VIX / VIX3M": vterm, "VIX / VIX3M stare": vterm_label, "Spread high yield": hy[0], "Spread high yield Δ o lună": hy[1],
+        "Spread high yield Δ 3 luni": hy[2], "Spread high yield percentila în ~3 ani": hy[3]})
+    s.add_table("directia", "Direcția economiei", [
+        {"Indicator": n, "Efect": effect} for n in ("Spread high yield", "Chicago Fed NFCI (peste 0 = mai strânse)",
+                                                    "Producția industrială, an/an", "Rata șomajului")], ["Indicator"], ["Efect"])
+    s.add_metrics("ciclul", "Ciclul economic SUA", {"CFNAI-MA3": cfnai, "Regula Sahm": sahm, "Regula Sahm stare": sahm_label})
+    return s
+
+
+def probe_sources():
+    """Două pagini SINTETICE, opuse: o criză și o piață bună. Verdictul trebuie să difere între ele."""
+    return [
+        ("proba_criza", _probe("proba-criză", "11,0", "DEFAVORABIL", "44,10", "frică", "1,21", "🔴 stres acut",
+                               ("8,90 pp", "+3,10 pp", "+4,60 pp", "100%"), "0/3", "-24,0%", "-31,0%", "-6,0 pp", "-9,0 pp",
+                               "-0,40", ("4,60", "-0,25"), "4,20", "+0,30", "0,80 pp", "declanșată", "-1,10", "nefavorabil")),
+        ("proba_piata_buna", _probe("proba-bună", "91,0", "FAVORABIL", "12,30", "calm", "0,81", "🟢 normal",
+                                    ("2,70 pp", "-0,15 pp", "-0,40 pp", "8%"), "3/3", "+19,0%", "-0,4%", "+2,0 pp", "+3,5 pp",
+                                    "+2,10", ("2,90", "-0,50"), "2,10", "-0,40", "0,00 pp", "nedeclanșată", "0,25", "favorabil")),
+    ]
 
 
 def version_of(variant):
@@ -102,18 +143,25 @@ def judge(rec, snapshot):
     return c.badge(), [f"{i.where} · {new.KINDS[i.kind]}: {i.detail}".rstrip(": ") for i in c.issues], new.to_markdown(c)
 
 
-def report(chosen, model, out_dir):
+def context_note(rec):
+    """Avertisment când intrarea + ieșirea au depășit contextul: începutul promptului se poate pierde fără eroare."""
+    used, ctx = (rec.get("tokeni_intrare") or 0) + (rec.get("tokeni_iesire") or 0), rec.get("num_ctx")
+    return f" · ⚠️ context depășit ({used} din {ctx})" if ctx and used > ctx else ""
+
+
+def report(chosen, model, out_dir, variants=VARIANTS):
     shown = lambda x: "N/A" if x is None else str(x).replace(".", ",")
     table = ["| Ședința | Varianta | Verificare | Timp (s) | Tokeni intrare / ieșire | Gândire (caractere) | Memorie (GB) |",
              "|---|---|---|---|---|---|---|"]
     texts = []
     for name, snap in chosen:
-        for variant in VARIANTS:
+        for variant in variants:
             path = result_path(out_dir, name, model, variant)
             if not path.exists():
                 continue
             rec = json.loads(path.read_text(encoding="utf-8"))
             badge, issues, text = judge(rec, snap)
+            badge += context_note(rec)
             mem = rec.get("memorie_gb")
             table.append(f"| {session_of(snap)} | {variant} | {badge} | {shown(rec['ceas_s'])} | "
                          f"{shown(rec.get('tokeni_intrare'))} / {shown(rec.get('tokeni_iesire'))} | "
@@ -129,6 +177,8 @@ def main(argv=None):
     ap.add_argument("--folder", help="folderul cu instantanee (implicit LLM_SNAPSHOT_DIR)")
     ap.add_argument("--sedinte", type=int, default=2, help="câte ședințe distincte, de la cea mai nouă")
     ap.add_argument("--model", help="modelul (implicit LLM_MODEL)")
+    ap.add_argument("--variante", default=",".join(VARIANTS), help="variantele, separate prin virgulă")
+    ap.add_argument("--proba-verdict", action="store_true", help="două pagini sintetice opuse, doar analiza cu gândire")
     ap.add_argument("--raport", action="store_true", help="doar raportul din ce există")
     ap.add_argument("--refa", action="store_true", help="rulează din nou și ce există")
     ap.add_argument("--timeout", type=float, default=900.0)
@@ -136,6 +186,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.sedinte < 1:
         ap.error("--sedinte trebuie să fie cel puțin 1")
+    variants = tuple(dict.fromkeys(v.strip() for v in args.variante.split(",") if v.strip()))
+    if not variants or set(variants) - set(VARIANTS):
+        ap.error("--variante: alege din " + ", ".join(VARIANTS))
 
     cfg = load_config(args.secrets)
     if cfg is None:
@@ -147,13 +200,16 @@ def main(argv=None):
         print("Lipsește folderul: LLM_SNAPSHOT_DIR în secrets.toml sau --folder.")
         return 1
     folder = Path(folder).expanduser()
-    chosen = last_sessions(load_sources(folder), args.sedinte)
+    if args.proba_verdict:
+        chosen, variants = probe_sources(), ("nou-gandire",)
+    else:
+        chosen = last_sessions(load_sources(folder), args.sedinte)
     if not chosen:
         print(f"Niciun instantaneu în {folder}.")
         return 1
     out_dir, code = folder / "evaluare" / "comparatie", 0
 
-    todo = [(n, s, v) for n, s in chosen for v in VARIANTS
+    todo = [(n, s, v) for n, s in chosen for v in variants
             if args.refa or not result_path(out_dir, n, cfg.model, v).exists()]
     if todo and not args.raport:
         pr = ping(cfg)
@@ -172,10 +228,11 @@ def main(argv=None):
         finally:
             unload(cfg.url, cfg.model)
 
-    table, texts = report(chosen, cfg.model, out_dir)
+    table, texts = report(chosen, cfg.model, out_dir, variants)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "raport.md").write_text(f"{table}\n\n{texts}\n", encoding="utf-8")
-    print(f"\n{table}\n\nTextele complete: {out_dir / 'raport.md'}")
+    name = "raport_verdict.md" if args.proba_verdict else "raport.md"
+    (out_dir / name).write_text(f"{table}\n\n{texts}\n", encoding="utf-8")
+    print(f"\n{table}\n\nTextele complete: {out_dir / name}")
     return code
 
 

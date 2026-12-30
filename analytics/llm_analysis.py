@@ -8,7 +8,8 @@ interpretare, iar schema îi cere pentru fiecare temă ce înseamnă datele și 
 
 Verdictul e opinia modelului: nu intră în niciun scor, poartă „descriptiv, netestat” și trebuie să aibă argument
 contra. Python verifică numerele, cheile, titlurile citate, calendarul, sensul lățimii pieței și percentilele fără
-perioadă. NU poate verifica dacă o interpretare e bună: pentru asta sunt notele lui Daniel și jurnalul verdictelor.
+perioadă, cheile scrise în text și „piață îngustă” când RSP e înaintea SPY. Condițiile („ce ar infirma”, scenarii) sunt
+ipoteze: acolo sensul nu se compară cu datele de azi. NU poate verifica dacă o interpretare e bună: pentru asta sunt notele lui Daniel și jurnalul verdictelor.
 """
 import re
 from dataclasses import dataclass, field
@@ -17,8 +18,10 @@ from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, ver
 from analytics.llm_sense import small_cap_issues, width_sense_issues
 from analytics.llm_signals import with_signals
 
-ANALYSIS_VERSION = "analiza_piata-1"
-NUM_CTX = 32768                   # promptul (~10.000 de tokeni) + răspunsul mai lung + eventual gândirea
+ANALYSIS_VERSION = "analiza_piata-2"
+# Măsurat 30.12.2026, cu gândire: 11.527 tokeni la intrare + 25.103 la ieșire = 36.630, peste 32.768 (contextul primei
+# versiuni). Peste limită, începutul (regulile și datele) poate fi pierdut fără nicio eroare.
+NUM_CTX = 49152
 MAX_FACTS = 6
 POSTURES = ("ofensiv", "echilibrat", "defensiv")
 CONFIDENCE = ("scăzută", "medie", "ridicată")
@@ -58,7 +61,8 @@ a. Pornești de la întrebarea: ce forță conduce piețele acum? Alegi 1–2 fo
 b. Pentru fiecare temă: faptul, apoi mecanismul (de ce contează), apoi consecința, apoi ce dată ar infirma concluzia.
 c. Deosebești nivelul de direcție, și direcția pe 3 luni de cea din ultima lună. Când se contrazic, spui care e mai recentă.
 d. Cauți dovezi contra propriei concluzii. Dacă sunt puternice, scazi încrederea.
-e. Folosești secțiunea „Relații calculate”: sunt legăturile dintre date, deja verificate. Le interpretezi, nu le copiezi.
+e. Folosești secțiunea „Relații calculate”: sunt legăturile dintre date, deja verificate. Le interpretezi, nu le copiezi. Concluzia ta nu poate avea sensul opus celui scris acolo.
+f. Secțiunea „Repere fixe” conține pragurile și țintele. Când spui „sub țintă”, „peste prag” sau „se declanșează”, compari cu ele.
 
 CADRU DE INTERPRETARE (reguli generale, nu date de azi; nu spui că s-au întâmplat dacă datele nu o arată)
 - Randamente mari din cauza dobânzii reale: apasă pe evaluările acțiunilor scumpe și pe aur. Randamente mari din cauza inflației așteptate: alt mecanism, apasă mai ales pe obligațiunile lungi.
@@ -68,22 +72,23 @@ CADRU DE INTERPRETARE (reguli generale, nu date de azi; nu spui că s-au întâm
 - Trendul „n/3” se bazează pe mediile de 50 și 200 de ședințe: 0/3 e o slăbiciune de luni, nu de zile.
 - Scor macro favorabil cu bursa în trend slab: fie bursa anticipează ceva ce pilonii nu văd, fie scorul e susținut de piloni slabi. Verifici care.
 - Primă de risc negativă: acțiunile depind de creșterea profiturilor; o dezamăgire se plătește mai scump.
-- Participare îngustă: indicele depinde de câteva companii. Participare largă: scăderea sau creșterea e mai sănătoasă ca bază.
+- RSP în urma SPY: participare îngustă, indicele depinde de câteva companii mari. RSP înaintea SPY: compania medie merge mai bine decât indicele; dacă indicele scade, îl trag în jos companiile foarte mari.
+- E/P sub randamentul titlurilor înseamnă acțiuni mai SCUMPE decât titlurile, nu mai atractive.
 - Dolar în creștere: ajută în lei deținerile în dolari, apasă pe aur, materii prime și piețe emergente. Un câștig în lei venit din curs nu e câștig al companiilor și se poate întoarce.
 - Curbă pozitivă după inversare: nu e automat semn bun; istoric, recesiunile au venit adesea după normalizare.
 - România: randamentul titlurilor se judecă după inflație și față de Germania (prima de risc de țară). BVB are lichiditate mică și depinde de riscul de țară.
 - Aurul: sensibil la dobânda reală și la dolar. Dacă aurul scade fără ca acestea să fi crescut, cauza e în altă parte și spui că nu o vezi în date.
 
 REGULI OBLIGATORII
-1. Folosești DOAR numere din date, scrise exact ca acolo (virgulă la zecimale). Nu calculezi alte numere, nu estimezi, nu dai probabilități, ținte de preț sau niveluri de indice viitoare.
+1. Folosești DOAR numere din date, scrise exact ca acolo (virgulă la zecimale). Nu calculezi alte numere, nu estimezi, nu dai probabilități, ținte de preț sau niveluri de indice viitoare. Nici pragurile din condiții nu le inventezi: folosești valoarea de azi („peste 3,51 pp de acum”) sau un reper fix; altfel descrii direcția în cuvinte.
 2. Nu folosești ce știi din altă parte despre evenimente, companii sau istoric. „N/A” rămâne necunoscut. Dacă datele nu ajung pentru o concluzie, o spui.
 3. Cheile cu „delta” sunt variații, nu niveluri; spui mereu perioada. „Diferență N luni” la lățime = diferența de randament dintre cele două ETF-uri. O percentilă se scrie mereu cu perioada ei („în ultimii ~3 ani”).
-4. „fapte”: cheile exacte din stânga semnului „=”, fără „=” și fără valoare; între una și 6 chei la fiecare temă și contradicție. Corect: "fapte": ["macro.scor", "azi.vix"].
+4. „fapte”: cheile exacte din stânga semnului „=”, fără „=” și fără valoare; între una și 6 chei la fiecare temă și contradicție. Corect: "fapte": ["macro.scor", "azi.vix"]. Cheile apar DOAR în „fapte”; în text scrii numele indicatorului în română.
 5. Numele piețelor și indicatorilor le scrii ca în date. Randamentul și prețul unei obligațiuni merg invers.
 6. Titlurile de știri se folosesc DOAR în „cauze”, cu „titlu” copiat literal, fără „Tn =”, iar textul în română spune doar ce spune titlul. Un titlu fără informație despre o cauză nu se folosește. Listă goală dacă nu ai.
 7. „de_urmarit”: doar publicări din calendar, cu data și numele de acolo.
 8. Deosebești faptul de interpretare: „datele arată” pentru fapte, „sugerează”, „e compatibil cu” pentru interpretări.
-9. Scrii corect în română, cu diacritice, fraze clare, fără clișee („într-o piață volatilă”, „rămâne de văzut”) și fără să repeți aceeași idee în două locuri.
+9. Scrii corect în română, cu diacritice, fraze clare, fără clișee („într-o piață volatilă”, „rămâne de văzut”) fără cuvinte englezești (în afară de numele indicatorilor) și fără să repeți aceeași idee în două locuri.
 
 CE SCRII
 - pe_scurt: 3–4 propoziții cu teza ta: ce conduce piața, ce e cel mai important și ce urmează de aici.
@@ -92,7 +97,7 @@ CE SCRII
 - contradictii: 1–3, cu explicația ta despre care semnal cântărește mai mult și de ce.
 - scenarii: exact 3 („de bază”, „favorabil”, „nefavorabil”), cu condiții care se pot urmări în datele paginii.
 - consecinte: câte una pentru acțiuni SUA, acțiuni Europa, acțiuni România, titluri de stat, aur, numerar: ce susține și ce apasă fiecare activ. Dacă există secțiunea „portofoliu”, legi consecințele de ponderile de acolo.
-- verdict: cum ai poziționa un portofoliu pe termen lung. 2–4 argumente pro, cel mai puternic argument contra, ce ar schimba verdictul, apoi postura (ofensiv, echilibrat sau defensiv), încrederea (scăzută, medie sau ridicată) și motivarea în 2–3 propoziții. Încrederea e „ridicată” doar dacă semnalele principale sunt de acord. Fără ordine de cumpărare sau vânzare.
+- verdict: cum ai poziționa un portofoliu pe termen lung. 2–4 argumente pro, cel mai puternic argument contra, ce ar schimba verdictul, apoi postura (ofensiv, echilibrat sau defensiv), încrederea (scăzută, medie sau ridicată) și motivarea în 2–3 propoziții. Postura rezultă din patru blocuri: trendul piețelor, creditul și volatilitatea, politica monetară și inflația, evaluarea. Ofensiv: cel puțin trei susțin riscul și niciunul nu arată stres. Defensiv: cel puțin trei apasă sau există stres acut în credit și volatilitate. Echilibrat: restul. „Echilibrat” nu e alegerea de siguranță: în motivare spui cum stă fiecare bloc. Încrederea e „ridicată” doar dacă blocurile sunt de acord. Fără ordine de cumpărare sau vânzare.
 
 EXEMPLU DE STIL (A, B și C țin locul indicatorilor)
 Slab: „A este X, iar B este Y.”
@@ -124,7 +129,7 @@ class Issue:
 KINDS = {
     "numar": "numere fără acoperire", "sens": "afirmații cu sensul contrazis de date", "cheie": "chei inexistente",
     "fara_fapte": "teme sau contradicții fără fapte", "prea_multe": f"liste cu peste {MAX_FACTS} chei",
-    "percentila": "percentile fără perioadă", "cauza": "cauze fără titlu verificat (ascunse)",
+    "percentila": "percentile fără perioadă", "cheie_text": "chei de date scrise în text", "cauza": "cauze fără titlu verificat (ascunse)",
     "calendar": "evenimente care nu sunt în calendar", "lipsa": "părți lipsă", "format": "câmpuri cu format greșit",
 }
 
@@ -150,7 +155,11 @@ class Check:
 
 _TITLE_LABEL = re.compile(r"^\s*T\d{1,2}\s*=\s*")
 _SENTENCE = re.compile(r"(?<=[.;!?])\s+")
-_PERCENTILE = re.compile(r"percentil", re.IGNORECASE)
+_PERCENTILE = re.compile(r"percentil\w*[^.;]{0,25}\d|\d+\s?%[^.;]{0,15}percentil", re.IGNORECASE)
+_RAW_KEY = re.compile(r"\b[a-z][a-z0-9_]*\.[a-z][a-z0-9_]{2,}\b")
+_NARROW = re.compile(r"(?:particip\w+|pia[țt]\w+|l[ăa][țt]im\w+)(?:\s+\w+){0,2}\s+[îi]ngust[ăa]\b", re.IGNORECASE)
+_NOT = re.compile(r"\bnu\b[^.;,]*$", re.IGNORECASE)
+_RSP = ("latime.rsp_spy_diferenta_3_luni", "latime.rsp_spy_diferenta_12_luni")
 _YEARS = re.compile(r"\bani(?:i|lor)?\b", re.IGNORECASE)
 
 
@@ -161,33 +170,43 @@ class _Reader:
         self.snapshot, self.facts = snapshot, snapshot.facts()
         self.pack, self.allowed = fact_pack(self.facts), tuple(snapshot.allowed)
         self.check = Check(answer={})
+        ahead = [t.candidates[0][0] > 0 for k in _RSP for t in extract_numbers(self.facts.get(k) or "")[:1] if t.candidates]
+        self.broad = bool(ahead) and all(ahead)          # RSP înaintea SPY pe toate orizonturile cunoscute
 
     def issue(self, where, kind, detail=""):
         self.check.issues.append(Issue(where, kind, detail))
 
-    def text(self, obj, key, where, extra=(), required=True):
+    def text(self, obj, key, where, extra=(), hypothesis=False):
         value = obj.get(key)
         where = f"{where}.{key}" if where else key
         if value is not None and not isinstance(value, str):
             self.issue(where, "format")
             return ""
         value = (value or "").strip()
-        if not value and required:
+        if not value:
             self.issue(where, "lipsa")
-        self.verify(where, value, extra)
+        self.verify(where, value, extra, hypothesis)
         return value
 
-    def verify(self, where, value, extra=()):
+    def verify(self, where, value, extra=(), hypothesis=False):
         missing = verify_numbers(value, self.pack, allowed=self.allowed + tuple(extra))
         if missing:
             self.check.tokens[where] = missing
             for tok in missing:
                 self.issue(where, "numar", tok.text)
+        for m in _RAW_KEY.finditer(value):
+            if m.group(0).split(".", 1)[0] in self.snapshot.sections:
+                self.issue(where, "cheie_text", m.group(0))
+        # perioada percentilei ajunge o dată în același câmp
+        if _PERCENTILE.search(value) and not _YEARS.search(value):
+            self.issue(where, "percentila", next(s for s in _SENTENCE.split(value) + [value] if _PERCENTILE.search(s)))
+        if hypothesis:                                   # „dacă RSP ar rămâne în urma SPY” nu contrazice datele de azi
+            return
         for detail in width_sense_issues(value, self.facts) + small_cap_issues(value, self.facts):
             self.issue(where, "sens", detail)
-        for sentence in _SENTENCE.split(value):
-            if _PERCENTILE.search(sentence) and not _YEARS.search(sentence):
-                self.issue(where, "percentila", sentence)
+        for m in _NARROW.finditer(value) if self.broad else ():
+            if not _NOT.search(value[:m.start()]) and not re.search(r"\bnu\b", m.group(0), re.IGNORECASE):
+                self.issue(where, "sens", f"„{m.group(0)}”, dar RSP / SPY pe 3 luni: {self.facts.get(_RSP[0])}")
 
     def rows(self, obj, key):
         """Elementele-obiect ale unei liste, cu locul lor („teme[0]”)."""
@@ -259,14 +278,15 @@ def validate_analysis(data, snapshot):
     ans = r.check.answer
     ans["pe_scurt"] = r.text(data, "pe_scurt", "")
     ans["regim"] = r.text(data, "regim", "")
-    ans["teme"] = [{**{k: r.text(t, k, w) for k in ("tema", "ce_vedem", "ce_inseamna", "ce_ar_infirma")},
+    ans["teme"] = [{**{k: r.text(t, k, w, hypothesis=k == "ce_ar_infirma")
+                       for k in ("tema", "ce_vedem", "ce_inseamna", "ce_ar_infirma")},
                     "fapte": r.keys(t, w)} for w, t in r.rows(data, "teme")]
     if not ans["teme"]:
         r.issue("teme", "lipsa")
     ans["contradictii"] = [{"text": r.text(c, "text", w), "explicatie": r.text(c, "explicatie", w),
                             "fapte": r.keys(c, w)} for w, c in r.rows(data, "contradictii")]
-    ans["scenarii"] = [{"nume": r.choice(s, "nume", w, SCENARIOS), "conditii": r.text(s, "conditii", w),
-                        "consecinte": r.text(s, "consecinte", w)} for w, s in r.rows(data, "scenarii")]
+    ans["scenarii"] = [{"nume": r.choice(s, "nume", w, SCENARIOS), "conditii": r.text(s, "conditii", w, hypothesis=True),
+                        "consecinte": r.text(s, "consecinte", w, hypothesis=True)} for w, s in r.rows(data, "scenarii")]
     for name in SCENARIOS:
         if name not in [s["nume"] for s in ans["scenarii"]]:
             r.issue("scenarii", "lipsa", name)
@@ -301,7 +321,7 @@ def validate_analysis(data, snapshot):
         "incredere": r.choice(v, "incredere", "verdict", CONFIDENCE),
         "motivare": r.text(v, "motivare", "verdict"), "argumente_pro": r.strings(v, "argumente_pro", "verdict"),
         "argument_contra": r.text(v, "argument_contra", "verdict"),
-        "ce_ar_schimba": r.text(v, "ce_ar_schimba", "verdict")}
+        "ce_ar_schimba": r.text(v, "ce_ar_schimba", "verdict", hypothesis=True)}
     return r.check
 
 
