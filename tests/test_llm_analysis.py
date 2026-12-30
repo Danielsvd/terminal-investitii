@@ -140,6 +140,15 @@ def test_infirmarea_din_mijlocul_frazei_ramane_si_plusul_lipit_dispare(broad):
     assert c.ok and c.answer["teme"][0]["ce_inseamna"] == "Nimic nu ar infirma direcția. RSP a bătut SPY cu +7,0 pp."
 
 
+@pytest.mark.parametrize("text, wrong", [
+    ("Spread-ul coboară sub 3,50 pp.", True), ("VIX trece peste 15,20.", True), ("VIX peste 20 sau VIX/VIX3M peste 1.", False),
+    ("Regula Sahm peste pragul de 0,50 pp.", False), ("Spread-ul, azi 3,50 pp, se lărgește pe 3 luni.", False)])
+def test_valoarea_de_azi_nu_e_prag(snap, text, wrong):
+    data = good()
+    data["verdict"]["ce_ar_schimba"] = text
+    assert (("verdict.ce_ar_schimba", "prag") in kinds(data, snap)) is wrong, kinds(data, snap)
+
+
 def test_percentila_perioada_o_data_in_camp(snap):
     data = good()
     data["teme"][0]["ce_vedem"] = "Percentila 91% în ultimii ~3 ani. Percentila 91% rămâne sus."
@@ -203,7 +212,7 @@ def test_compara_variante_reluare_si_raport(folder, monkeypatch, capsys):
     monkeypatch.setattr(tool, "chat", fake_chat(calls))
     args = ["--secrets", "/nu/exista"]
     assert tool.main(args) == 0
-    assert calls == [(16384, False), (49152, False), (49152, True)] * 2           # 2 ședințe distincte × 3 variante
+    assert calls == [(16384, False), (65536, False), (65536, True)] * 2           # 2 ședințe distincte × 3 variante
     names = sorted(p.name for p in (folder / "evaluare" / "comparatie").glob("*.json"))
     assert len(names) == 6 and not any("2026-12-18_100000" in n for n in names)   # doar ultimul fișier al ședinței
     text = (folder / "evaluare" / "comparatie" / "raport.md").read_text(encoding="utf-8")
@@ -224,7 +233,7 @@ def test_proba_verdictului(folder, monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(tool, "chat", fake_chat(calls))
     assert tool.main(["--secrets", "/nu/exista", "--proba-verdict"]) == 0
-    assert calls == [(49152, True)] * 2
+    assert calls == [(65536, True)] * 2
     assert (folder / "evaluare" / "comparatie" / "raport_verdict.md").exists()
     crisis, boom = (prepare(s).facts() for _, s in tool.probe_sources())
     assert crisis["relatii.semne_de_stres_financiar"].startswith("4 din 4")
@@ -237,9 +246,9 @@ def test_variante_si_contextul_depasit(folder, monkeypatch):
     calls = []
     monkeypatch.setattr(tool, "chat", fake_chat(calls))
     assert tool.main(["--secrets", "/nu/exista", "--variante", "nou-gandire", "--sedinte", "1"]) == 0
-    assert calls == [(49152, True)]
+    assert calls == [(65536, True)]
     with pytest.raises(SystemExit):
         tool.main(["--variante", "altceva"])
     # cazul real din 30.12.2026: 11.527 + 25.103 = 36.630 > 32.768
     assert "36630 din 32768" in tool.context_note({"tokeni_intrare": 11527, "tokeni_iesire": 25103, "num_ctx": 32768})
-    assert tool.context_note({"tokeni_intrare": 11527, "tokeni_iesire": 25103, "num_ctx": 49152}) == ""
+    assert tool.context_note({"tokeni_intrare": 11527, "tokeni_iesire": 25103, "num_ctx": 65536}) == ""

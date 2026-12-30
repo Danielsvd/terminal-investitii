@@ -12,11 +12,15 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
+from analytics import llm_analysis
+from analytics.llm_guard import extract_numbers
 from analytics.llm_market import (
     DEFAULT_NUM_CTX, SCHEMA, SYSTEM_PROMPT, build_record, build_user_prompt, validate_answer,
 )
+from analytics.market_snapshot import PageSnapshot
 from data.helpers import now_ro
 from data.llm_client import LlmError, chat, ping
 
@@ -37,11 +41,11 @@ class Interpretation:
 class JobBox:
     """Ultima interpretare, eroarea ultimei încercări și firul în curs."""
 
-    def __init__(self):
+    def __init__(self, last=None):
         self._lock = threading.Lock()
         self._thread = None
         self._started = None
-        self.last = None
+        self.last = last
         self.error = None
 
     @property
@@ -82,16 +86,128 @@ class JobBox:
         return not self.running
 
 
-def save_record(record, folder, when, model):
+def save_record(record, folder, when, model, prefix="piata_globala"):
     """Scrie înregistrarea în `folder` (creat la nevoie), un fișier pe generare. Întoarce calea; `OSError` la eșec."""
     path = Path(os.path.expanduser(str(folder)))
     path.mkdir(parents=True, exist_ok=True)
     name = re.sub(r"[^A-Za-z0-9.-]+", "-", model).strip("-")
-    out = path / f"piata_globala_{when:%Y-%m-%d_%H%M%S}_{name}.json"
+    out = path / f"{prefix}_{when:%Y-%m-%d_%H%M%S}_{name}.json"
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(out)
     return out
+
+
+ANALYSIS_PREFIX = "analiza_piata"
+ANALYSIS_TIMEOUT_S = 900.0        # măsurat 30.12.2026: 286–356 s cu gândire
+POLISH_TIMEOUT_S = 300.0
+
+POLISH_PROMPT = """Ești corector de limba română. Primești o listă de texte dintr-o analiză financiară. Corectezi DOAR ortografia, acordul, diacriticele, cuvintele inexistente și cuvintele englezești sau din alte limbi care au echivalent românesc. NU schimbi sensul, NU adaugi și NU scoți idei, NU atingi numerele, semnele, unitățile, numele de indici, indicatori și companii (VIX, RSP, SPY, high yield, Nasdaq Composite, trend 0/3). Un text corect îl întorci neschimbat. Răspunzi în JSON: {"texte": [...]}, cu același număr de texte, în aceeași ordine."""
+POLISH_SCHEMA = {"type": "object", "properties": {"texte": {"type": "array", "items": {"type": "string"}}},
+                 "required": ["texte"]}
+# Cuvintele care schimbă sensul: numărul lor trebuie să rămână același după corectură
+_MEANING = re.compile(r"\b(?:nu|fără|nici|sub|peste|înaintea|urma|crește|cresc|scade|scad|mai mult|mai puțin|mai mare|mai mic|"
+                      r"sus|jos|favorabil|nefavorabil|defensiv|ofensiv|scump|ieftin)\b", re.IGNORECASE)
+
+
+def _text_slots(answer):
+    """Locurile textelor de corectat: listă de (obiect, cheie). Titlurile citate, cheile și etichetele nu intră."""
+    slots = [(answer, k) for k in ("pe_scurt", "regim", "portofoliu") if answer.get(k)]
+    for key, names in (("teme", ("tema", "ce_vedem", "ce_inseamna", "ce_ar_infirma")), ("contradictii", ("text", "explicatie")),
+                       ("scenarii", ("conditii", "consecinte")), ("consecinte", ("text",)), ("cauze", ("text",))):
+        slots += [(row, n) for row in answer.get(key) or [] if isinstance(row, dict) for n in names if row.get(n)]
+    v = answer.get("verdict")
+    if isinstance(v, dict):
+        slots += [(v, k) for k in ("motivare", "argument_contra", "ce_ar_schimba", "termen_lung") if v.get(k)]
+        pro = v.get("argumente_pro")
+        if isinstance(pro, list):
+            slots += [(pro, i) for i in range(len(pro))]
+    return [(obj, k) for obj, k in slots if isinstance(obj[k], str)]
+
+
+def same_meaning_marks(before, after):
+    """True dacă textul corectat are aceleași numere (în aceeași ordine), aceleași cuvinte de sens și o lungime apropiată."""
+    numbers = lambda t: [tok.text for tok in extract_numbers(t)]
+    marks = lambda t: sorted(m.lower() for m in _MEANING.findall(t))
+    return (numbers(before) == numbers(after) and marks(before) == marks(after)
+            and 0.8 * len(before) <= len(after) <= 1.25 * len(before))
+
+
+def polish(cfg, answer, chat_fn=chat):
+    """Corectura limbii, într-o a doua cerere fără gândire. Întoarce (răspunsul, câte texte s-au schimbat, câte corecturi
+    au fost respinse). Un text se înlocuiește doar dacă trece `same_meaning_marks`; la orice eșec rămâne originalul."""
+    fixed = json.loads(json.dumps(answer))
+    slots = _text_slots(fixed)
+    if not slots:
+        return fixed, 0, 0
+    texts = [obj[k] for obj, k in slots]
+    try:
+        res = chat_fn(cfg, POLISH_PROMPT, json.dumps({"texte": texts}, ensure_ascii=False), schema=POLISH_SCHEMA,
+                      num_ctx=llm_analysis.NUM_CTX, timeout=POLISH_TIMEOUT_S)   # același context: altfel Ollama reîncarcă modelul
+    except LlmError as exc:
+        logger.warning("corectura limbii: %s", exc)
+        return fixed, 0, 0
+    new = res.data.get("texte")
+    if not isinstance(new, list) or len(new) != len(texts):
+        logger.warning("corectura limbii: alt număr de texte")
+        return fixed, 0, len(texts)
+    changed = rejected = 0
+    for (obj, k), old, text in zip(slots, texts, new):
+        if not isinstance(text, str) or text == old:
+            continue
+        if same_meaning_marks(old, text):
+            obj[k], changed = text, changed + 1
+        else:
+            rejected += 1
+    return fixed, changed, rejected
+
+
+def analyze_market(cfg, snapshot, save_dir=None, ping_fn=ping, chat_fn=chat, now_fn=now_ro):
+    """Analiza cu gândire, corectura limbii, verificarea și salvarea. `Interpretation.verification` e `llm_analysis.Check`."""
+    pr = ping_fn(cfg)
+    if not pr.ok:
+        raise LlmError(pr.reason or "Ollama indisponibil")
+    snap = llm_analysis.prepare(snapshot)
+    t0 = time.perf_counter()
+    res = chat_fn(cfg, llm_analysis.SYSTEM_PROMPT, llm_analysis.build_user_prompt(snap), schema=llm_analysis.SCHEMA,
+                  num_ctx=llm_analysis.NUM_CTX, timeout=ANALYSIS_TIMEOUT_S, think=True)
+    if (res.prompt_tokens or 0) + (res.output_tokens or 0) > llm_analysis.NUM_CTX:
+        raise LlmError("datele și răspunsul au depășit contextul modelului; analiza nu e de încredere")
+    answer, changed, rejected = polish(cfg, res.data, chat_fn)
+    wall = time.perf_counter() - t0
+    check = llm_analysis.validate_analysis(answer, snap)
+    when, save_error = now_fn(), None
+    if save_dir:
+        rec = {"prompt_version": llm_analysis.ANALYSIS_VERSION, "model": res.model, "generat": when.isoformat(timespec="seconds"),
+               "ceas_s": round(wall, 1), "tokeni_intrare": res.prompt_tokens, "tokeni_iesire": res.output_tokens,
+               "corectura": {"schimbate": changed, "respinse": rejected}, "raspuns_brut": res.data, "raspuns_corectat": answer,
+               "insigna": check.badge(), "verdict": check.answer.get("verdict"), "instantaneu": snap.to_dict()}
+        try:
+            save_record(rec, save_dir, when, res.model, prefix=ANALYSIS_PREFIX)
+        except OSError as exc:
+            logger.warning("salvarea analizei LLM: %s", exc)
+            save_error = type(exc).__name__
+    logger.info("Analiză LLM %s: %.1f s, %s tokeni intrare, %s ieșire, corectură %d/%d respinse, %s", res.model, wall,
+                res.prompt_tokens, res.output_tokens, changed, rejected, check.badge())
+    return Interpretation(snap, check, res.model, when, wall, save_error)
+
+
+def load_last_analysis(folder):
+    """Ultima analiză salvată (o generare durează ~6 minute, iar memoria se pierde la repornirea aplicației).
+    Verificarea se reface cu codul de azi. None când nu există sau când ultimul fișier e ilizibil."""
+    if not folder:
+        return None
+    files = sorted(Path(os.path.expanduser(str(folder))).glob(f"{ANALYSIS_PREFIX}_*.json"))
+    if not files:
+        return None
+    try:
+        rec = json.loads(files[-1].read_text(encoding="utf-8"))
+        snap = PageSnapshot.from_dict(rec["instantaneu"])
+        check = llm_analysis.validate_analysis(rec["raspuns_corectat"], snap)
+        return Interpretation(snap, check, rec["model"], datetime.fromisoformat(rec["generat"]), rec["ceas_s"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        logger.warning("ultima analiză LLM, %s: %s", files[-1].name, type(exc).__name__)
+        return None
 
 
 def interpret_market(cfg, snapshot, save_dir=None, ping_fn=ping, chat_fn=chat, now_fn=now_ro):

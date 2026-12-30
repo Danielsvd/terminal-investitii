@@ -76,6 +76,20 @@ def test_intervalul_contine_frecventa_si_e_repetabil():
     assert np.array_equal(lo, sh.bootstrap_interval(t, "1 semn", n=300)[0])
 
 
+def test_sansele_de_azi():
+    for windows, rows in sh.FREQUENCIES.values():
+        assert windows >= sh.MIN_WINDOWS and abs(sum(p for p, _, _ in rows) - 100) <= 1
+        assert all(lo <= p <= hi for p, lo, hi in rows)
+    n = 700
+    down = pd.Series(np.linspace(200, 100, n), index=DAYS[-n:])
+    state = sh.current_state(down, pd.Series(17.0, index=down.index), pd.Series(np.linspace(1, 3, n), index=down.index))
+    assert state["grupa"] == "2–3 semne" and state["aprinse"] == ["trend slab", "spread de credit în lărgire pe 3 luni"]
+    f = sh.chance_facts(state)
+    assert f["nefavorabil"] == "S&P 500 sub −5% după 6 luni: 28% din cazuri (interval 17–38%), față de 15% în mod obișnuit"
+    assert "29.12.2026" in f["Starea de azi"] and "49 perioade" in f["Eșantion"]
+    assert sh.current_state(None, down, down) is None and sh.chance_facts(None) == {}
+
+
 def test_unealta(tmp_path, monkeypatch, capsys):
     rng = np.random.default_rng(5)
     spx = 300 * np.exp(np.cumsum(rng.normal(0.0003, 0.011, len(DAYS))))

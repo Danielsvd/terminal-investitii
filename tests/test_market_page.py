@@ -14,7 +14,7 @@ def shown():
                                         "Efect curs față de leu": "+0,8%", "Randament în lei": "+11,2%", "Notă": "x"}]),
         "sectoare": {"Cele mai bune 1": "Tehnologie +5,80%"},
         "calendar": [{"data": "23.12.2026", "eveniment": "Cereri de șomaj", "in_days": 1},
-                     {"data": "30.12.2026", "eveniment": "Altă publicare", "in_days": 8}],
+                     {"data": "30.12.2026", "eveniment": "Altă publicare", "in_days": 15}],
         "valute": pd.DataFrame([{"Valută": n, "Cod": c, "Unitate": "1", "Curs BNR": v, "Zi %": "+0,10%",
                                  "1 lună %": "+0,20%", "De la 1 ian. %": "N/A", "1 an %": "N/A"}
                                 for n, c, v in (("Euro", "EUR", "5,0912"), ("Yen", "JPY", "2,80"))]),
@@ -33,7 +33,7 @@ def test_sectiuni_ordine_si_titluri():
     assert not any("nota" in k or "valuta" in k for k in f)          # coloanele nealese nu intră
 
 
-def test_calendar_trei_zile_si_doar_eur_usd():
+def test_calendar_doua_saptamani_si_doar_eur_usd():
     s = build_market_snapshot(shown(), "22.12.2026")
     assert s.calendar == [{"data": "23.12.2026", "eveniment": "Cereri de șomaj"}]
     assert [k for k in s.facts() if k.startswith("valute.") and k.endswith("curs_bnr")] == ["valute.euro_curs_bnr"]

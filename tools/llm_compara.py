@@ -4,7 +4,7 @@ Pentru ultimele ședințe din `LLM_SNAPSHOT_DIR` rulează trei variante și scri
     vechi         promptul din aplicație (`analytics/llm_market.py`)
     nou           analiza nouă (`analytics/llm_analysis.py`), fără gândire
     nou-gandire   aceeași analiză, cu gândirea modelului pornită (`think`)
-Instantaneele nu se modifică. Rezultatele: `evaluare/comparatie/`; raportul: `evaluare/comparatie/raport.md`.
+Instantaneele nu se modifică (cele vechi nu au portofoliul și legăturile). Rezultatele: `evaluare/comparatie/`; raportul: `evaluare/comparatie/raport.md`.
 O rulare întreruptă se reia: ce s-a făcut deja se sare (`--refa` rulează din nou).
 
 Utilizare (din rădăcina repo-ului):

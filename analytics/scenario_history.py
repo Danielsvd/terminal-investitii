@@ -31,6 +31,47 @@ BLOCK_DAYS, BOOTSTRAPS = 126, 2000
 FIRST_TEST = "2000-01-01"
 
 
+# Rezultatul măsurat de Daniel pe Mac, 30.12.2026 (tools/scenarii_istoric.py; zile 02.01.1990 – 30.06.2026):
+# grupa → (ferestre, ((procent, jos, sus) pentru nefavorabil, de bază, favorabil)). Pe date nevăzute (318 luni, din
+# 2000) grupele au bătut procentele obișnuite cu 6,3% la scorul Brier (interval 1,9 … 10,8%). Se remăsoară anual.
+USUAL = "toate zilele"
+FREQUENCIES = {
+    USUAL: (73, ((15, 10, 20), (56, 50, 62), (29, 24, 35))),
+    "0 semne": (55, ((8, 4, 12), (70, 64, 77), (22, 15, 28))),
+    "1 semn": (59, ((11, 6, 16), (60, 52, 69), (29, 20, 38))),
+    "2–3 semne": (49, ((28, 17, 38), (32, 26, 39), (40, 30, 51))),
+}
+RANGES = {"nefavorabil": "S&P 500 sub −5%", "de bază": "S&P 500 între −5% și +10%", "favorabil": "S&P 500 peste +10%"}
+
+
+def current_state(spx, vix, credit):
+    """Starea ultimei zile cu toate cele trei semne: {"data", "grupa", "aprinse"} sau None."""
+    if any(s is None or len(s) == 0 for s in (spx, vix, credit)):
+        return None
+    c = spx.dropna().sort_index()
+    s = signs(c[c.index >= c.index[-1] - pd.DateOffset(years=2)], vix, credit)
+    s = s[s["semne"].notna()]
+    if s.empty:
+        return None
+    row = s.iloc[-1]
+    names = (("trend slab", "trend_slab"), (f"VIX cel puțin {VIX_TENSION:.0f}", "vix"), ("spread de credit în lărgire pe 3 luni", "credit"))
+    return {"data": s.index[-1], "grupa": group_of(row["semne"]), "aprinse": [n for n, k in names if row[k] == 1]}
+
+
+def chance_facts(state):
+    """`{eticheta: text}` pentru pagină și pentru model: șansele istorice ale grupei de azi, lângă cele obișnuite."""
+    if not state:
+        return {}
+    windows, group = FREQUENCIES[state["grupa"]]
+    usual = FREQUENCIES[USUAL][1]
+    out = {"Starea de azi": f"{state['grupa']} de slăbiciune din 3 ({', '.join(state['aprinse']) or 'niciunul aprins'}), "
+                            f"la {state['data']:%d.%m.%Y}",
+           "Eșantion": f"{windows} perioade de 6 luni care nu se suprapun, din 1990; doar S&P 500, fără dividende"}
+    for name, (p, lo, hi), (u, _, _) in zip(OUTCOMES, group, usual):
+        out[name] = f"{RANGES[name]} după 6 luni: {p}% din cazuri (interval {lo}–{hi}%), față de {u}% în mod obișnuit"
+    return out
+
+
 def _asof(series, dates):
     """Ultima valoare de la sau înainte de fiecare dată; NaN dacă e mai veche de MAX_STALE_DAYS."""
     s = series.dropna().sort_index()
