@@ -88,7 +88,8 @@ from data.log_setup import setup_logging, timed_source, TIMING_LOGGER
 from data import prefetch
 from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
 from data.llm_client import config_from_mapping as llm_config_from_mapping
-from data.llm_job import JobBox, interpret_market
+from data.llm_job import JobBox, analyze_market, load_last_analysis
+from analytics import llm_extra, scenario_history
 from analytics import cross_asset as cross_asset_calc
 from analytics.market_page import balanced_news, build_market_snapshot, interleave
 from ui import llm_box
@@ -4492,9 +4493,76 @@ def llm_settings():
 
 @st.cache_resource(show_spinner=False)
 def llm_market_box():
-    """Ultima interpretare a paginii Piață globală și generarea în curs, comune tuturor sesiunilor (un singur
-    utilizator): rezistă la reîncărcarea paginii, nu și la repornirea aplicației."""
-    return JobBox()
+    """Ultima analiză a paginii Piață globală și generarea în curs, comune tuturor sesiunilor (un singur utilizator).
+    La pornirea aplicației se reia ultima analiză salvată pe disc."""
+    return JobBox(load_last_analysis(llm_settings()[1]))
+
+
+def llm_portfolio_facts():
+    """Structura portofoliului (doar ponderi) pentru analiza LLM, cu aceleași funcții ca „Diversificarea”: foile
+    `Portofoliu`, `Preturi_manuale`, `Cash`. {} dacă nu se poate evalua; o poziție fără preț e semnalată în text."""
+    pf = load_portfolio()
+    bonds, _ = portfolio_sheet.parse_bond_holdings(load_manual_price_values())
+    cash, _ = portfolio_sheet.parse_cash_values(load_cash_values())
+    lt = div_calc.load_lookthrough(load_lookthrough_frame())
+    symbols = pf["Symbol"].tolist() if pf is not None and not pf.empty else []
+    fx_syms = list(LEDGER_FX_SYMBOLS.values())
+    prices = get_fast_live_prices(symbols + fx_syms)
+    closes_last = get_last_closes(tuple(sorted(s for s in symbols + fx_syms if not prices.get(s))))
+    prices = {s: prices.get(s) or closes_last.get(s) for s in set(symbols) | set(fx_syms)}
+    profiles = {}
+    for sym in symbols:
+        if sym.endswith("-USD") or sym in lt:
+            profiles[sym] = {"quote_type": "ETF" if sym in lt else "CRYPTOCURRENCY"}
+        elif sym.endswith(".RO"):
+            profiles[sym] = {"sector": bvb_sector(sym), "country": "Romania", "quote_type": "EQUITY"}
+        else:
+            try:
+                sector, qtype, country = _yahoo_profile(sym)
+                profiles[sym] = {"sector": sector, "quote_type": qtype, "country": country}
+            except Exception as exc:  # yfinance aruncă tipuri diferite (rețea, JSON, HTTP): sectorul rămâne N/A
+                logger.warning("portofoliul pentru LLM, profil %s: %s", sym, exc)
+                profiles[sym] = {}
+    manual, _ = ledger_calc.parse_manual_prices(load_manual_price_values())
+    holdings, problems = div_calc.value_holdings(
+        pf, bonds, cash, prices, {cur: prices.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}, profiles, lt,
+        manual_prices={s: m["price"] for s, m in manual.items() if s in symbols})
+    facts = llm_extra.portfolio_facts(holdings, lt, bonds, now_ro().date())
+    if facts and problems:
+        facts["Date incomplete"] = " ".join(str(p) for p in problems[:3])
+    return facts
+
+
+def llm_link_series():
+    """Seriile celor 6 grafice din „Legături între piețe”, într-un singur dicționar (toate în cache, 6 ore)."""
+    out = {}
+    for load in (get_nfci_data, get_dollar_data, get_real_rate_data, get_copper_gold_data, get_credit_data, get_oil_data):
+        try:
+            data, _errors = load()
+        except Exception as exc:  # o sursă căzută nu oprește analiza; legătura ei lipsește
+            logger.warning("legături pentru LLM, %s: %s", getattr(load, "__name__", load), exc)
+            continue
+        for key, ser in data.items():
+            if not key.startswith("_") and ser is not None and (key not in out or len(ser) > len(out[key])):
+                out[key] = ser
+    return out
+
+
+def llm_enrich_snapshot(snapshot):
+    """Adaugă în instantaneu portofoliul și legăturile dintre piețe. Ce nu se poate citi lipsește; analiza continuă."""
+    parts = {}
+    for name, load in (("portfolio", llm_portfolio_facts), ("series", llm_link_series)):
+        try:
+            parts[name] = load()
+        except Exception as exc:  # Sheets, Yahoo, FRED: tipuri diferite de erori
+            logger.warning("date suplimentare LLM, %s: %s", name, exc)
+    try:
+        ser = parts.get("series") or {}
+        parts["chances"] = scenario_history.chance_facts(scenario_history.current_state(
+            ser.get("^GSPC"), get_vix_curve_closes().get("^VIX"), ser.get("BAA10Y")))
+    except Exception as exc:  # Yahoo: rețea, limită; scenariile rămân fără procente
+        logger.warning("șansele istorice: %s", exc)
+    return llm_extra.add_extra(snapshot, **parts)
 
 
 def fred_series(code, start, end):
@@ -11067,6 +11135,14 @@ def main():
                 "Fear & Greed stare": None if fg is None else fg["label"],
                 "Fear & Greed închiderea precedentă": None if fg is None or fg["prev_close"] is None else f"{ro(fg['prev_close']):.0f}",
                 "Fear & Greed acum o săptămână": None if fg is None or fg["prev_week"] is None else f"{ro(fg['prev_week']):.0f}"}
+            pg_shown["luna"] = {}
+            for lbl_, sym_ in (("Aur", "GC=F"), ("Petrol WTI", "CL=F"), ("Cupru", "HG=F"), ("Indicele dolarului (DXY)", "DX-Y.NYB")):
+                try:
+                    chg_ = macro_calc.period_return(macro_data[sym_]["Close"], months=1)
+                except (KeyError, TypeError) as exc:   # simbolul lipsește din descărcare
+                    logger.info("variația lunară %s: %s", sym_, type(exc).__name__)
+                    chg_ = None
+                pg_shown["luna"][lbl_] = None if chg_ is None else f"{ro(chg_ * 100):+.1f}%"
             pg_shown["titluri"] = interleave([n["title"] for n in news_spx], [n["title"] for n in news_ndq])
             llm_panel = llm_box.open_panel(llm_market_box())
 
@@ -11807,6 +11883,9 @@ def main():
                             f"{lbl} {n}": f"{r_['Sector']} {ro(r_['Variație %']):+.2f}%"
                             for lbl, part in (("Cele mai bune", top_3), ("Cele mai slabe", bottom_3))
                             for n, (_, r_) in enumerate(part.iterrows(), 1)}
+                        pg_shown["titluri_sectiuni"]["sectoare_toate"] = heat_hz
+                        pg_shown["sectoare_toate"] = text_frame(df_sectors[["Sector", "Variație %"]].iloc[::-1],
+                                                                {"Variație %": lambda v: f"{ro(v):+.2f}%"})
                     
                     # Eticheta: ciclice − defensive, aceeași diferență ca pilonul „Rotația sectorială” (macro_calc, P7)
                     sec_band = macro_calc.SECTOR_MAP_BAND_DAY if heat_hz == "Azi" else macro_calc.SECTOR_MAP_BAND_MONTH
@@ -11870,10 +11949,9 @@ def main():
                         text_matrix.append(row_text)
                     if pg_shown is not None:
                         corr_txt = pd.DataFrame(text_matrix, index=corr_matrix.index, columns=corr_matrix.columns)
-                        spy_ = "Acțiuni (SPY)"
-                        pg_shown["cross_asset"] = {
-                            f"{spy_} cu {b_}": corr_txt.loc[spy_, b_] for b_ in ("Dolar (UUP)", "Aur (GLD)", "Bonduri (TLT)")
-                            if spy_ in corr_txt.index and b_ in corr_txt.columns}
+                        names_ = list(corr_txt.columns)
+                        pg_shown["cross_asset"] = {f"{a_} cu {b_}": corr_txt.loc[a_, b_]
+                                                   for n_, a_ in enumerate(names_) for b_ in names_[n_ + 1:]}
 
                     # Desenăm Heatmap-ul (Verde = merg împreună, Roșu = opuse)
                     fig_corr = go.Figure(data=go.Heatmap(
@@ -12065,8 +12143,8 @@ def main():
                 st.subheader(title_)
                 quote_txt = text_frame(gm[key_], {"Preț": lambda v: format_ro(v, 2), "Variație": signed,
                                                   "Variație %": signed_pct, "Data": lambda d: f"{d:%d.%m.%Y}"})
-                if pg_shown is not None and key_ == "commodities":
-                    pg_shown["marfuri"] = quote_txt
+                if pg_shown is not None:
+                    pg_shown["marfuri" if key_ == "commodities" else "indici"] = quote_txt
                 st_dataframe_aligned(
                     quote_txt.style.map(color_signed_txt, subset=['Variație', 'Variație %']),
                     width='stretch', hide_index=True, column_config=quote_help
@@ -12170,7 +12248,7 @@ def main():
                 logger.exception("instantaneul Pieței globale")
                 pg_snapshot = None
             llm_box.close_panel(llm_panel, llm_market_box(), pg_snapshot,
-                                lambda snap_: interpret_market(llm_cfg, snap_, llm_dir))
+                                lambda snap_: analyze_market(llm_cfg, snap_, llm_dir), enrich=llm_enrich_snapshot)
 
     # ==================================================
     # 5. IMPORT DATE (GOOGLE SHEETS) - BVB EXTINS & GLOBAL FIX

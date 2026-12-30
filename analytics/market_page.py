@@ -2,11 +2,12 @@
 
 Pagina adună în dicționarul `shown` tabelele și cardurile ei, deja formatate ca text; aici se aleg secțiunile (H2,
 22.12.2026), titlurile și coloanele. O secțiune care nu s-a afișat (sursă picată) lipsește din `shown` și din
-instantaneu. Nu intră: textele blocurilor pe reguli, matricea de sensibilitate, topurile, „Legături între piețe”.
+instantaneu. Nu intră: textele blocurilor pe reguli, matricea de sensibilitate și topurile. „Legături între piețe” și portofoliul se
+adaugă separat, doar la cererea analizei (`analytics/llm_extra.py`, 30.12.2026).
 """
 from analytics.market_snapshot import PageSnapshot
 
-CALENDAR_AHEAD_DAYS = 3
+CALENDAR_AHEAD_DAYS = 14      # tot ce arată calendarul paginii (30.12.2026; înainte 3 zile)
 FX_CODES = ("EUR", "USD")
 
 # cheie în `shown` → (titlul secțiunii, coloanele etichetă, coloanele valoare); valorile sunt DataFrame-uri cu text
@@ -26,6 +27,8 @@ TABLES = {
                  ["Valoare", "Δ 3 luni", "Δ 6 luni", "Direcție", "Efect"]),
     "barometru": ("Barometrul economiei reale (FRED)", ["Indicator"],
                   ["Valoare Curentă", "Lună Precedentă", "Evoluție (MoM)", "Evoluție (An/An)"]),
+    "sectoare_toate": ("Toate sectoarele SUA", ["Sector"], ["Variație %"]),
+    "indici": ("Indici principali: preț și variația ultimei ședințe", ["Instrument"], ["Preț", "Variație %", "Data"]),
     "marfuri": ("Mărfuri: preț și variația ultimei zile", ["Instrument"], ["Preț", "Variație %", "Data"]),
     "valute": ("Curs BNR față de leu", ["Valută"], ["Curs BNR", "Zi %", "1 lună %", "De la 1 ian. %", "1 an %"]),
 }
@@ -38,13 +41,14 @@ CARDS = {
     "rotatie": "Rotația Nasdaq Composite / Dow Jones pe o lună",
     "sectoare": "Sectoarele SUA (ETF-uri sectoriale)",
     "cross_asset": "Corelațiile dintre active pe 3 luni",
+    "luna": "Mărfuri și dolar: variația pe o lună calendaristică (contracte futures continue, aproximativ)",
     "directia_sumar": "Direcția: numărătoarea pe rândurile colorate",
     "ciclul": "Ciclul economic SUA",
     "lichiditate": "Lichiditatea netă a Fed",
 }
 ORDER = ("macro", "piloni", "azi", "piete", "randament_lei", "latime", "dobanzi", "panta", "prima_risc", "stres",
-         "sectoare", "rotatie", "cross_asset", "calendar", "directia", "directia_sumar", "ciclul", "lichiditate",
-         "barometru", "marfuri", "valute")
+         "sectoare", "sectoare_toate", "rotatie", "cross_asset", "calendar", "directia", "directia_sumar", "ciclul", "lichiditate",
+         "barometru", "indici", "marfuri", "luna", "valute")
 
 
 def interleave(*lists):
