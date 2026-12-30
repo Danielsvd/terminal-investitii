@@ -5,7 +5,7 @@ Planul: `claude/plan_etapa6_llm_2026-12-18.md`; detaliile: `claude/propunere_llm
 Reguli:
 - Funcțiile LLM sunt pornite doar dacă există ambele chei, `LLM_URL` și `LLM_MODEL` (mediu sau `secrets.toml`).
   Lipsa e intenționată pe server și pe test1: `load_config` întoarce None, fără niciun mesaj.
-- Apel prin `requests` (deja în `requirements.txt`). `think: false` și `stream: false` la rădăcina payload-ului;
+- Apel prin `requests` (deja în `requirements.txt`). `think` (implicit false) și `stream: false` la rădăcina payload-ului;
   `repeat_penalty` 1,0 explicit (implicitul Ollama, 1,1, strică textele cu termeni repetați).
 - Schema JSON se trimite în `format`, dar se validează și în Python: nu e verificat că modelele MLX din Ollama
   respectă `format`. Un răspuns invalid se respinge (`LlmError`), nu se „repară”.
@@ -141,7 +141,7 @@ def ping(cfg, session=None, timeout=PING_TIMEOUT_S):
 
 
 def build_payload(cfg, system, user, schema=None, num_ctx=DEFAULT_NUM_CTX,
-                  temperature=DEFAULT_TEMPERATURE, keep_alive=DEFAULT_KEEP_ALIVE):
+                  temperature=DEFAULT_TEMPERATURE, keep_alive=DEFAULT_KEEP_ALIVE, think=False):
     """Corpul cererii `/api/chat`. Funcție separată ca să fie testată fără rețea."""
     messages = []
     if system:
@@ -151,7 +151,7 @@ def build_payload(cfg, system, user, schema=None, num_ctx=DEFAULT_NUM_CTX,
         "model": cfg.model,
         "messages": messages,
         "stream": False,
-        "think": False,
+        "think": bool(think),
         "keep_alive": keep_alive,
         "options": {
             "temperature": float(temperature),
@@ -188,13 +188,13 @@ def _int_or_none(value):
 
 
 def chat(cfg, system, user, schema=None, num_ctx=DEFAULT_NUM_CTX, temperature=DEFAULT_TEMPERATURE,
-         timeout=CHAT_TIMEOUT_S, keep_alive=DEFAULT_KEEP_ALIVE, session=None):
+         timeout=CHAT_TIMEOUT_S, keep_alive=DEFAULT_KEEP_ALIVE, session=None, think=False):
     """O cerere `/api/chat` fără flux. Cu `schema`, `LlmResult.data` e JSON-ul validat; altfel None.
     Ridică `LlmError` la orice eșec (rețea, HTTP, răspuns gol, JSON invalid)."""
     if cfg is None:
         raise LlmError("LLM neconfigurat")
     payload = build_payload(cfg, system, user, schema=schema, num_ctx=num_ctx,
-                            temperature=temperature, keep_alive=keep_alive)
+                            temperature=temperature, keep_alive=keep_alive, think=think)
     http = session or requests
     try:
         resp = http.post(f"{cfg.url}/api/chat", json=payload, timeout=(CONNECT_TIMEOUT_S, timeout))
