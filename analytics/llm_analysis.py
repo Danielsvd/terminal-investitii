@@ -18,7 +18,7 @@ from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, ver
 from analytics.llm_sense import small_cap_issues, width_sense_issues
 from analytics.llm_signals import with_signals
 
-ANALYSIS_VERSION = "analiza_piata-5"
+ANALYSIS_VERSION = "analiza_piata-6"
 # Măsurat 30.12.2026, cu gândire: 11.527 tokeni la intrare + 25.103 la ieșire = 36.630, peste 32.768 (contextul primei
 # versiuni). Peste limită, începutul (regulile și datele) poate fi pierdut fără nicio eroare.
 # Din 30.12, seara, instantaneul are și portofoliul, toate sectoarele, corelațiile și legăturile istorice.
@@ -86,6 +86,7 @@ CADRU DE INTERPRETARE (reguli generale, nu date de azi; nu spui că s-au întâm
 - Curbă pozitivă după inversare: nu e automat semn bun; istoric, recesiunile au venit adesea după normalizare.
 - Numerar: când dobânda scade, numerarul aduce mai puțin și costă mai mult să stai în el; când inflația depășește dobânda, pierde putere de cumpărare.
 - Riscul pe termen scurt și prețul pe termen lung sunt lucruri diferite. După scăderi mari riscul imediat e mare, dar prețul poate fi bun pentru cine investește pe mulți ani; lângă maxime riscul pare mic, dar prețul poate fi mare. O postură defensivă nu înseamnă vânzare după scădere, iar una ofensivă nu înseamnă cumpărare la orice preț.
+- Europa se judecă după dobânda BCE, Bund și inflația ei, nu după dobânzile americane.
 - România: randamentul titlurilor se judecă după inflație și față de Germania (prima de risc de țară). BVB are lichiditate mică și depinde de riscul de țară.
 - Aurul: sensibil la dobânda reală și la dolar. Dacă aurul scade fără ca acestea să fi crescut, cauza e în altă parte și spui că nu o vezi în date.
 
@@ -97,7 +98,7 @@ REGULI OBLIGATORII
 5. Numele piețelor și indicatorilor le scrii ca în date. Randamentul și prețul unei obligațiuni merg invers.
 6. Titlurile de știri se folosesc DOAR în „cauze”, cu „titlu” copiat literal, fără „Tn =”, iar textul în română spune doar ce spune titlul. Un titlu fără informație despre o cauză nu se folosește. „Santa Claus rally” = creșterea de Crăciun; „Fed minutes” = minuta ședinței Fed. Listă goală dacă nu ai.
 7. „de_urmarit”: doar publicări din calendar, cu data și numele de acolo.
-8. Deosebești faptul de interpretare: „datele arată” pentru fapte, „sugerează”, „e compatibil cu” pentru interpretări. Nu spui de unde vine o creștere (profituri, reevaluare, intrări de capital) dacă datele nu o arată.
+8. Deosebești faptul de interpretare: „datele arată” pentru fapte, „sugerează”, „e compatibil cu” pentru interpretări. Nu spui că un semnal a dus la altul doar pentru că s-au mișcat împreună. Nu spui de unde vine o creștere (profituri, reevaluare, intrări de capital) dacă datele nu o arată.
 9. Scrii DOAR în română, corect, cu diacritice, fraze clare, fără clișee („într-o piață volatilă”, „rămâne de văzut”) fără cuvinte englezești (în afară de numele indicatorilor) și fără să repeți aceeași idee în două locuri.
 
 CE SCRII
@@ -107,7 +108,7 @@ CE SCRII
 - contradictii: 1–3. text: o singură propoziție care pune cele două semnale față în față. explicatie: care cântărește mai mult și de ce, fără să repete textul.
 - scenarii: exact 3 („de bază”, „favorabil”, „nefavorabil”), cu condiții care se pot urmări în datele paginii.
 - consecinte: câte una pentru acțiuni SUA, acțiuni Europa, acțiuni România, titluri de stat, aur, numerar: ce susține și ce apasă fiecare activ.
-- portofoliu: doar dacă există secțiunea „Portofoliul investitorului”; altfel text gol. 4–6 propoziții: cum se potrivește structura lui cu mediul de azi, unde e cea mai mare vulnerabilitate (o poziție, o valută, o țară, un sector), ce îl protejează și ce merită urmărit. Folosești ponderile de acolo. Numești pozițiile doar cu ponderea lor: pagina nu are date despre companii, deci nu le judeci calitatea.
+- portofoliu: doar dacă există secțiunea „Portofoliul investitorului”; altfel text gol. 4–6 propoziții: cum se potrivește structura lui cu mediul de azi, unde e cea mai mare vulnerabilitate (o poziție, o valută, o țară, un sector), ce îl protejează și ce merită urmărit. Folosești ponderile de acolo. Titlurile de stat ale investitorului se judecă după moneda, randamentul la scadență și sensibilitatea scrise la ele: un titlu în EUR se compară cu inflația din zona euro și cu Bund, nu cu randamentul și inflația în lei. Numerarul se judecă după valuta lui. Titlurile românești, acțiunile românești și leii depind de același risc de țară, deci nu se protejează unele pe altele. Folosești testele ipotetice ca să arăți ce l-ar lovi cel mai tare. Numești pozițiile doar cu ponderea lor: pagina nu are date despre companii, deci nu le judeci calitatea.
 - verdict: postura descrie riscul din următoarele luni. 2–4 argumente pro; cel mai puternic argument contra POSTURII alese (la defensiv: ce pierzi dacă piața își revine; la ofensiv: ce e deja inclus în preț); ce ar schimba verdictul, legat de praguri care contează, nu de variații în zona normală; apoi postura (ofensiv, echilibrat sau defensiv), încrederea (scăzută, medie sau ridicată) și motivarea în 2–3 propoziții. Postura rezultă din patru blocuri: trendul piețelor, creditul și volatilitatea, politica monetară și inflația, evaluarea. Ofensiv: cel puțin trei susțin riscul și niciunul nu arată stres. Defensiv: cel puțin trei apasă sau există stres acut în credit și volatilitate. Echilibrat: restul. „Echilibrat” nu e alegerea de siguranță: în motivare spui cum stă fiecare bloc. Încrederea e „ridicată” doar dacă blocurile sunt de acord. Apoi pret: cât de scumpă e piața pentru cine investește pe termen lung, după prima de risc față de titluri și distanța de la maxim (ieftin, corect, scump; „neclar” dacă nu ai date), și termen_lung: 2 propoziții despre ce înseamnă combinația dintre postură și preț pentru banii noi și pentru deținerile existente. Fără ordine de cumpărare sau vânzare.
 
 EXEMPLU DE STIL (A, B și C țin locul indicatorilor)
@@ -141,6 +142,7 @@ KINDS = {
     "numar": "numere fără acoperire", "sens": "afirmații cu sensul contrazis de date", "cheie": "chei inexistente",
     "fara_fapte": "teme sau contradicții fără fapte", "prea_multe": f"liste cu peste {MAX_FACTS} chei",
     "percentila": "percentile fără perioadă", "cheie_text": "chei de date scrise în text",
+    "prag": "praguri legate de valoarea de azi",
     "limba": "cuvinte care nu sunt în română", "cauza": "cauze fără titlu verificat (ascunse)",
     "calendar": "evenimente care nu sunt în calendar", "lipsa": "părți lipsă", "format": "câmpuri cu format greșit",
 }
@@ -180,6 +182,7 @@ _FOREIGN = re.compile(r"[\u0400-\u04ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+|
                       r"tightening|picture|timing-ul|tehnically)\b", re.IGNORECASE)
 _TAIL = re.compile(r"(?:(?<=[.;!?])|^)\s*(?:Ce(?:ea(?: ce)?)? (?:l-)?a|A)r infirma\b.*$", re.DOTALL)
 _PLUS = re.compile(r"(?<=[a-zăâîșț])\+(?=[a-zăâîșț])")      # „a+bătut”: greșeală repetată a modelului
+_THRESHOLD = re.compile(r"\b(?:sub|peste)\s+(?:pragul de\s+|nivelul de\s+)?$", re.IGNORECASE)
 _NOT = re.compile(r"\bnu\b[^.;,]*$", re.IGNORECASE)
 _RSP = ("latime.rsp_spy_diferenta_3_luni", "latime.rsp_spy_diferenta_12_luni")
 _YEARS = re.compile(r"\bani(?:i|lor)?\b", re.IGNORECASE)
@@ -226,6 +229,12 @@ class _Reader:
         # perioada percentilei ajunge o dată în același câmp
         if _PERCENTILE.search(value) and not _YEARS.search(value):
             self.issue(where, "percentila", next(s for s in _SENTENCE.split(value) + [value] if _PERCENTILE.search(s)))
+        if hypothesis:
+            # „CPI sub 3,73%” când azi e 3,73%: o sutime ar îndeplini condiția. Rămân reperele fixe și numerele mici admise
+            marks = fact_pack({k: v for k, v in self.facts.items() if k.startswith("repere.")})
+            for tok in verify_numbers(value, marks, allowed=self.allowed + (0,)):
+                if _THRESHOLD.search(value[:tok.start]):
+                    self.issue(where, "prag", tok.text)
         if hypothesis:                                   # „dacă RSP ar rămâne în urma SPY” nu contrazice datele de azi
             return
         for detail in width_sense_issues(value, self.facts) + small_cap_issues(value, self.facts):

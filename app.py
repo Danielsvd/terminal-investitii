@@ -4527,7 +4527,7 @@ def llm_portfolio_facts():
     holdings, problems = div_calc.value_holdings(
         pf, bonds, cash, prices, {cur: prices.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}, profiles, lt,
         manual_prices={s: m["price"] for s, m in manual.items() if s in symbols})
-    facts = llm_extra.portfolio_facts(holdings, lt)
+    facts = llm_extra.portfolio_facts(holdings, lt, bonds, now_ro().date())
     if facts and problems:
         facts["Date incomplete"] = " ".join(str(p) for p in problems[:3])
     return facts

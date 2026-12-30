@@ -36,9 +36,24 @@ def test_portofoliul_doar_ponderi():
     # USD: 40% + jumătate din ETF = 45% → 4,5%; acțiuni + ETF: 70% → 7,0%; România: 20 + 20 + 10 = 50%
     assert "4,5%" in f["Dacă dolarul scade cu 10% față de leu"]
     assert "7,0%" in f["Dacă toate acțiunile și ETF-urile scad cu 10%"]
-    assert f["Expunerea totală la România (acțiuni, titluri de stat, lei)"] == "50,0%"
-    assert not any("000" in v or "RON 1" in v for v in f.values())            # nicio sumă în lei
+    assert f["Expunerea totală la România"].startswith("50,0% = Acțiuni românești 20,0% · Titluri de stat RO 20,0% · Numerar în lei 10,0%")
+    assert not any(".000" in v or "0000" in v for v in f.values())            # nicio sumă în lei
     assert llm_extra.portfolio_facts(None) == {} and llm_extra.portfolio_facts(holdings().iloc[0:0]) == {}
+
+
+def test_titlurile_in_euro_numerarul_si_stresul():
+    bonds = pd.DataFrame([{"Symbol": "R1AE", "Price": 100.0, "Coupon": 6.0, "Maturity": pd.Timestamp("2031-12-30"), "Currency": "EUR"}])
+    f = llm_extra.portfolio_facts(holdings(), {}, bonds, pd.Timestamp("2026-12-30"))
+    # la paritate randamentul = cuponul; durata modificată la 5 ani și 6% = (1 − 1,06⁻⁵) / 0,06 = 4,21
+    assert f["Titlul R1AE"] == ("20,0% din portofoliu, titlu de stat RO în EUR, scadent la 30.12.2031, randament la scadență "
+                                "6,00%, la +1 pp dobândă prețul scade cu circa 4,2%")
+    assert f["Numerarul pe valute (din total portofoliu)"] == "RON 10,0%"
+    # „Leu mai puternic”: USD 40% · −8% = −3,2; EUR (ETF 10% + titlu 20%) · −5% = −1,5 → −4,7%
+    assert f["Test ipotetic: Leu mai puternic"].startswith("portofoliul -4,7% în lei")
+    assert "Fără efectul dobânzii" not in f["Test ipotetic: Criză în România"]
+    bonds["Maturity"] = None
+    f = llm_extra.portfolio_facts(holdings(), {}, bonds, pd.Timestamp("2026-12-30"))
+    assert f["Titlul R1AE"].endswith("în EUR") and "Fără efectul dobânzii la: R1AE" in f["Test ipotetic: Criză în România"]
 
 
 def test_legaturile():

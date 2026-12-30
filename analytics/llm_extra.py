@@ -9,8 +9,8 @@ import pandas as pd
 
 from analytics import crossasset as xa
 from analytics import diversification as dv
-from analytics.diversification_deep import romania_exposure
-from data.helpers import ro
+from analytics.diversification_deep import bond_metrics, romania_exposure, stress_test
+from data.helpers import format_ro, ro
 
 PORTFOLIO_ID, PORTFOLIO_TITLE = "portofoliu", "Portofoliul investitorului (ponderi din total, fără sume)"
 LINKS_ID, LINKS_TITLE = "legaturi", "Legături între piețe: corelații istorice pe ferestre de 13 săptămâni"
@@ -48,8 +48,31 @@ def _shares(table, n=None):
     return " · ".join(parts) or None
 
 
-def portfolio_facts(holdings, lookthrough=None):
+def _bond_facts(bonds, holdings, total, today):
+    """(texte pe titlu, durate): moneda, randamentul la scadență și durata titlurilor deținute. Fără ele, modelul judecă
+    titlurile în euro după randamentul și inflația în lei ale paginii (analiza din 30.12.2026)."""
+    out, durations = {}, {}
+    if bonds is None or bonds.empty:
+        return out, durations
+    held = holdings[holdings["Class"] == dv.CLASS_BOND].groupby("Symbol")["ValueRON"].sum()
+    for rec in bonds.itertuples(index=False):
+        if rec.Symbol not in held.index:
+            continue
+        m = bond_metrics(rec.Price, rec.Coupon, rec.Maturity, today)
+        text = f"{_pct(held[rec.Symbol] / total)} din portofoliu, titlu de stat RO în {rec.Currency}"
+        if m:
+            durations[rec.Symbol] = m["mod_duration"]
+            text += (f", scadent la {pd.Timestamp(rec.Maturity):%d.%m.%Y}, randament la scadență {_pct(m['ytm'], 2)}, la "
+                     f"+1 pp dobândă prețul scade cu circa {format_ro(m['mod_duration'], 1)}%")
+        out[f"Titlul {rec.Symbol}"] = text
+    return out, durations
+
+
+def portfolio_facts(holdings, lookthrough=None, bonds=None, today=None):
     """`{eticheta: text}` cu structura portofoliului; {} când nu există poziții evaluate.
+
+    `bonds`: `parse_bond_holdings` (monedă, cupon, scadență). Testele de stres sunt cele din „Diversificare → Stres”,
+    cu beta 1 la acțiuni; sunt ipotetice.
 
     Sensibilitățile sunt aritmetică simplă (pondere × 10%), nu o prognoză: presupun că celelalte nu se mișcă."""
     if holdings is None or holdings.empty:
@@ -69,8 +92,15 @@ def portfolio_facts(holdings, lookthrough=None):
     positions = holdings[holdings["Class"] != dv.CLASS_CASH].groupby("Symbol")["ValueRON"].sum().sort_values(ascending=False)
     out[f"Cele mai mari {min(TOP_POSITIONS, len(positions))} poziții"] = " · ".join(
         f"{s} {_pct(v / total)}" for s, v in positions.head(TOP_POSITIONS).items()) or None
+    cash = holdings[holdings["Class"] == dv.CLASS_CASH].groupby("Currency")["ValueRON"].sum().sort_values(ascending=False)
+    if len(cash):
+        out["Numerarul pe valute (din total portofoliu)"] = " · ".join(f"{c} {_pct(v / total)}" for c, v in cash.items())
+    bond_text, durations = _bond_facts(bonds, holdings, total, today)
+    out.update(bond_text)
     ro_exp = romania_exposure(holdings)
-    out["Expunerea totală la România (acțiuni, titluri de stat, lei)"] = None if ro_exp["pct"] is None else _pct(ro_exp["pct"])
+    if ro_exp["pct"] is not None:
+        parts = " · ".join(f"{k} {_pct(v / total)}" for k, v in ro_exp["parts"].items() if v > 0)
+        out["Expunerea totală la România"] = f"{_pct(ro_exp['pct'])} = {parts}; toate depind de același risc de țară"
     conc = dv.concentration(holdings)
     if conc["n_eff"]:
         out["Emitenți efectivi (fără titluri de stat și numerar)"] = f"{ro(conc['n_eff']):.1f}"
@@ -81,6 +111,11 @@ def portfolio_facts(holdings, lookthrough=None):
     if equity > 0:
         out["Dacă toate acțiunile și ETF-urile scad cu 10%"] = (
             f"portofoliul scade cu circa {_pct(equity * 0.10)} (aritmetică, restul neschimbat)")
+    stress, skipped = stress_test(holdings, durations=durations, lookthrough=lookthrough)
+    for row in stress.to_dict("records"):
+        out[f"Test ipotetic: {row['Scenariu']}"] = (
+            f"portofoliul {ro(row['Total %']):+.1f}% în lei; {row['Descriere']}"
+            + (f" Fără efectul dobânzii la: {', '.join(skipped)}." if skipped and row["Fără dobândă RON"] > 0 else ""))
     return out
 
 

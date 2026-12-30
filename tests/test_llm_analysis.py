@@ -140,6 +140,15 @@ def test_infirmarea_din_mijlocul_frazei_ramane_si_plusul_lipit_dispare(broad):
     assert c.ok and c.answer["teme"][0]["ce_inseamna"] == "Nimic nu ar infirma direcția. RSP a bătut SPY cu +7,0 pp."
 
 
+@pytest.mark.parametrize("text, wrong", [
+    ("Spread-ul coboară sub 3,50 pp.", True), ("VIX trece peste 15,20.", True), ("VIX peste 20 sau VIX/VIX3M peste 1.", False),
+    ("Regula Sahm peste pragul de 0,50 pp.", False), ("Spread-ul, azi 3,50 pp, se lărgește pe 3 luni.", False)])
+def test_valoarea_de_azi_nu_e_prag(snap, text, wrong):
+    data = good()
+    data["verdict"]["ce_ar_schimba"] = text
+    assert (("verdict.ce_ar_schimba", "prag") in kinds(data, snap)) is wrong, kinds(data, snap)
+
+
 def test_percentila_perioada_o_data_in_camp(snap):
     data = good()
     data["teme"][0]["ce_vedem"] = "Percentila 91% în ultimii ~3 ani. Percentila 91% rămâne sus."
