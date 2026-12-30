@@ -1710,11 +1710,19 @@ def main():
     def _post_llm(url, json=None, **k):
         posts.append(json)
         user = json["messages"][1]["content"]
+        if "texte" in json["format"]["properties"]:      # corectura limbii: textele se întorc neschimbate
+            return types.SimpleNamespace(status_code=200, json=lambda: {
+                "model": "fals:1", "message": {"content": user}, "eval_count": 5, "eval_duration": 10**8})
         score = re.search(r"^macro\.scor = (.+)$", user, re.M).group(1)
         title = re.search(r"^T1 = (.+)$", user, re.M).group(1)
-        ans = {"rezumat": f"Scorul macro este {score}.", "contradictii": [], "de_urmarit": [],
-               "puncte": [{"tema": "Scor", "text": f"Scorul e {score}, nu 987,65.", "fapte": ["macro.scor"]}],
-               "cauze": [{"text": "O cauză.", "titlu": title}]}
+        ans = {"pe_scurt": f"Scorul macro este {score}.", "regim": "Un regim.", "contradictii": [], "de_urmarit": [],
+               "teme": [{"tema": "Scor", "ce_vedem": f"Scorul e {score}, nu 987,65.", "ce_inseamna": "Ceva.",
+                         "ce_ar_infirma": "Altceva.", "fapte": ["macro.scor"]}],
+               "scenarii": [{"nume": n_, "conditii": "c", "consecinte": "d"} for n_ in ("de bază", "favorabil", "nefavorabil")],
+               "consecinte": [{"activ": "Aur", "text": "t"}], "portofoliu": "Un text.",
+               "cauze": [{"text": "O cauză.", "titlu": title}],
+               "verdict": {"postura": "echilibrat", "incredere": "medie", "motivare": "m", "argumente_pro": ["p"],
+                           "argument_contra": "c", "ce_ar_schimba": "s", "pret": "scump", "termen_lung": "t"}}
         return types.SimpleNamespace(status_code=200, json=lambda: {
             "model": "fals:1", "message": {"content": _json.dumps(ans)}, "eval_count": 5, "eval_duration": 10**8})
     requests.get, requests.post = _get_llm, _post_llm
@@ -1731,20 +1739,25 @@ def main():
         for want in (1, 2):                      # a doua apăsare: eticheta butonului s-a schimbat între timp
             at2.button(key="llm_market_btn").click().run()
             check(at2, f"4. Piață Globală cu LLM, generarea {want}")
-            assert len(posts) == want, (want, len(posts))
+            assert len(posts) == 2 * want, (want, len(posts))        # analiza + corectura limbii
+            assert posts[-2]["think"] is True and posts[-1]["think"] is False
         box_html = [str(e.value) for e in at2.markdown if 'class="llm-answer"' in str(e.value)]
-        assert len(box_html) == 1 and "<mark>987,65</mark>" in box_html[0] and "Titlul original:" in box_html[0], box_html
+        assert len(box_html) == 6 and "ECHILIBRAT" in box_html[0], box_html
+        assert "<mark>987,65</mark>" in "".join(box_html) and "Titlul original:" in "".join(box_html), box_html
         files = [f for f in os.listdir(snap_dir) if f.endswith(".json")]
         assert files, "instantaneul nu s-a salvat"
         rec = _json.load(open(os.path.join(snap_dir, files[0]), encoding="utf-8"))
         secs = rec["instantaneu"]["sectiuni"]
         from analytics.market_page import ORDER
-        assert set(ORDER) == set(secs), f"secțiuni lipsă din instantaneu: {set(ORDER) - set(secs)}"
+        on_request = {"portofoliu", "variatii_13s", "legaturi", "relatii", "repere"}
+        assert set(ORDER) | on_request == set(secs), f"secțiuni diferite în instantaneu: {(set(ORDER) | on_request) ^ set(secs)}"
+        for s_ in ("portofoliu", "variatii_13s", "legaturi", "relatii", "luna", "sectoare_toate"):
+            print(f"  {s_}: {secs[s_]['valori']}")
         print(f"LLM fals: {len(secs)} secțiuni, {sum(len(x['valori']) for x in secs.values())} fapte, "
               f"{len(posts[0]['messages'][0]['content']) + len(posts[0]['messages'][1]['content'])} caractere; {rec['insigna']}")
         at2.radio(key="mk_horizon").set_value("1 lună").run()
         assert any("Datele paginii s-au schimbat" in str(c.value) for c in at2.caption), "lipsește nota de date schimbate"
-        assert len(posts) == 2, "schimbarea orizontului a chemat modelul"
+        assert len(posts) == 4, "schimbarea orizontului a chemat modelul"
     requests.get, requests.post = _get_prev, _post_prev
 
     # 24.12.2026: Yahoo fără ultimele ședințe la seriile SUA (cazul din 23.12) → avertisment; date la zi → niciunul

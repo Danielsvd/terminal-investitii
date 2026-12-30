@@ -18,10 +18,11 @@ from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, ver
 from analytics.llm_sense import small_cap_issues, width_sense_issues
 from analytics.llm_signals import with_signals
 
-ANALYSIS_VERSION = "analiza_piata-4"
+ANALYSIS_VERSION = "analiza_piata-5"
 # Măsurat 30.12.2026, cu gândire: 11.527 tokeni la intrare + 25.103 la ieșire = 36.630, peste 32.768 (contextul primei
 # versiuni). Peste limită, începutul (regulile și datele) poate fi pierdut fără nicio eroare.
-NUM_CTX = 49152
+# Din 30.12, seara, instantaneul are și portofoliul, toate sectoarele, corelațiile și legăturile istorice.
+NUM_CTX = 65536
 MAX_FACTS = 6
 POSTURES = ("ofensiv", "echilibrat", "defensiv")
 CONFIDENCE = ("scăzută", "medie", "ridicată")
@@ -48,6 +49,7 @@ SCHEMA = _obj(
     contradictii=_list(_obj(text=_S, explicatie=_S, fapte=_KEYS)),
     scenarii=_list(_obj(nume={"type": "string", "enum": list(SCENARIOS)}, conditii=_S, consecinte=_S)),
     consecinte=_list(_obj(activ=_S, text=_S)),
+    portofoliu=_S,
     cauze=_list(_obj(text=_S, titlu=_S)),
     de_urmarit=_list(_obj(data=_S, eveniment=_S)),
     verdict=_obj(argumente_pro=_KEYS, argument_contra=_S, ce_ar_schimba=_S,
@@ -63,8 +65,10 @@ a. Pornești de la întrebarea: ce forță conduce piețele acum? Alegi 1–2 fo
 b. Pentru fiecare temă: faptul, apoi mecanismul (de ce contează), apoi consecința. Separat, în câmpul lui, ce ar infirma concluzia.
 c. Deosebești nivelul de direcție, și direcția pe 3 luni de cea din ultima lună. Când se contrazic, spui care e mai recentă.
 d. Cauți dovezi contra propriei concluzii. Dacă sunt puternice, scazi încrederea. O condiție de infirmare trebuie să fie o SCHIMBARE față de azi: verifici în date că nu e deja îndeplinită.
-e. Folosești secțiunea „Relații calculate”: sunt legăturile dintre date, deja verificate. Le interpretezi, nu le copiezi. Concluzia ta nu poate avea sensul opus celui scris acolo.
-f. Secțiunea „Repere fixe” conține pragurile și țintele. Când spui „sub țintă”, „peste prag” sau „se declanșează”, compari cu ele.
+e. Treci prin TOATE secțiunile înainte să scrii și folosești tot ce schimbă concluzia: dobânzi, credit, volatilitate, lățime, sectoare, mărfuri, valute, economie reală, ciclu, lichiditate, evaluare, corelații, legături istorice, calendar, portofoliu. Cauți atât ce susține piața, cât și ce o apasă, cu aceeași exigență.
+f. O corelație istorică arată o tendință, nu o cauză; cu „eșantion mic” sau aproape de 0 nu te sprijini pe ea.
+g. Folosești secțiunea „Relații calculate”: sunt legăturile dintre date, deja verificate. Le interpretezi, nu le copiezi. Concluzia ta nu poate avea sensul opus celui scris acolo.
+h. Secțiunea „Repere fixe” conține pragurile și țintele. Când spui „sub țintă”, „peste prag” sau „se declanșează”, compari cu ele.
 
 CADRU DE INTERPRETARE (reguli generale, nu date de azi; nu spui că s-au întâmplat dacă datele nu o arată)
 - Randamente mari din cauza dobânzii reale: apasă pe evaluările acțiunilor scumpe și pe aur. Randamente mari din cauza inflației așteptate: alt mecanism, apasă mai ales pe obligațiunile lungi.
@@ -99,10 +103,11 @@ REGULI OBLIGATORII
 CE SCRII
 - pe_scurt: 3–4 propoziții cu teza ta: ce conduce piața, ce e cel mai important și ce urmează de aici.
 - regim: 2–3 propoziții: ce fel de mediu e și cât de solid e semnalul.
-- teme: 5–7 teme, de la cea mai importantă. Obligatoriu: dobânzi și Fed; acțiuni SUA; Europa și România; credit și stres; cursul și randamentul în lei. ce_vedem are cel mult 2 propoziții; ce_inseamna are 2–4 propoziții și e partea principală; nu conține și ce ar infirma concluzia, acela se scrie doar în ce_ar_infirma.
+- teme: 6–8 teme, de la cea mai importantă. Obligatoriu: dobânzi și Fed; acțiuni SUA; Europa și România; credit și stres; cursul și randamentul în lei; mărfuri și aur; economia reală și lichiditatea. ce_vedem are cel mult 2 propoziții; ce_inseamna are 2–4 propoziții și e partea principală; nu conține și ce ar infirma concluzia, acela se scrie doar în ce_ar_infirma.
 - contradictii: 1–3. text: o singură propoziție care pune cele două semnale față în față. explicatie: care cântărește mai mult și de ce, fără să repete textul.
 - scenarii: exact 3 („de bază”, „favorabil”, „nefavorabil”), cu condiții care se pot urmări în datele paginii.
-- consecinte: câte una pentru acțiuni SUA, acțiuni Europa, acțiuni România, titluri de stat, aur, numerar: ce susține și ce apasă fiecare activ. Dacă există secțiunea „portofoliu”, legi consecințele de ponderile de acolo.
+- consecinte: câte una pentru acțiuni SUA, acțiuni Europa, acțiuni România, titluri de stat, aur, numerar: ce susține și ce apasă fiecare activ.
+- portofoliu: doar dacă există secțiunea „Portofoliul investitorului”; altfel text gol. 4–6 propoziții: cum se potrivește structura lui cu mediul de azi, unde e cea mai mare vulnerabilitate (o poziție, o valută, o țară, un sector), ce îl protejează și ce merită urmărit. Folosești ponderile de acolo. Numești pozițiile doar cu ponderea lor: pagina nu are date despre companii, deci nu le judeci calitatea.
 - verdict: postura descrie riscul din următoarele luni. 2–4 argumente pro; cel mai puternic argument contra POSTURII alese (la defensiv: ce pierzi dacă piața își revine; la ofensiv: ce e deja inclus în preț); ce ar schimba verdictul, legat de praguri care contează, nu de variații în zona normală; apoi postura (ofensiv, echilibrat sau defensiv), încrederea (scăzută, medie sau ridicată) și motivarea în 2–3 propoziții. Postura rezultă din patru blocuri: trendul piețelor, creditul și volatilitatea, politica monetară și inflația, evaluarea. Ofensiv: cel puțin trei susțin riscul și niciunul nu arată stres. Defensiv: cel puțin trei apasă sau există stres acut în credit și volatilitate. Echilibrat: restul. „Echilibrat” nu e alegerea de siguranță: în motivare spui cum stă fiecare bloc. Încrederea e „ridicată” doar dacă blocurile sunt de acord. Apoi pret: cât de scumpă e piața pentru cine investește pe termen lung, după prima de risc față de titluri și distanța de la maxim (ieftin, corect, scump; „neclar” dacă nu ai date), și termen_lung: 2 propoziții despre ce înseamnă combinația dintre postură și preț pentru banii noi și pentru deținerile existente. Fără ordine de cumpărare sau vânzare.
 
 EXEMPLU DE STIL (A, B și C țin locul indicatorilor)
@@ -153,6 +158,11 @@ class Check:
 
     def count(self, kind):
         return sum(i.kind == kind for i in self.issues)
+
+    def sections_used(self):
+        """Secțiunile citate în `fapte`: din câte a citat modelul măcar o cheie (cât din pagină a folosit explicit)."""
+        rows = (self.answer.get("teme") or []) + (self.answer.get("contradictii") or [])
+        return {k.split(".", 1)[0] for r in rows for k in r["fapte"]}
 
     def badge(self):
         if self.ok:
@@ -309,6 +319,9 @@ def validate_analysis(data, snapshot):
     ans["consecinte"] = [{"activ": r.text(c, "activ", w), "text": r.text(c, "text", w)}
                          for w, c in r.rows(data, "consecinte")]
 
+    has_portfolio = "portofoliu" in snapshot.sections
+    ans["portofoliu"] = r.text(data, "portofoliu", "") if has_portfolio or data.get("portofoliu") else ""
+
     ans["cauze"], source = [], "\n".join(snapshot.headlines)
     for w, c in r.rows(data, "cauze"):
         title = c.get("titlu") if isinstance(c.get("titlu"), str) else ""
@@ -357,6 +370,8 @@ def to_markdown(check):
             f"- {s['nume'] or 'N/A'}: {s['conditii']} → {s['consecinte']}" for s in a["scenarii"]))
     if a["consecinte"]:
         out.append("**Consecințe pe active**\n" + "\n".join(f"- {c['activ']}: {c['text']}" for c in a["consecinte"]))
+    if a["portofoliu"]:
+        out.append(f"**Portofoliul tău**\n\n{a['portofoliu']}")
     if a["cauze"]:
         out.append("**Cauze posibile, din știri**\n" + "\n".join(f"- {c['text']} („{c['titlu']}”)" for c in a["cauze"]))
     if a["de_urmarit"]:
