@@ -122,13 +122,22 @@ def test_participare_ingusta_cand_rsp_e_inainte(broad, text, wrong):
     assert (("teme[0].ce_inseamna", "sens") in kinds(data, broad)) is wrong
 
 
-@pytest.mark.parametrize("tail", ["Ce ar infirma: RSP care trece în urma SPY.", "Ceea ar infirma citirea: RSP în urma SPY."])
+@pytest.mark.parametrize("tail", ["Ce ar infirma: RSP care trece în urma SPY.", "Ceea ar infirma citirea: RSP în urma SPY.",
+                                  "Ar infirma: RSP care trece în urma SPY.", "Ar infirma concluzia o cădere a RSP sub SPY."])
 def test_infirmarea_repetata_se_scoate(broad, tail):
     data = good()
     data["contradictii"][0]["text"] = "VIX normal."
     data["teme"][0]["ce_inseamna"] = f"Prudență, nu stres. {tail}"                 # cazul din proba 30.12: alarmă falsă
     c = validate_analysis(data, broad)
     assert c.ok and c.answer["teme"][0]["ce_inseamna"] == "Prudență, nu stres."
+
+
+def test_infirmarea_din_mijlocul_frazei_ramane_si_plusul_lipit_dispare(broad):
+    data = good()
+    data["contradictii"][0]["text"] = "VIX normal."
+    data["teme"][0]["ce_inseamna"] = "Nimic nu ar infirma direcția. RSP a+bătut SPY cu +7,0 pp."
+    c = validate_analysis(data, broad)
+    assert c.ok and c.answer["teme"][0]["ce_inseamna"] == "Nimic nu ar infirma direcția. RSP a bătut SPY cu +7,0 pp."
 
 
 def test_percentila_perioada_o_data_in_camp(snap):

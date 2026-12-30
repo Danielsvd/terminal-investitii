@@ -18,7 +18,7 @@ from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, ver
 from analytics.llm_sense import small_cap_issues, width_sense_issues
 from analytics.llm_signals import with_signals
 
-ANALYSIS_VERSION = "analiza_piata-3"
+ANALYSIS_VERSION = "analiza_piata-4"
 # Măsurat 30.12.2026, cu gândire: 11.527 tokeni la intrare + 25.103 la ieșire = 36.630, peste 32.768 (contextul primei
 # versiuni). Peste limită, începutul (regulile și datele) poate fi pierdut fără nicio eroare.
 NUM_CTX = 49152
@@ -68,7 +68,9 @@ f. Secțiunea „Repere fixe” conține pragurile și țintele. Când spui „s
 
 CADRU DE INTERPRETARE (reguli generale, nu date de azi; nu spui că s-au întâmplat dacă datele nu o arată)
 - Randamente mari din cauza dobânzii reale: apasă pe evaluările acțiunilor scumpe și pe aur. Randamente mari din cauza inflației așteptate: alt mecanism, apasă mai ales pe obligațiunile lungi.
-- Fed crește dobânda și inflația urcă: politica rămâne restrictivă; vestea economică bună poate fi proastă pentru bursă.
+- Titluri pe 10 ani = dobânda reală (TIPS) + inflația așteptată. Dacă scade partea de inflație așteptată, piața se așteaptă la inflație mai mică; asta nu spune nimic despre creșterea economică. Pentru dobânda reală folosești TIPS; „10 ani − CPI” e doar o aproximare.
+- Randamente în scădere = prețuri mai mari pentru cine deține deja obligațiuni și randament mai mic pentru cine cumpără acum. O dobândă reală negativă înseamnă că randamentul NU acoperă inflația.
+- Fed crește dobânda și inflația urcă: Fed luptă cu inflația, politica rămâne restrictivă; vestea economică bună poate fi proastă pentru bursă.
 - Spread high yield: contează nivelul, direcția și perioada percentilei. Stres acut înseamnă și VIX/VIX3M peste 1 sau spread-uri care se lărgesc repede.
 - Trend slab al indicelui cu VIX și credit liniștite: corecție ordonată, nu panică. Trend slab cu credit care se strică: risc mai mare.
 - Trendul „n/3” se bazează pe mediile de 50 și 200 de ședințe: 0/3 e o slăbiciune de luni, nu de zile.
@@ -84,14 +86,14 @@ CADRU DE INTERPRETARE (reguli generale, nu date de azi; nu spui că s-au întâm
 - Aurul: sensibil la dobânda reală și la dolar. Dacă aurul scade fără ca acestea să fi crescut, cauza e în altă parte și spui că nu o vezi în date.
 
 REGULI OBLIGATORII
-1. Folosești DOAR numere din date, scrise exact ca acolo (virgulă la zecimale). Nu calculezi alte numere, nu estimezi, nu dai probabilități, ținte de preț sau niveluri de indice viitoare. Nici pragurile din condiții nu le inventezi: folosești valoarea de azi („peste 3,51 pp de acum”) sau un reper fix; altfel descrii direcția în cuvinte.
+1. Folosești DOAR numere din date, scrise exact ca acolo (virgulă la zecimale). Nu calculezi alte numere, nu estimezi, nu dai probabilități, ținte de preț sau niveluri de indice viitoare. Nici pragurile din condiții nu le inventezi: folosești un reper fix sau descrii direcția pe o perioadă („se lărgește și pe o lună, și pe 3 luni”). Valoarea de azi NU e prag: o schimbare de o sutime nu mută un verdict.
 2. Nu folosești ce știi din altă parte despre evenimente, companii sau istoric. „N/A” rămâne necunoscut. Dacă datele nu ajung pentru o concluzie, o spui.
 3. Cheile cu „delta” sunt variații, nu niveluri; spui mereu perioada. „Diferență N luni” la lățime = diferența de randament dintre cele două ETF-uri. O percentilă se scrie mereu cu perioada ei („în ultimii ~3 ani”).
 4. „fapte”: cheile exacte din stânga semnului „=”, fără „=” și fără valoare; între una și 6 chei la fiecare temă și contradicție. Corect: "fapte": ["macro.scor", "azi.vix"]. Cheile apar DOAR în „fapte”; în text scrii numele indicatorului în română.
 5. Numele piețelor și indicatorilor le scrii ca în date. Randamentul și prețul unei obligațiuni merg invers.
-6. Titlurile de știri se folosesc DOAR în „cauze”, cu „titlu” copiat literal, fără „Tn =”, iar textul în română spune doar ce spune titlul. Un titlu fără informație despre o cauză nu se folosește. Listă goală dacă nu ai.
+6. Titlurile de știri se folosesc DOAR în „cauze”, cu „titlu” copiat literal, fără „Tn =”, iar textul în română spune doar ce spune titlul. Un titlu fără informație despre o cauză nu se folosește. „Santa Claus rally” = creșterea de Crăciun; „Fed minutes” = minuta ședinței Fed. Listă goală dacă nu ai.
 7. „de_urmarit”: doar publicări din calendar, cu data și numele de acolo.
-8. Deosebești faptul de interpretare: „datele arată” pentru fapte, „sugerează”, „e compatibil cu” pentru interpretări.
+8. Deosebești faptul de interpretare: „datele arată” pentru fapte, „sugerează”, „e compatibil cu” pentru interpretări. Nu spui de unde vine o creștere (profituri, reevaluare, intrări de capital) dacă datele nu o arată.
 9. Scrii DOAR în română, corect, cu diacritice, fraze clare, fără clișee („într-o piață volatilă”, „rămâne de văzut”) fără cuvinte englezești (în afară de numele indicatorilor) și fără să repeți aceeași idee în două locuri.
 
 CE SCRII
@@ -166,7 +168,8 @@ _NARROW = re.compile(r"(?:particip\w+|pia[țt]\w+|l[ăa][țt]im\w+)(?:\s+\w+){0,
 # Alte alfabete și cuvintele englezești / inventate văzute la probe (30.12.2026). Lista nu e un corector ortografic.
 _FOREIGN = re.compile(r"[\u0400-\u04ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+|\b(?:here|being|further|nada|judgment|the|which|"
                       r"tightening|picture|timing-ul|tehnically)\b", re.IGNORECASE)
-_TAIL = re.compile(r"\s*\bCe(?:ea(?: ce)?)? (?:l-)?ar infirma\b.*$", re.IGNORECASE | re.DOTALL)
+_TAIL = re.compile(r"(?:(?<=[.;!?])|^)\s*(?:Ce(?:ea(?: ce)?)? (?:l-)?a|A)r infirma\b.*$", re.DOTALL)
+_PLUS = re.compile(r"(?<=[a-zăâîșț])\+(?=[a-zăâîșț])")      # „a+bătut”: greșeală repetată a modelului
 _NOT = re.compile(r"\bnu\b[^.;,]*$", re.IGNORECASE)
 _RSP = ("latime.rsp_spy_diferenta_3_luni", "latime.rsp_spy_diferenta_12_luni")
 _YEARS = re.compile(r"\bani(?:i|lor)?\b", re.IGNORECASE)
@@ -191,7 +194,7 @@ class _Reader:
         if value is not None and not isinstance(value, str):
             self.issue(where, "format")
             return ""
-        value = (value or "").strip()
+        value = _PLUS.sub(" ", (value or "").strip())
         if key == "ce_inseamna":          # repetă uneori aici câmpul `ce_ar_infirma`; rămâne doar câmpul lui
             value = _TAIL.sub("", value) or value
         if not value:
