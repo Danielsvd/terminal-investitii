@@ -12,9 +12,10 @@ import html
 import streamlit as st
 
 from analytics import llm_analysis
-from analytics.llm_extra import LINKS_ID, MOVES_ID, PORTFOLIO_ID
+from analytics.llm_extra import CHANCES_ID, LINKS_ID, MOVES_ID, PORTFOLIO_ID
 from analytics.llm_market import build_user_prompt, highlight_uncovered
 from analytics.llm_signals import MARKS_ID, SECTION_ID
+from analytics.market_snapshot import slug
 
 _NOTE = 'style="color:var(--tk-muted); font-size:13px;"'
 
@@ -119,8 +120,15 @@ def verdict_html(check):
     return _wrap(out)
 
 
-def detail_sections(check):
-    """Restul analizei: listă de (titlu, HTML, deschis implicit). O parte goală nu apare."""
+def _chance_line(chances, name):
+    text = chances.get(slug(name)) if name else None
+    return f'<br><span style="font-weight:600;">📊 {_safe(text)}</span>' if text else ""
+
+
+def detail_sections(check, chances=None):
+    """Restul analizei: listă de (titlu, HTML, deschis implicit). O parte goală nu apare. `chances`: secțiunea cu
+    șansele istorice din instantaneu, calculate de Python (`scenario_history.chance_facts`)."""
+    chances = chances or {}
     a, h = check.answer, _Html(check)
     out = []
     themes = [f'<p style="margin:0 0 12px 0;"><b>Regimul:</b> {h.text("regim", a["regim"])}</p>']
@@ -139,9 +147,12 @@ def detail_sections(check):
             for i, c in enumerate(a["consecinte"]))]), False))
     if a["scenarii"]:
         icon = {"de bază": "⚖️", "favorabil": "🟢", "nefavorabil": "🔴"}
-        out.append(("🧭 Scenarii", _wrap([_bullets(
+        note = "" if not chances else (
+            f'<p {_NOTE}>Procentele arată ce a făcut S&amp;P 500 în istoric, nu cât de probabil e textul scenariului. Azi: '
+            f'{_safe(chances.get("starea_de_azi"))}. {_safe(chances.get("esantion"))}.</p>')
+        out.append(("🧭 Scenarii", _wrap([note, _bullets(
             f'{icon.get(s["nume"], "")} <b>{_safe(s["nume"] or "N/A")}:</b> {h.text(f"scenarii[{i}].conditii", s["conditii"])}'
-            f'<br><i>Ce ar însemna:</i> {h.text(f"scenarii[{i}].consecinte", s["consecinte"])}'
+            f'<br><i>Ce ar însemna:</i> {h.text(f"scenarii[{i}].consecinte", s["consecinte"])}{_chance_line(chances, s["nume"])}'
             for i, s in enumerate(a["scenarii"]))]), False))
     rest = []
     if a["contradictii"]:
@@ -169,7 +180,7 @@ def render_analysis(interp, stale=False):
         st.caption("ℹ️ Datele paginii s-au schimbat de la generare. Textul descrie datele de atunci.")
     with st.container(border=True):
         st.markdown(verdict_html(c), unsafe_allow_html=True)
-    for title, body, opened in detail_sections(c):
+    for title, body, opened in detail_sections(c, (interp.snapshot.sections.get(CHANCES_ID) or {}).get("valori")):
         with st.expander(title, expanded=opened):
             st.markdown(body, unsafe_allow_html=True)
     total = len([s for s in interp.snapshot.sections if s != MARKS_ID])
@@ -235,7 +246,7 @@ def open_panel(box):
 
 
 # Secțiunile adăugate doar la cererea analizei: nu există în instantaneul unei rulări obișnuite a paginii
-ON_REQUEST = {SECTION_ID, MARKS_ID, PORTFOLIO_ID, LINKS_ID, MOVES_ID}
+ON_REQUEST = {CHANCES_ID, SECTION_ID, MARKS_ID, PORTFOLIO_ID, LINKS_ID, MOVES_ID}
 
 
 def _same_data(a, b):

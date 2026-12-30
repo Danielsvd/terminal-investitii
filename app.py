@@ -89,7 +89,7 @@ from data import prefetch
 from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
 from data.llm_client import config_from_mapping as llm_config_from_mapping
 from data.llm_job import JobBox, analyze_market, load_last_analysis
-from analytics import llm_extra
+from analytics import llm_extra, scenario_history
 from analytics import cross_asset as cross_asset_calc
 from analytics.market_page import balanced_news, build_market_snapshot, interleave
 from ui import llm_box
@@ -4556,6 +4556,12 @@ def llm_enrich_snapshot(snapshot):
             parts[name] = load()
         except Exception as exc:  # Sheets, Yahoo, FRED: tipuri diferite de erori
             logger.warning("date suplimentare LLM, %s: %s", name, exc)
+    try:
+        ser = parts.get("series") or {}
+        parts["chances"] = scenario_history.chance_facts(scenario_history.current_state(
+            ser.get("^GSPC"), get_vix_curve_closes().get("^VIX"), ser.get("BAA10Y")))
+    except Exception as exc:  # Yahoo: rețea, limită; scenariile rămân fără procente
+        logger.warning("șansele istorice: %s", exc)
     return llm_extra.add_extra(snapshot, **parts)
 
 

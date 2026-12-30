@@ -157,6 +157,18 @@ def test_html(snap):
     assert c.sections_used() == {"stres", "azi"}
 
 
+def test_sansele_apar_la_scenarii(snap):
+    from analytics import scenario_history as sh
+    own = PageSnapshot.from_dict(snap.to_dict())
+    f = sh.chance_facts({"data": pd.Timestamp("2026-12-30"), "grupa": "2–3 semne", "aprinse": ["trend slab"]})
+    llm_extra.add_extra(snap, chances=f)
+    it = run(snap, None, [])
+    html = dict((t, b) for t, b, _ in detail_sections(it.verification, it.snapshot.sections["sanse"]["valori"]))["🧭 Scenarii"]
+    assert html.count("📊") == 3 and "28% din cazuri" in html and "nu cât de probabil" in html
+    assert "📊" not in "".join(b for _, b, _ in detail_sections(it.verification))
+    assert _same_data(it.snapshot, own)
+
+
 def test_portofoliul_cerut_doar_cand_exista(snap):
     from analytics.llm_analysis import prepare, validate_analysis
     a = answer()

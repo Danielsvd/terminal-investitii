@@ -15,6 +15,7 @@ from data.helpers import format_ro, ro
 PORTFOLIO_ID, PORTFOLIO_TITLE = "portofoliu", "Portofoliul investitorului (ponderi din total, fără sume)"
 LINKS_ID, LINKS_TITLE = "legaturi", "Legături între piețe: corelații istorice pe ferestre de 13 săptămâni"
 MOVES_ID, MOVES_TITLE = "variatii_13s", "Variația pe 13 săptămâni"
+CHANCES_ID, CHANCES_TITLE = "sanse", "Șanse istorice: S&P 500 la 6 luni după zile asemănătoare (calculate, nu estimate)"
 TOP_POSITIONS, TOP_SECTORS = 8, 5
 
 # (eticheta, seria x, seria y, felul lui x, felul lui y, perioadele) — ca în graficele din pagină
@@ -143,8 +144,10 @@ def moves_facts(series):
     return out
 
 
-def add_extra(snapshot, portfolio=None, series=None):
-    """Adaugă în instantaneu portofoliul (`portfolio_facts`) și legăturile din `series`, dacă există."""
+def add_extra(snapshot, portfolio=None, series=None, chances=None):
+    """Adaugă în instantaneu portofoliul (`portfolio_facts`), șansele istorice și legăturile din `series`, dacă există."""
+    if chances:
+        snapshot.add_metrics(CHANCES_ID, CHANCES_TITLE, chances)
     if portfolio:
         snapshot.add_metrics(PORTFOLIO_ID, PORTFOLIO_TITLE, portfolio)
     if series:

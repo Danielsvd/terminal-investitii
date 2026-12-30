@@ -1749,9 +1749,9 @@ def main():
         rec = _json.load(open(os.path.join(snap_dir, files[0]), encoding="utf-8"))
         secs = rec["instantaneu"]["sectiuni"]
         from analytics.market_page import ORDER
-        on_request = {"portofoliu", "variatii_13s", "legaturi", "relatii", "repere"}
+        on_request = {"sanse", "portofoliu", "variatii_13s", "legaturi", "relatii", "repere"}
         assert set(ORDER) | on_request == set(secs), f"secțiuni diferite în instantaneu: {(set(ORDER) | on_request) ^ set(secs)}"
-        for s_ in ("portofoliu", "variatii_13s", "legaturi", "relatii", "luna", "sectoare_toate"):
+        for s_ in ("sanse", "portofoliu", "variatii_13s", "legaturi", "relatii", "luna", "sectoare_toate"):
             print(f"  {s_}: {secs[s_]['valori']}")
         print(f"LLM fals: {len(secs)} secțiuni, {sum(len(x['valori']) for x in secs.values())} fapte, "
               f"{len(posts[0]['messages'][0]['content']) + len(posts[0]['messages'][1]['content'])} caractere; {rec['insigna']}")

@@ -28,6 +28,9 @@ MARKS = {
     "Regula Sahm": "se declanșează de la 0,50 pp; o valoare pozitivă mai mică nu e semnal de recesiune",
     "CFNAI-MA3": "0 = creștere la trend; sub −0,70 = zona care a însoțit recesiunile",
     "NFCI": "sub 0 = condiții financiare mai relaxate decât media, peste 0 = mai strânse; când SCADE, condițiile se relaxează",
+    "Sectoare ciclice": "Tehnologie, Comunicații, Consum Discreționar, Financiar, Industrial, Materiale, Energie",
+    "Sectoare defensive": "Utilități, Consum de Bază, Sănătate",
+    "Dolarul larg (indicele Fed)": "variația din „Direcția” e în puncte de indice, nu în procente",
     "Trend n/3": "peste SMA 50, peste SMA 200, SMA 50 peste SMA 200",
 }
 # Pilonii cu metodologia în discuție (M1, M2 din verificarea paginii, 27.12.2026)
