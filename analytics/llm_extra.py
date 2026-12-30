@@ -9,7 +9,7 @@ import pandas as pd
 
 from analytics import crossasset as xa
 from analytics import diversification as dv
-from analytics.diversification_deep import bond_metrics, romania_exposure, stress_test
+from analytics.diversification_deep import SCENARIOS, bond_metrics, romania_exposure, stress_test
 from data.helpers import format_ro, ro
 
 PORTFOLIO_ID, PORTFOLIO_TITLE = "portofoliu", "Portofoliul investitorului (ponderi din total, fără sume)"
@@ -113,10 +113,18 @@ def portfolio_facts(holdings, lookthrough=None, bonds=None, today=None):
         out["Dacă toate acțiunile și ETF-urile scad cu 10%"] = (
             f"portofoliul scade cu circa {_pct(equity * 0.10)} (aritmetică, restul neschimbat)")
     stress, skipped = stress_test(holdings, durations=durations, lookthrough=lookthrough)
+    eur = {s["name"]: s["fx"]["EUR"] for s in SCENARIOS}
+    in_eur = {}
     for row in stress.to_dict("records"):
-        out[f"Test ipotetic: {row['Scenariu']}"] = (
-            f"portofoliul {ro(row['Total %']):+.1f}% în lei; {row['Descriere']}"
+        name = row["Scenariu"]
+        # aceeași pierdere măsurată în euro: în scenariile cu leul slab, cifra în lei ascunde o parte din pierdere
+        in_eur[name] = ((1 + row["Total %"] / 100) / (1 + eur[name]) - 1) * 100
+        out[f"Test ipotetic: {name}"] = (
+            f"portofoliul {ro(row['Total %']):+.1f}% în lei, {ro(in_eur[name]):+.1f}% în euro; {row['Descriere']}"
             + (f" Fără efectul dobânzii la: {', '.join(skipped)}." if skipped and row["Fără dobândă RON"] > 0 else ""))
+    if not skipped:                     # un titlu fără durată ar face clasamentul fals
+        worst = min(in_eur, key=in_eur.get)
+        out["Cel mai sever test ipotetic, în euro"] = f"{worst}: {ro(in_eur[worst]):+.1f}%, din {len(in_eur)} teste"
     return out
 
 

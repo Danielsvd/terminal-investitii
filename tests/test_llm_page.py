@@ -49,11 +49,13 @@ def test_titlurile_in_euro_numerarul_si_stresul():
                                 "6,00%, la +1 pp dobândă prețul scade cu circa 4,2%")
     assert f["Numerarul pe valute (din total portofoliu)"] == "RON 10,0%"
     # „Leu mai puternic”: USD 40% · −8% = −3,2; EUR (ETF 10% + titlu 20%) · −5% = −1,5 → −4,7%
-    assert f["Test ipotetic: Leu mai puternic"].startswith("portofoliul -4,7% în lei")
+    assert f["Test ipotetic: Leu mai puternic"].startswith("portofoliul -4,7% în lei, +0,3% în euro")   # 0,953 / 0,95
+    assert "Cel mai sever test ipotetic, în euro" in f and f["Cel mai sever test ipotetic, în euro"].endswith("din 5 teste")
     assert "Fără efectul dobânzii" not in f["Test ipotetic: Criză în România"]
     bonds["Maturity"] = None
     f = llm_extra.portfolio_facts(holdings(), {}, bonds, pd.Timestamp("2026-12-30"))
     assert f["Titlul R1AE"].endswith("în EUR") and "Fără efectul dobânzii la: R1AE" in f["Test ipotetic: Criză în România"]
+    assert "Cel mai sever test ipotetic, în euro" not in f
 
 
 def test_legaturile():
