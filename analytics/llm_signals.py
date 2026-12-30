@@ -175,7 +175,7 @@ def _market_relations(num, facts):
             (True, False): "RSP înaintea SPY, IWM în urma SPY: compania medie din S&P 500 merge mai bine decât indicele, deci "
                            "companiile foarte mari îl trag în jos; participarea NU e îngustă, dar companiile mici rămân în urmă",
             (False, True): "RSP în urma SPY, IWM înaintea SPY: companiile mici merg mai bine decât media indicelui",
-        }[(rsp > 0, iwm > 0)]
+        }[(rsp > 0, iwm > 0)] + f" (RSP {ro(rsp):+.1f} pp față de SPY, IWM {ro(iwm):+.1f} pp față de SPY)"
     return out
 
 

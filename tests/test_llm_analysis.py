@@ -33,7 +33,8 @@ def good():
         "cauze": [{"text": "Petrolul a scăzut cu 5%.", "titlu": "T1 = Oil slides 5% for third week"}],
         "de_urmarit": [{"data": "23.12.2026", "eveniment": "Cereri inițiale de șomaj"}],
         "verdict": {"argumente_pro": ["VIX normal."], "argument_contra": "Trend slab.", "ce_ar_schimba": "Trend peste 200.",
-                    "postura": "Echilibrat", "incredere": "medie", "motivare": "Semnale amestecate."},
+                    "postura": "Echilibrat", "incredere": "medie", "motivare": "Semnale amestecate.",
+                    "pret": "scump", "termen_lung": "Banii noi intră treptat."},
     }
 
 
@@ -59,6 +60,9 @@ def test_raspuns_corect(snap):
     (("teme", 0, "ce_ar_infirma"), "stres.spread_high_yield crește.", ("teme[0].ce_ar_infirma", "cheie_text")),
     (("teme", 0, "ce_ar_infirma"), "", ("teme[0].ce_ar_infirma", "lipsa")),
     (("verdict", "argument_contra"), " ", ("verdict.argument_contra", "lipsa")),
+    (("teme", 0, "ce_inseamna"), "Nu folosesc这部分 ca dovadă.", ("teme[0].ce_inseamna", "limba")),
+    (("verdict", "termen_lung"), "Material de judgment.", ("verdict.termen_lung", "limba")),
+    (("verdict", "pret"), "mic", ("verdict.pret", "format")),
     (("verdict", "postura"), "cumpără", ("verdict.postura", "format")),
     (("de_urmarit", 0, "data"), "24.12.2026", ("de_urmarit[0]", "calendar")),
     (("cauze", 0, "titlu"), "Oil falls", ("cauze[0]", "cauza")),
@@ -116,6 +120,15 @@ def test_participare_ingusta_cand_rsp_e_inainte(broad, text, wrong):
     data["contradictii"][0]["text"] = "VIX normal."
     data["teme"][0]["ce_inseamna"] = text
     assert (("teme[0].ce_inseamna", "sens") in kinds(data, broad)) is wrong
+
+
+@pytest.mark.parametrize("tail", ["Ce ar infirma: RSP care trece în urma SPY.", "Ceea ar infirma citirea: RSP în urma SPY."])
+def test_infirmarea_repetata_se_scoate(broad, tail):
+    data = good()
+    data["contradictii"][0]["text"] = "VIX normal."
+    data["teme"][0]["ce_inseamna"] = f"Prudență, nu stres. {tail}"                 # cazul din proba 30.12: alarmă falsă
+    c = validate_analysis(data, broad)
+    assert c.ok and c.answer["teme"][0]["ce_inseamna"] == "Prudență, nu stres."
 
 
 def test_percentila_perioada_o_data_in_camp(snap):
@@ -207,6 +220,8 @@ def test_proba_verdictului(folder, monkeypatch, capsys):
     crisis, boom = (prepare(s).facts() for _, s in tool.probe_sources())
     assert crisis["relatii.semne_de_stres_financiar"].startswith("4 din 4")
     assert boom["relatii.semne_de_stres_financiar"].startswith("0 din 4")
+    assert "mai ieftine" in crisis["relatii.s_p_500_fata_de_titlurile_de_stat"]
+    assert "mai scumpe" in boom["relatii.s_p_500_fata_de_titlurile_de_stat"]
 
 
 def test_variante_si_contextul_depasit(folder, monkeypatch):

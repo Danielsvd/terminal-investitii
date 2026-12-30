@@ -18,13 +18,14 @@ from analytics.llm_guard import extract_numbers, fact_pack, normalize_quote, ver
 from analytics.llm_sense import small_cap_issues, width_sense_issues
 from analytics.llm_signals import with_signals
 
-ANALYSIS_VERSION = "analiza_piata-2"
+ANALYSIS_VERSION = "analiza_piata-3"
 # Măsurat 30.12.2026, cu gândire: 11.527 tokeni la intrare + 25.103 la ieșire = 36.630, peste 32.768 (contextul primei
 # versiuni). Peste limită, începutul (regulile și datele) poate fi pierdut fără nicio eroare.
 NUM_CTX = 49152
 MAX_FACTS = 6
 POSTURES = ("ofensiv", "echilibrat", "defensiv")
 CONFIDENCE = ("scăzută", "medie", "ridicată")
+PRICES = ("ieftin", "corect", "scump", "neclar")      # prețul pieței pentru cine investește pe termen lung
 SCENARIOS = ("de bază", "favorabil", "nefavorabil")
 
 _S = {"type": "string"}
@@ -51,16 +52,17 @@ SCHEMA = _obj(
     de_urmarit=_list(_obj(data=_S, eveniment=_S)),
     verdict=_obj(argumente_pro=_KEYS, argument_contra=_S, ce_ar_schimba=_S,
                  postura={"type": "string", "enum": list(POSTURES)},
-                 incredere={"type": "string", "enum": list(CONFIDENCE)}, motivare=_S),
+                 incredere={"type": "string", "enum": list(CONFIDENCE)}, motivare=_S,
+                 pret={"type": "string", "enum": list(PRICES)}, termen_lung=_S),
 )
 
 SYSTEM_PROMPT = """Ești analist-șef și manager de portofoliu cu experiență pe SUA, Europa și București. Scrii în română, pentru un investitor pe termen lung, care cunoaște termenii și are deja tabelele în față. NU îi repeți tabelele. Îi spui ce înseamnă împreună datele, ce e important, ce e zgomot și ce ar trebui să-l facă să-și schimbe părerea.
 
 CUM GÂNDEȘTI
 a. Pornești de la întrebarea: ce forță conduce piețele acum? Alegi 1–2 forțe dominante și arăți cum se leagă restul datelor de ele.
-b. Pentru fiecare temă: faptul, apoi mecanismul (de ce contează), apoi consecința, apoi ce dată ar infirma concluzia.
+b. Pentru fiecare temă: faptul, apoi mecanismul (de ce contează), apoi consecința. Separat, în câmpul lui, ce ar infirma concluzia.
 c. Deosebești nivelul de direcție, și direcția pe 3 luni de cea din ultima lună. Când se contrazic, spui care e mai recentă.
-d. Cauți dovezi contra propriei concluzii. Dacă sunt puternice, scazi încrederea.
+d. Cauți dovezi contra propriei concluzii. Dacă sunt puternice, scazi încrederea. O condiție de infirmare trebuie să fie o SCHIMBARE față de azi: verifici în date că nu e deja îndeplinită.
 e. Folosești secțiunea „Relații calculate”: sunt legăturile dintre date, deja verificate. Le interpretezi, nu le copiezi. Concluzia ta nu poate avea sensul opus celui scris acolo.
 f. Secțiunea „Repere fixe” conține pragurile și țintele. Când spui „sub țintă”, „peste prag” sau „se declanșează”, compari cu ele.
 
@@ -72,10 +74,12 @@ CADRU DE INTERPRETARE (reguli generale, nu date de azi; nu spui că s-au întâm
 - Trendul „n/3” se bazează pe mediile de 50 și 200 de ședințe: 0/3 e o slăbiciune de luni, nu de zile.
 - Scor macro favorabil cu bursa în trend slab: fie bursa anticipează ceva ce pilonii nu văd, fie scorul e susținut de piloni slabi. Verifici care.
 - Primă de risc negativă: acțiunile depind de creșterea profiturilor; o dezamăgire se plătește mai scump.
-- RSP în urma SPY: participare îngustă, indicele depinde de câteva companii mari. RSP înaintea SPY: compania medie merge mai bine decât indicele; dacă indicele scade, îl trag în jos companiile foarte mari.
+- RSP în urma SPY: participare îngustă, indicele depinde de câteva companii mari. RSP înaintea SPY: compania medie merge mai bine decât indicele; dacă indicele scade, îl trag în jos companiile foarte mari. RSP și IWM se compară fiecare cu SPY, niciodată între ele.
 - E/P sub randamentul titlurilor înseamnă acțiuni mai SCUMPE decât titlurile, nu mai atractive.
 - Dolar în creștere: ajută în lei deținerile în dolari, apasă pe aur, materii prime și piețe emergente. Un câștig în lei venit din curs nu e câștig al companiilor și se poate întoarce.
 - Curbă pozitivă după inversare: nu e automat semn bun; istoric, recesiunile au venit adesea după normalizare.
+- Numerar: când dobânda scade, numerarul aduce mai puțin și costă mai mult să stai în el; când inflația depășește dobânda, pierde putere de cumpărare.
+- Riscul pe termen scurt și prețul pe termen lung sunt lucruri diferite. După scăderi mari riscul imediat e mare, dar prețul poate fi bun pentru cine investește pe mulți ani; lângă maxime riscul pare mic, dar prețul poate fi mare. O postură defensivă nu înseamnă vânzare după scădere, iar una ofensivă nu înseamnă cumpărare la orice preț.
 - România: randamentul titlurilor se judecă după inflație și față de Germania (prima de risc de țară). BVB are lichiditate mică și depinde de riscul de țară.
 - Aurul: sensibil la dobânda reală și la dolar. Dacă aurul scade fără ca acestea să fi crescut, cauza e în altă parte și spui că nu o vezi în date.
 
@@ -88,16 +92,16 @@ REGULI OBLIGATORII
 6. Titlurile de știri se folosesc DOAR în „cauze”, cu „titlu” copiat literal, fără „Tn =”, iar textul în română spune doar ce spune titlul. Un titlu fără informație despre o cauză nu se folosește. Listă goală dacă nu ai.
 7. „de_urmarit”: doar publicări din calendar, cu data și numele de acolo.
 8. Deosebești faptul de interpretare: „datele arată” pentru fapte, „sugerează”, „e compatibil cu” pentru interpretări.
-9. Scrii corect în română, cu diacritice, fraze clare, fără clișee („într-o piață volatilă”, „rămâne de văzut”) fără cuvinte englezești (în afară de numele indicatorilor) și fără să repeți aceeași idee în două locuri.
+9. Scrii DOAR în română, corect, cu diacritice, fraze clare, fără clișee („într-o piață volatilă”, „rămâne de văzut”) fără cuvinte englezești (în afară de numele indicatorilor) și fără să repeți aceeași idee în două locuri.
 
 CE SCRII
 - pe_scurt: 3–4 propoziții cu teza ta: ce conduce piața, ce e cel mai important și ce urmează de aici.
 - regim: 2–3 propoziții: ce fel de mediu e și cât de solid e semnalul.
-- teme: 5–7 teme, de la cea mai importantă. Obligatoriu: dobânzi și Fed; acțiuni SUA; Europa și România; credit și stres; cursul și randamentul în lei. ce_vedem are cel mult 2 propoziții; ce_inseamna are 2–4 propoziții și e partea principală.
-- contradictii: 1–3, cu explicația ta despre care semnal cântărește mai mult și de ce.
+- teme: 5–7 teme, de la cea mai importantă. Obligatoriu: dobânzi și Fed; acțiuni SUA; Europa și România; credit și stres; cursul și randamentul în lei. ce_vedem are cel mult 2 propoziții; ce_inseamna are 2–4 propoziții și e partea principală; nu conține și ce ar infirma concluzia, acela se scrie doar în ce_ar_infirma.
+- contradictii: 1–3. text: o singură propoziție care pune cele două semnale față în față. explicatie: care cântărește mai mult și de ce, fără să repete textul.
 - scenarii: exact 3 („de bază”, „favorabil”, „nefavorabil”), cu condiții care se pot urmări în datele paginii.
 - consecinte: câte una pentru acțiuni SUA, acțiuni Europa, acțiuni România, titluri de stat, aur, numerar: ce susține și ce apasă fiecare activ. Dacă există secțiunea „portofoliu”, legi consecințele de ponderile de acolo.
-- verdict: cum ai poziționa un portofoliu pe termen lung. 2–4 argumente pro, cel mai puternic argument contra, ce ar schimba verdictul, apoi postura (ofensiv, echilibrat sau defensiv), încrederea (scăzută, medie sau ridicată) și motivarea în 2–3 propoziții. Postura rezultă din patru blocuri: trendul piețelor, creditul și volatilitatea, politica monetară și inflația, evaluarea. Ofensiv: cel puțin trei susțin riscul și niciunul nu arată stres. Defensiv: cel puțin trei apasă sau există stres acut în credit și volatilitate. Echilibrat: restul. „Echilibrat” nu e alegerea de siguranță: în motivare spui cum stă fiecare bloc. Încrederea e „ridicată” doar dacă blocurile sunt de acord. Fără ordine de cumpărare sau vânzare.
+- verdict: postura descrie riscul din următoarele luni. 2–4 argumente pro; cel mai puternic argument contra POSTURII alese (la defensiv: ce pierzi dacă piața își revine; la ofensiv: ce e deja inclus în preț); ce ar schimba verdictul, legat de praguri care contează, nu de variații în zona normală; apoi postura (ofensiv, echilibrat sau defensiv), încrederea (scăzută, medie sau ridicată) și motivarea în 2–3 propoziții. Postura rezultă din patru blocuri: trendul piețelor, creditul și volatilitatea, politica monetară și inflația, evaluarea. Ofensiv: cel puțin trei susțin riscul și niciunul nu arată stres. Defensiv: cel puțin trei apasă sau există stres acut în credit și volatilitate. Echilibrat: restul. „Echilibrat” nu e alegerea de siguranță: în motivare spui cum stă fiecare bloc. Încrederea e „ridicată” doar dacă blocurile sunt de acord. Apoi pret: cât de scumpă e piața pentru cine investește pe termen lung, după prima de risc față de titluri și distanța de la maxim (ieftin, corect, scump; „neclar” dacă nu ai date), și termen_lung: 2 propoziții despre ce înseamnă combinația dintre postură și preț pentru banii noi și pentru deținerile existente. Fără ordine de cumpărare sau vânzare.
 
 EXEMPLU DE STIL (A, B și C țin locul indicatorilor)
 Slab: „A este X, iar B este Y.”
@@ -129,7 +133,8 @@ class Issue:
 KINDS = {
     "numar": "numere fără acoperire", "sens": "afirmații cu sensul contrazis de date", "cheie": "chei inexistente",
     "fara_fapte": "teme sau contradicții fără fapte", "prea_multe": f"liste cu peste {MAX_FACTS} chei",
-    "percentila": "percentile fără perioadă", "cheie_text": "chei de date scrise în text", "cauza": "cauze fără titlu verificat (ascunse)",
+    "percentila": "percentile fără perioadă", "cheie_text": "chei de date scrise în text",
+    "limba": "cuvinte care nu sunt în română", "cauza": "cauze fără titlu verificat (ascunse)",
     "calendar": "evenimente care nu sunt în calendar", "lipsa": "părți lipsă", "format": "câmpuri cu format greșit",
 }
 
@@ -158,6 +163,10 @@ _SENTENCE = re.compile(r"(?<=[.;!?])\s+")
 _PERCENTILE = re.compile(r"percentil\w*[^.;]{0,25}\d|\d+\s?%[^.;]{0,15}percentil", re.IGNORECASE)
 _RAW_KEY = re.compile(r"\b[a-z][a-z0-9_]*\.[a-z][a-z0-9_]{2,}\b")
 _NARROW = re.compile(r"(?:particip\w+|pia[țt]\w+|l[ăa][țt]im\w+)(?:\s+\w+){0,2}\s+[îi]ngust[ăa]\b", re.IGNORECASE)
+# Alte alfabete și cuvintele englezești / inventate văzute la probe (30.12.2026). Lista nu e un corector ortografic.
+_FOREIGN = re.compile(r"[\u0400-\u04ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+|\b(?:here|being|further|nada|judgment|the|which|"
+                      r"tightening|picture|timing-ul|tehnically)\b", re.IGNORECASE)
+_TAIL = re.compile(r"\s*\bCe(?:ea(?: ce)?)? (?:l-)?ar infirma\b.*$", re.IGNORECASE | re.DOTALL)
 _NOT = re.compile(r"\bnu\b[^.;,]*$", re.IGNORECASE)
 _RSP = ("latime.rsp_spy_diferenta_3_luni", "latime.rsp_spy_diferenta_12_luni")
 _YEARS = re.compile(r"\bani(?:i|lor)?\b", re.IGNORECASE)
@@ -183,6 +192,8 @@ class _Reader:
             self.issue(where, "format")
             return ""
         value = (value or "").strip()
+        if key == "ce_inseamna":          # repetă uneori aici câmpul `ce_ar_infirma`; rămâne doar câmpul lui
+            value = _TAIL.sub("", value) or value
         if not value:
             self.issue(where, "lipsa")
         self.verify(where, value, extra, hypothesis)
@@ -197,6 +208,8 @@ class _Reader:
         for m in _RAW_KEY.finditer(value):
             if m.group(0).split(".", 1)[0] in self.snapshot.sections:
                 self.issue(where, "cheie_text", m.group(0))
+        for m in _FOREIGN.finditer(value):
+            self.issue(where, "limba", m.group(0))
         # perioada percentilei ajunge o dată în același câmp
         if _PERCENTILE.search(value) and not _YEARS.search(value):
             self.issue(where, "percentila", next(s for s in _SENTENCE.split(value) + [value] if _PERCENTILE.search(s)))
@@ -321,7 +334,8 @@ def validate_analysis(data, snapshot):
         "incredere": r.choice(v, "incredere", "verdict", CONFIDENCE),
         "motivare": r.text(v, "motivare", "verdict"), "argumente_pro": r.strings(v, "argumente_pro", "verdict"),
         "argument_contra": r.text(v, "argument_contra", "verdict"),
-        "ce_ar_schimba": r.text(v, "ce_ar_schimba", "verdict", hypothesis=True)}
+        "ce_ar_schimba": r.text(v, "ce_ar_schimba", "verdict", hypothesis=True),
+        "pret": r.choice(v, "pret", "verdict", PRICES), "termen_lung": r.text(v, "termen_lung", "verdict")}
     return r.check
 
 
@@ -348,5 +362,6 @@ def to_markdown(check):
     if v:
         out.append(f"**Verdict: {(v['postura'] or 'N/A').upper()}, încredere {v['incredere'] or 'N/A'}** "
                    f"(descriptiv, netestat)\n\n{v['motivare']}\n" + "\n".join(f"- Pro: {p}" for p in v["argumente_pro"])
-                   + f"\n- Contra: {v['argument_contra']}\n- Ce l-ar schimba: {v['ce_ar_schimba']}")
+                   + f"\n- Contra: {v['argument_contra']}\n- Ce l-ar schimba: {v['ce_ar_schimba']}"
+                   f"\n\n**Prețul pentru termen lung: {(v['pret'] or 'N/A').upper()}.** {v['termen_lung']}")
     return "\n\n".join(out)

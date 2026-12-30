@@ -45,8 +45,8 @@ def _probe(day, score, label, vix, vix_label, vterm, vterm_label, hy, trend, mom
     s.add_metrics("macro", "Scorul macro", {"Scor": score, "Eticheta": label, "Ponderi cu date": "100%"})
     s.add_metrics("azi", "VIX azi", {"VIX": vix, "VIX stare": vix_label})
     s.add_table("piete", "Piețele: regimul tehnic", [
-        {"Piață": n, "Trend": trend, "Momentum 12-1": mom, "De la maximul pe 52 săpt.": from_high, "Data": day}
-        for n in ("S&P 500", "Nasdaq Composite", "STOXX Europe 600", "DAX", "BET (prin ETF TVBETETF)")],
+        {"Piață": n, "Trend": trend, "Momentum 12-1": m, "De la maximul pe 52 săpt.": h, "Data": day}
+        for n, m, h in zip(("S&P 500", "Nasdaq Composite", "STOXX Europe 600", "DAX", "BET (prin ETF TVBETETF)"), mom, from_high)],
         ["Piață"], ["Trend", "Momentum 12-1", "De la maximul pe 52 săpt.", "Data"])
     s.add_table("latime", "Lățimea pieței SUA", [{"Pereche": "RSP / SPY", "Diferență 3 luni": rsp},
                                                 {"Pereche": "IWM / SPY", "Diferență 3 luni": iwm}], ["Pereche"], ["Diferență 3 luni"])
@@ -66,14 +66,17 @@ def _probe(day, score, label, vix, vix_label, vterm, vterm_label, hy, trend, mom
 
 
 def probe_sources():
-    """Două pagini SINTETICE, opuse: o criză și o piață bună. Verdictul trebuie să difere între ele."""
+    """Două pagini SINTETICE, opuse: o criză și o piață bună. Postura trebuie să difere între ele, iar prețul să
+    meargă invers: după criză prima de risc e mare (ieftin), lângă maxime e negativă (scump)."""
     return [
         ("proba_criza", _probe("proba-criză", "11,0", "DEFAVORABIL", "44,10", "frică", "1,21", "🔴 stres acut",
-                               ("8,90 pp", "+3,10 pp", "+4,60 pp", "100%"), "0/3", "-24,0%", "-31,0%", "-6,0 pp", "-9,0 pp",
-                               "-0,40", ("4,60", "-0,25"), "4,20", "+0,30", "0,80 pp", "declanșată", "-1,10", "nefavorabil")),
+                               ("8,90 pp", "+3,10 pp", "+4,60 pp", "100%"), "0/3", ("-24,0%", "-29,5%", "-21,3%", "-23,8%", "-18,6%"),
+                               ("-31,0%", "-37,2%", "-28,4%", "-30,1%", "-26,7%"), "-6,0 pp", "-9,0 pp",
+                               "+2,60", ("4,60", "-0,25"), "4,20", "+0,30", "0,80 pp", "declanșată", "-1,10", "nefavorabil")),
         ("proba_piata_buna", _probe("proba-bună", "91,0", "FAVORABIL", "12,30", "calm", "0,81", "🟢 normal",
-                                    ("2,70 pp", "-0,15 pp", "-0,40 pp", "8%"), "3/3", "+19,0%", "-0,4%", "+2,0 pp", "+3,5 pp",
-                                    "+2,10", ("2,90", "-0,50"), "2,10", "-0,40", "0,00 pp", "nedeclanșată", "0,25", "favorabil")),
+                                    ("2,70 pp", "-0,15 pp", "-0,40 pp", "8%"), "3/3", ("+19,0%", "+24,3%", "+12,1%", "+14,6%", "+17,2%"),
+                                    ("-0,4%", "-0,1%", "-0,9%", "-0,6%", "-1,3%"), "+2,0 pp", "+3,5 pp",
+                                    "-0,90", ("2,90", "-0,50"), "2,10", "-0,40", "0,00 pp", "nedeclanșată", "0,25", "favorabil")),
     ]
 
 
