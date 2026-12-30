@@ -36,7 +36,7 @@ def save_series(key, series, directory=None):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        pd.DataFrame({"date": pd.to_datetime(series.index).strftime("%Y-%m-%d"),
+        pd.DataFrame({"date": pd.to_datetime(series.index, format="ISO8601").strftime("%Y-%m-%d"),
                       "value": pd.to_numeric(series.values, errors="coerce")}).to_csv(tmp, index=False)
         os.replace(tmp, path)          # scriere atomică: un cititor nu vede niciodată un fișier pe jumătate
         return True

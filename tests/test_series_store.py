@@ -31,3 +31,14 @@ def test_save_goala_nu_scrie(tmp_path):
 def test_store_dir_din_mediu(tmp_path, monkeypatch):
     monkeypatch.setenv(ss.STORE_ENV, str(tmp_path / "rezerva"))
     assert ss.store_dir() == tmp_path / "rezerva"
+
+
+def test_lunile_text_se_salveaza_in_orice_zi(tmp_path, recwarn):
+    """Lunile „AAAA-LL” (BCE) au formatul spus explicit: pe 31 ale lunii pandas nu îl putea ghici (31.12.2026)."""
+    import datetime as dt
+    for index in (["2025-09", "2025-10"], ["2025-11-07", "2025-11-10"], pd.to_datetime(["2025-09-01", "2025-10-01"]),
+                  [dt.date(2025, 9, 1), dt.date(2025, 10, 1)]):
+        assert ss.save_series("x", pd.Series([1.0, 2.0], index=index), tmp_path)
+        expected = [str(i)[:10] if len(str(i)) > 7 else f"{i}-01" for i in index]
+        assert ss.load_series("x", tmp_path).index.strftime("%Y-%m-%d").tolist() == expected
+    assert not [w for w in recwarn if "infer format" in str(w.message)]
