@@ -319,7 +319,8 @@ def return_arithmetic(raw, years=ARITHMETIC_YEARS):
     for label, end in ends:
         change = (end / pe) ** (1 / years)
         need = (1 + rf - dy) / change - 1
-        text = f"ca să egaleze titlul de stat ({_pct(rf * 100, 2)} pe an), profitul pe acțiune trebuie să crească cu {_pct(need * 100)} pe an"
+        text = (f"dacă {label}: ca să egaleze titlul de stat ({_pct(rf * 100, 2)} pe an), profitul pe acțiune trebuie să crească "
+                f"cu {_pct(need * 100)} pe an")
         if base:
             n, growth = base
             text += (f"; dacă ar crește cu {_pct(growth * 100)} pe an, ca în ultimii {n} ani, randamentul ar fi "
