@@ -7,7 +7,7 @@ import streamlit as st
 
 from analytics import llm_company
 from analytics.company_page import ARITHMETIC_ID, MARKS_ID, is_owned
-from ui.llm_box import _bullets, _chip, _Html, _NOTE, _safe, _wrap, wait_job
+from ui.llm_box import _bullets, _chip, _Html, _NOTE, _safe, _wrap, redraw, reserve_slots, wait_job
 
 REQUEST_KEY = "llm_company_request"
 VERDICT_HELP = ("Verdictul: ce rezultă din calitatea companiei, creștere, evaluare și sănătatea financiară. Prețul: cât de scumpă "
@@ -72,7 +72,7 @@ def detail_sections(check, snapshot):
         out.append((title, _wrap([f'<p style="margin:0;">{h.text("pozitia", a["pozitia"])}</p>']), True))
     if a["scenarii"]:
         icon = {"de bază": "⚖️", "favorabil": "🟢", "nefavorabil": "🔴"}
-        out.append(("🧭 Scenarii (1–3 ani)", _wrap([_bullets(
+        out.append(("🧭 Scenarii (până la 5 ani)", _wrap([_bullets(
             f'{icon.get(s["nume"], "")} <b>{_safe(s["nume"] or "N/A")}:</b> {h.text(f"scenarii[{i}].conditii", s["conditii"])}'
             f'<br><i>Ce ar însemna:</i> {h.text(f"scenarii[{i}].consecinte", s["consecinte"])}'
             for i, s in enumerate(a["scenarii"]))]), False))
@@ -133,19 +133,19 @@ def open_panel(box, symbol, price_now=None, preload=None):
               help="Trimite modelului local din Ollama valorile de pe pagină, relațiile calculate dintre ele și poziția ta "
                    "(doar procente). Durează în jur de 7 minute. Python verifică numerele din răspuns. La acțiunile din SUA "
                    "se încarcă și insiderii și deținătorii peste 5%; fondurile 13F intră doar dacă le-ai încărcat înainte.")
-    status, slot = st.empty(), st.empty()
+    status, old, new = reserve_slots()
     if box.last is not None:
-        with slot.container():
+        with old.container():
             render_analysis(box.last, price_now)
     elif not box.running:
         status.caption(f"Nicio analiză pentru {symbol}. Pagina se încarcă întâi complet, apoi modelul lucrează în jur de 7 minute.")
-    return status, slot
+    return status, old, new, box.last
 
 
 def close_panel(panel, box, symbol, snapshot, job, enrich, price_now=None):
     """La sfârșitul paginii: pornește `job(snapshot)` dacă s-a cerut pentru acest simbol, se reatașează la generarea în
     curs și afișează rezultatul sau motivul eșecului. `enrich(snapshot)` adaugă poziția, citită doar la cerere."""
-    status, slot = panel
+    status, old, new, drawn = panel
     requested = st.session_state.pop(REQUEST_KEY, None) == symbol
     if requested and snapshot is None:
         status.warning("Analiza nu se poate genera: datele paginii nu au putut fi adunate (vezi jurnalul).")
@@ -159,6 +159,6 @@ def close_panel(panel, box, symbol, snapshot, job, enrich, price_now=None):
         status.warning(f"LLM indisponibil acum: {box.error}.")
     elif box.last is not None:
         status.empty()
-    if box.last is not None:
-        with slot.container():
+    if box.last is not None and box.last is not drawn:
+        with redraw(old, new):
             render_analysis(box.last, price_now)

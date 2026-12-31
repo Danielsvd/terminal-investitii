@@ -229,6 +229,18 @@ def _request():
     st.session_state[REQUEST_KEY] = True
 
 
+def reserve_slots():
+    """(starea, locul analizei de la încărcare, locul celei noi). Două locuri: un container redesenat în aceeași rulare
+    păstrează în browser elementele în plus ale celui vechi (31.12.2026: avertismentele vechi apăreau sub știrile noi)."""
+    return st.empty(), st.empty(), st.empty()
+
+
+def redraw(old, new):
+    """Golește analiza veche și întoarce containerul celei noi."""
+    old.empty()
+    return new.container()
+
+
 def open_panel(box):
     """Titlul, butonul și locurile rezervate. Cererea se ține în sesiune până la sfârșitul paginii, ca un clic pe
     alt control înainte de pornire să nu o piardă."""
@@ -237,13 +249,13 @@ def open_panel(box):
               help="Trimite modelului local din Ollama valorile de pe pagină, relațiile calculate dintre ele, legăturile "
                    "istorice și structura portofoliului tău (doar procente). Durează în jur de 6 minute. Python verifică "
                    "numerele din răspuns. Textul e descriptiv: nu intră în niciun scor și nu e o recomandare.")
-    status, slot = st.empty(), st.empty()
+    status, old, new = reserve_slots()
     if box.last is not None:
-        with slot.container():
+        with old.container():
             render_answer(box.last)
     elif not box.running:
         status.caption("Nicio analiză încă. Pagina se încarcă întâi complet, apoi modelul lucrează în jur de 6 minute.")
-    return status, slot
+    return status, old, new, box.last
 
 
 # Secțiunile adăugate doar la cererea analizei: nu există în instantaneul unei rulări obișnuite a paginii
@@ -266,7 +278,7 @@ def wait_job(status, box):
 def close_panel(panel, box, snapshot, job, enrich=None):
     """La sfârșitul paginii: pornește `job(snapshot)` dacă s-a cerut, se reatașează la generarea în curs și afișează
     rezultatul sau motivul eșecului. `enrich(snapshot)` adaugă datele citite doar la cerere. `snapshot` None = instantaneul nu a putut fi construit."""
-    status, slot = panel
+    status, old, new, drawn = panel
     requested = st.session_state.pop(REQUEST_KEY, False)
     if requested and snapshot is None:
         status.warning("Interpretarea nu se poate genera: datele paginii nu au putut fi adunate (vezi jurnalul).")
@@ -281,6 +293,7 @@ def close_panel(panel, box, snapshot, job, enrich=None):
         status.warning(f"LLM indisponibil acum: {box.error}.")
     elif box.last is not None:
         status.empty()
-    if box.last is not None:
-        with slot.container():
-            render_answer(box.last, stale=snapshot is not None and not _same_data(box.last.snapshot, snapshot))
+    stale = box.last is not None and snapshot is not None and not _same_data(box.last.snapshot, snapshot)
+    if box.last is not None and (stale or box.last is not drawn):
+        with redraw(old, new):
+            render_answer(box.last, stale=stale)
