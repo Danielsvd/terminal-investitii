@@ -148,8 +148,8 @@ def _valuation(raw):
     need, got = raw.get("crestere_ceruta"), raw.get("crestere_livrata")
     if _ok(need, got):
         out["Creșterea cerută de preț (DCF invers)"] = (
-            f"prețul de azi cere ca fluxul liber de numerar să crească cu {_pct(need * 100)} pe an timp de 5 ani, apoi tot mai "
-            f"încet până în anul 10; cifra de afaceri a crescut cu {_pct(got * 100)} pe an în ultimii ani fiscali")
+            f"prețul de azi cere ca fluxul liber de numerar să aibă {_pct(need * 100, 1, True)} pe an timp de 5 ani, apoi tot mai "
+            f"încet până în anul 10; cifra de afaceri a avut {_pct(got * 100, 1, True)} pe an în ultimii ani fiscali")
     return out
 
 
@@ -241,7 +241,7 @@ def _quality(raw):
     if _ok(total, rev) and min(total, rev) > -1:
         before = ((1 + total) ** 3 / (1 + rev)) ** 0.5 - 1
         out["Ultimul an față de cei doi dinainte"] = (
-            f"veniturile au crescut cu {_pct(rev * 100)} în ultimul an fiscal și cu {_pct(before * 100)} pe an în cei doi dinainte"
+            f"variația veniturilor: {_pct(rev * 100, 1, True)} în ultimul an fiscal, {_pct(before * 100, 1, True)} pe an în cei doi dinainte"
             + (": creșterea pe 3 ani vine mai ales dintr-un singur an" if rev > 0 and rev >= 2 * max(before, 0) else ""))
     parts = raw.get("sursa_randamentului") or {}
     if _ok(*(parts.get(k) for k in ("eps", "pe", "div"))):
@@ -309,18 +309,20 @@ def return_arithmetic(raw, years=ARITHMETIC_YEARS):
     history = [v for v in raw.get("pe_istoric") or [] if _ok(v) and v > 0]
     ends = [(f"P/E rămâne {ro(pe):.1f}", pe)]
     move = lambda v: "coboară" if v < pe else "urcă"
+    differs = lambda v: abs(v / pe - 1) > NEAR_MEDIAN      # o mediană lipită de P/E-ul de azi ar repeta primul rând
     if len(history) >= PE_HISTORY_MIN:
         mid = median(history)
-        ends.append((f"P/E {move(mid)} la mediana proprie, {ro(mid):.1f}", mid))
+        if differs(mid):
+            ends.append((f"P/E {move(mid)} la mediana proprie, {ro(mid):.1f}", mid))
     sector = ((raw.get("mediane") or {}).get("P/E") or (None, 0))[0]
-    if _ok(sector) and sector > 0:
+    if _ok(sector) and sector > 0 and differs(sector):
         ends.append((f"P/E {move(sector)} la mediana sectorului, {ro(sector):.1f}", sector))
     out = {}
     for label, end in ends:
         change = (end / pe) ** (1 / years)
         need = (1 + rf - dy) / change - 1
-        text = (f"dacă {label}: ca să egaleze titlul de stat ({_pct(rf * 100, 2)} pe an), profitul pe acțiune trebuie să crească "
-                f"cu {_pct(need * 100)} pe an")
+        text = (f"dacă {label}: ca să egaleze titlul de stat ({_pct(rf * 100, 2)} pe an), profitul pe acțiune "
+                + (f"trebuie să crească cu {_pct(need * 100)} pe an" if need > 0 else f"poate și să scadă cu {_pct(-need * 100)} pe an"))
         if base:
             n, growth = base
             text += (f"; dacă ar crește cu {_pct(growth * 100)} pe an, ca în ultimii {n} ani, randamentul ar fi "
