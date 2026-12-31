@@ -68,6 +68,7 @@ def test_pretul_fata_de_trecut_si_de_tinta():
                             "crestere_ceruta": 0.20, "crestere_livrata": 0.08})
     assert s["La ținta de intrare a investitorului"].startswith("P/E ar fi 25,0 și E/P 4,00%")
     assert s["P/E de azi față de istoricul propriu"].startswith("30,0 față de mediana 22,0 (+36%); la sfârșitul ultimilor 5 ani")
+    assert s["P/E de azi față de istoricul propriu"].endswith("de la cel mai vechi: 10,0; 20,0; 25,0; 40,0; 22,0")
     assert "20,0% pe an" in s["Creșterea cerută de preț (DCF invers)"] and "8,0% pe an" in s["Creșterea cerută de preț (DCF invers)"]
     assert "P/E de azi față de istoricul propriu" not in cp.company_signals({"pe": 30.0, "pe_istoric": [10, 20, 25, 40]})
 
@@ -119,7 +120,7 @@ def test_pozitia_detinuta():
 def test_pozitia_lipsa_si_necunoscuta():
     f = cp.position_facts(holdings(), "ZZZ", "Energy", "RON")
     assert f[cp.OWNED] == "nu" and f["Alte acțiuni din același sector"].startswith("30,0%") and "Ponderea în portofoliu" not in f
-    assert f["O poziție nouă de 5%, plătită din numerar"] == "sectorul ar ajunge la 35,0%; deținerile în RON la 35,0%; nu ar adăuga risc de România"
+    assert f["O poziție nouă de 5%, plătită din numerar"] == "sectorul ar ajunge la 35,0%; deținerile în RON la 35,0%; expunerea la România ar rămâne 0,0%"
     fara_pret = cp.position_facts(holdings(), "ZZZ", held=["zzz"])
     assert fara_pret[cp.OWNED] == "da" and fara_pret["Ponderea în portofoliu"] is None
     snap = PageSnapshot(date="31.12.2026")

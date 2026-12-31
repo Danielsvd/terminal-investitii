@@ -138,7 +138,8 @@ def _valuation(raw):
             mid = median(history)
             out["P/E de azi față de istoricul propriu"] = (
                 f"{ro(pe):.1f} față de mediana {ro(mid):.1f} ({_pct((pe / mid - 1) * 100, 0, True)}); la sfârșitul ultimilor "
-                f"{len(history)} ani fiscali a fost între {ro(min(history)):.1f} și {ro(max(history)):.1f}")
+                f"{len(history)} ani fiscali a fost între {ro(min(history)):.1f} și {ro(max(history)):.1f}; pe rând, "
+                f"de la cel mai vechi: {'; '.join(f'{ro(v):.1f}' for v in history)}")
         if _ok(fpe) and fpe > 0:
             out["Ce creștere a profitului presupun analiștii (P/E curent / P/E anticipat)"] = (
                 f"{_pct((pe / fpe - 1) * 100, 0, True)} față de ultimele 12 luni; definițiile profitului pot diferi")
@@ -384,7 +385,7 @@ def position_facts(holdings, symbol, sector=None, currency=None, held=(), avg_pr
     if not owned:
         parts = ([f"sectorul ar ajunge la {_pct(same_sector + NEW_POSITION)}"] if sector else []) + (
             [f"deținerile în {currency} la {_pct(same_cur + NEW_POSITION)}"] if currency else [])
-        parts.append("ar crește expunerea la România" if sym.endswith(".RO") else "nu ar adăuga risc de România")
+        parts.append("ar crește expunerea la România" if sym.endswith(".RO") else f"expunerea la România ar rămâne {_pct(ro_pct)}")
         out[f"O poziție nouă de {NEW_POSITION}%, plătită din numerar"] = "; ".join(parts)
     out["Acțiuni și ETF-uri în total"] = f"{_pct(share(stocks))} din portofoliu"
     out["Numerar"] = f"{_pct(share(holdings[holdings['Class'] == dv.CLASS_CASH]))} din portofoliu"
