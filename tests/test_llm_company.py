@@ -113,7 +113,7 @@ def test_textul_rupt_de_ghilimele_se_taie_si_se_semnaleaza():
     assert c.answer["teme"][0]["ce_inseamna"].endswith("a crescut.") and a["teme"][0]["ce_inseamna"] == rupt
 
 
-@pytest.mark.parametrize("text, n", [("Prețul câștigului e 25,00.", 1), ("Prețul/câștig anticipat e mare.", 1), ("Prețul cere creșterea câștigului.", 0),
+@pytest.mark.parametrize("text, n", [("Prețul câștigului e 25,00.", 1), ("Prețul/câștig anticipat e mare.", 1), ("Prețul cere creșterea câștigului.", 0), ("Revenirea multiplicatorului.", 1),
                                      ("P/E e 25,00.", 0)])
 def test_termenii_inventati(text, n):
     a = answer()
