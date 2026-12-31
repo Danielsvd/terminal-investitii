@@ -60,7 +60,7 @@ def test_din_ce_a_crescut_profitul_pe_actiune():
     # 1,122 / 1,10 = 1,02; 1,1781 / 1,122 = 1,05; ceilalți doi ani: (1,331 / 1,21)^0,5 − 1 = 4,88%
     assert s["Din ce a crescut profitul pe acțiune, pe 3 ani"].startswith("+17,8% pe an = vânzări +10,0%, marjă netă +5,0%, efectul numărului de acțiuni +2,0%")
     t = s["Ultimul an față de cei doi dinainte"]
-    assert "21,0%" in t and "4,9% pe an" in t and "un singur an" in t
+    assert "21,0%" in t and "+4,9% pe an" in t and "un singur an" in t
 
 
 def test_pretul_fata_de_trecut_si_de_tinta():
@@ -74,13 +74,16 @@ def test_pretul_fata_de_trecut_si_de_tinta():
 
 def test_aritmetica_randamentului():
     a = cp.return_arithmetic({"pe": 32.0, "rf": 0.05, "randament_dividend": 0.01, "crestere_eps": {5: 0.10, 3: 0.2},
-                              "mediane": {"P/E": (16.0, 9)}, "pe_istoric": [32.0] * 5})
+                              "mediane": {"P/E": (16.0, 9)}, "pe_istoric": [64.0] * 5})
     keys = list(a)
     assert keys[0] == "P/E rămâne 32,0" and keys[-1] == "P/E coboară la mediana sectorului, 16,0"
     # P/E constant: prag 5% − 1% = 4%; randament 10% + 1% = 11%
     assert "crească cu 4,0% pe an" in a[keys[0]] and a[keys[0]].endswith("randamentul ar fi +11,0% pe an")
     # P/E la jumătate în 5 ani: factor 0,5^0,2 = 0,87055; prag 1,04 / 0,87055 − 1 = 19,5%; randament 1,1 · 0,87055 − 1 + 1% = −3,2%
     assert "crească cu 19,5% pe an" in a[keys[-1]] and a[keys[-1]].endswith("randamentul ar fi -3,2% pe an")
+    # P/E dublu: factor 1,1487; prag 1,04 / 1,1487 − 1 = −9,5%
+    assert len(keys) == 3 and "poate și să scadă cu 9,5% pe an" in a["P/E urcă la mediana proprie, 64,0"]
+    assert len(cp.return_arithmetic({"pe": 20.0, "rf": 0.05, "mediane": {"P/E": (20.4, 5)}})) == 1
     assert cp.return_arithmetic({"pe": -3.0, "rf": 0.05}) == cp.return_arithmetic({"pe": 10.0}) == {}
     assert "ar crește" not in cp.return_arithmetic({"pe": 10.0, "rf": 0.05, "crestere_eps": {5: 0.9}})["P/E rămâne 10,0"]
 
