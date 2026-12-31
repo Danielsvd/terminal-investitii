@@ -107,3 +107,13 @@ def test_corectura_atinge_toate_textele():
     assert "Marja netă din raportul următor." in texts and "Trendul nu ajută." in texts and "ROE 18,00%." in texts
     assert "Exemplu beats estimates by 7%" not in texts and "de urmărit" not in texts
     assert _company_slots({"teme": "x", "verdict": None, "de_urmarit": "y"}) == []
+
+
+def test_o_singura_analiza_odata(tmp_path):
+    from data import llm_job
+    from data.llm_client import LlmError
+    with llm_job._MODEL_BUSY:
+        with pytest.raises(LlmError, match="altă analiză"):
+            run(snapshot("nu"), tmp_path)
+    assert run(snapshot("da"), tmp_path).verification.ok                         # după eliberare merge din nou
+    assert not llm_job._MODEL_BUSY.locked()

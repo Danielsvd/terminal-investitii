@@ -162,8 +162,21 @@ def polish(cfg, answer, chat_fn=chat, slots_fn=_text_slots):
     return fixed, changed, rejected
 
 
-def _analyze(cfg, snap, save_dir, ping_fn, chat_fn, now_fn, *, system, user, schema, version, prefix, validate, slots_fn,
-             extra=None):
+_MODEL_BUSY = threading.Lock()      # piața și compania folosesc același model: o singură analiză odată
+
+
+def _analyze(cfg, snap, *args, **kwargs):
+    """`_run_analysis`, dar numai dacă modelul nu lucrează deja la altă analiză: a doua ar aștepta în coada Ollama până la timeout."""
+    if not _MODEL_BUSY.acquire(blocking=False):
+        raise LlmError("modelul lucrează deja la altă analiză; apasă din nou după ce termină")
+    try:
+        return _run_analysis(cfg, snap, *args, **kwargs)
+    finally:
+        _MODEL_BUSY.release()
+
+
+def _run_analysis(cfg, snap, save_dir, ping_fn, chat_fn, now_fn, *, system, user, schema, version, prefix, validate,
+                  slots_fn, extra=None):
     """Drumul comun al analizelor (piața, compania): cererea cu gândire, corectura limbii, verificarea și salvarea."""
     pr = ping_fn(cfg)
     if not pr.ok:
