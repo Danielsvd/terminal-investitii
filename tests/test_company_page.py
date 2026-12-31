@@ -58,7 +58,7 @@ def test_calitatea_si_momentul():
 def test_din_ce_a_crescut_profitul_pe_actiune():
     s = cp.company_signals({"crestere_3_ani": {"venituri": 0.10, "venituri_pe_actiune": 0.122, "eps": 0.1781}, "crestere_venituri": 0.21})
     # 1,122 / 1,10 = 1,02; 1,1781 / 1,122 = 1,05; ceilalți doi ani: (1,331 / 1,21)^0,5 − 1 = 4,88%
-    assert s["Din ce a crescut profitul pe acțiune, pe 3 ani"].startswith("+17,8% pe an = vânzări +10,0%, marjă netă +5,0%, număr de acțiuni +2,0%")
+    assert s["Din ce a crescut profitul pe acțiune, pe 3 ani"].startswith("+17,8% pe an = vânzări +10,0%, marjă netă +5,0%, efectul numărului de acțiuni +2,0%")
     t = s["Ultimul an față de cei doi dinainte"]
     assert "21,0%" in t and "4,9% pe an" in t and "un singur an" in t
 
