@@ -9,6 +9,7 @@ Trei părți:
 Nu intră: Prophet, sezonalitatea, K-Means (netestate) și textele blocurilor pe reguli (audit, SWOT, „Prezentare generală”).
 """
 import math
+from numbers import Real
 
 from analytics import diversification as dv
 from analytics.decision import MY_CRITERIA
@@ -71,8 +72,8 @@ MARKS = {
 
 
 def _ok(*values):
-    """True dacă toate sunt numere finite."""
-    return all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in values)
+    """True dacă toate sunt numere finite (și numpy)."""
+    return all(isinstance(v, Real) and not isinstance(v, bool) and math.isfinite(v) for v in values)
 
 
 def _pct(v, dec=1, sign=False):

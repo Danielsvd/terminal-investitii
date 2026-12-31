@@ -1,4 +1,5 @@
 """analytics/company_page.py: instantaneul companiei, relațiile și poziția. Valori sintetice, calculate manual."""
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -9,7 +10,7 @@ from analytics.market_snapshot import PageSnapshot
 
 
 def test_evaluarea():
-    s = cp.company_signals({"pe": 25.0, "pe_anticipat": 20.0, "rf": 0.05, "fcf": 4e9, "capitalizare": 100e9})
+    s = cp.company_signals({"pe": np.int64(25), "pe_anticipat": np.float64(20.0), "rf": 0.05, "fcf": 4e9, "capitalizare": 100e9})
     # 1 / 25 = 4,00%; 4 − 5 = −1; 25 / 20 − 1 = 25%; 4 / 100 = 4%
     t = s["Randamentul profiturilor (E/P) față de titlurile de stat"]
     assert t.startswith("4,00% față de 5,00%: diferență -1,00 pp") and "cere creștere" in t
