@@ -33,7 +33,7 @@ def test_dcf_numara_ipotezele():
 
 @pytest.mark.parametrize("pe, roe, margin, tail", [
     (30, 25, 20, "are un motiv"), (10, 5, 4, "are un motiv"), (30, 5, 4, "mai puțin profitabilă"),
-    (10, 25, 20, "ieftină deși"), (30, 25, 4, "amestecate"), (-4, 25, 20, None)])
+    (10, 25, 20, "ieftină deși"), (30, 25, 4, "amestecate"), (20.5, 15.2, 10.1, "nivelul sectorului"), (-4, 25, 20, None)])
 def test_pretul_fata_de_calitate(pe, roe, margin, tail):
     s = cp.company_signals({"companie": {"P/E": pe, "ROE (%)": roe, "Marjă netă (%)": margin},
                             "mediane": {"P/E": (20, 5), "ROE (%)": (15, 5), "Marjă netă (%)": (10, 5)}})
@@ -42,12 +42,12 @@ def test_pretul_fata_de_calitate(pe, roe, margin, tail):
 
 def test_calitatea_si_momentul():
     s = cp.company_signals({"roe": 0.60, "roa": 0.15, "crestere_venituri": 0.10, "crestere_profit": 0.05,
-                            "sursa_randamentului": {"eps": 0.02, "pe": 0.08, "div": 0.01}, "pret": 90.0, "maxim_52": 120.0,
+                            "sursa_randamentului": {"eps": 0.02, "pe": 0.08, "div": 0.01}, "inchidere": 90.0, "maxim_52": 120.0,
                             "sma200": 100.0, "scor": 75.0, "moment": 20.0})
     assert "circa 4,0 ori" in s["ROE față de ROA"] and "capitalul propriu mic" in s["ROE față de ROA"]
     assert s["Venituri față de profit, ultimul an fiscal"].endswith("marja netă a scăzut")
     assert s["Ce a contribuit cel mai mult la randamentul acțiunii"] == "schimbarea P/E (+8,0% pe an)"
-    assert s["Prețul față de maximul închiderilor pe 52 de săptămâni"] == "-25,0%" and s["Prețul față de SMA 200"] == "-10,0%"
+    assert s["Prețul față de maximul închiderilor (ajustate) pe 52 de săptămâni"] == "-25,0%" and s["Prețul față de SMA 200"] == "-10,0%"
     assert "nu confirmă" in s["Fundamental față de moment"]
     assert "ROE față de ROA" not in cp.company_signals({"roe": 0.1, "roa": 0.01, "financiar": True})
 

@@ -67,6 +67,7 @@ MARKS = {
     "RSI 14": "peste 70 supracumpărat, sub 30 supravândut",
     "Volatilitate implicită / realizată": "peste 1 = opțiunile cer mai mult decât mișcarea recentă",
     "Vânzări prin plan 10b5-1": "programate dinainte, aproape fără informație",
+    "Prescurtări la sume": "K = mii, M sau mil = milioane, B sau mld = miliarde, T = mii de miliarde",
     "Criteriile minime ale investitorului": "; ".join(f"{name} {threshold}" for _key, name, threshold, _test in MY_CRITERIA),
 }
 
@@ -143,12 +144,17 @@ def _dcf(raw):
     return out
 
 
+NEAR_MEDIAN = 0.05      # o diferență de cel mult 5% din mediană nu e o diferență
+
+
 def _peers(raw):
     med, own, out = raw.get("mediane") or {}, raw.get("companie") or {}, {}
 
     def side(label):
         o, m = own.get(label), (med.get(label) or (None, 0))[0]
-        return None if not _ok(o, m) else "peste" if o > m else "sub" if o < m else "la"
+        if not _ok(o, m):
+            return None
+        return "la" if abs(o - m) <= NEAR_MEDIAN * abs(m) else "peste" if o > m else "sub"
 
     # un P/E negativ nu e „sub mediană”: compania are pierdere
     pe = side("P/E") if _ok(own.get("P/E")) and own["P/E"] > 0 else None
@@ -157,7 +163,9 @@ def _peers(raw):
     if pe and known:
         text = "; ".join(f"{k.replace(' (%)', '')} {v} mediană" for k, v in known.items())
         sides = set(known.values())
-        if sides == {pe} and pe == "peste":
+        if sides | {pe} == {"la"}:
+            tail = "la nivelul sectorului"
+        elif sides == {pe} and pe == "peste":
             tail = "mai scumpă și mai profitabilă: prima de preț are un motiv"
         elif sides == {pe} and pe == "sub":
             tail = "mai ieftină și mai puțin profitabilă: reducerea are un motiv"
@@ -196,9 +204,9 @@ def _quality(raw):
 
 def _price(raw):
     out = {}
-    price, high, sma = raw.get("pret"), raw.get("maxim_52"), raw.get("sma200")
+    price, high, sma = raw.get("inchidere"), raw.get("maxim_52"), raw.get("sma200")
     if _ok(price, high) and high > 0:
-        out["Prețul față de maximul închiderilor pe 52 de săptămâni"] = _pct((price / high - 1) * 100, 1, True)
+        out["Prețul față de maximul închiderilor (ajustate) pe 52 de săptămâni"] = _pct((price / high - 1) * 100, 1, True)
     if _ok(price, sma) and sma > 0:
         out["Prețul față de SMA 200"] = _pct((price / sma - 1) * 100, 1, True)
     score, moment = raw.get("scor"), raw.get("moment")
@@ -218,7 +226,7 @@ def company_signals(raw):
     `raw`: pe, pe_anticipat, rf (fracție, în valuta acțiunii), fcf și capitalizare (aceeași monedă, altfel None),
     sensibilitate (lista valorilor din tabelul DCF), pret, dcf_fata_de_pret, analisti_fata_de_pret (fracții),
     mediane {etichetă: (mediană, n)}, companie {etichetă: valoare}, roe, roa, crestere_venituri, crestere_profit (fracții),
-    financiar (bool), sursa_randamentului {eps, pe, div}, maxim_52, sma200, scor, moment (0–100)."""
+    financiar (bool), sursa_randamentului {eps, pe, div}, inchidere, maxim_52, sma200 (aceeași serie de închideri ajustate), scor, moment (0–100)."""
     out = {}
     for part in (_valuation, _dcf, _peers, _quality, _price):
         out.update(part(raw))
