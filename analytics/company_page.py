@@ -11,6 +11,7 @@ Nu intră: Prophet, sezonalitatea, K-Means (netestate) și textele blocurilor pe
 import math
 
 from analytics import diversification as dv
+from analytics.decision import MY_CRITERIA
 from analytics.market_snapshot import ALLOWED_CONTEXT, PageSnapshot
 from data.helpers import ro
 
@@ -65,6 +66,7 @@ MARKS = {
     "RSI 14": "peste 70 supracumpărat, sub 30 supravândut",
     "Volatilitate implicită / realizată": "peste 1 = opțiunile cer mai mult decât mișcarea recentă",
     "Vânzări prin plan 10b5-1": "programate dinainte, aproape fără informație",
+    "Criteriile minime ale investitorului": "; ".join(f"{name} {threshold}" for _key, name, threshold, _test in MY_CRITERIA),
 }
 
 
