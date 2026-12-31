@@ -317,6 +317,17 @@ def decompose(close, adj_close, eps_new, eps_old, date_new, date_old):
             "pe_old": p0 / e0, "pe_new": p1 / e1, "residual": g_tr - (g_e + g_pe + g_div)}
 
 
+def pe_history(eps, close, max_years=10):
+    """P/E la sfârșitul ultimilor `max_years` ani fiscali: prețul de la data încheierii (ajustat doar pentru split) / EPS-ul
+    anului. Listă de la cel mai vechi la cel mai nou; anii fără preț sau cu EPS ≤ 0 lipsesc."""
+    out = []
+    for date, value in pd.Series(eps, dtype=float).dropna().sort_index().tail(max_years).items():
+        price = price_at(close, date) if value > 0 else None
+        if price is not None:
+            out.append(price / float(value))
+    return out
+
+
 # --------------------------------------------------------------------------- A. SEC XBRL (SUA, emitenți 10-K) — Faza 3b
 
 SEC_MATCH_DAYS = 45              # capătul vechi: exercițiul încheiat la n ani (± 45 de zile) înaintea celui recent
