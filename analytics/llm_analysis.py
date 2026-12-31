@@ -149,7 +149,7 @@ KINDS = {
     "percentila": "percentile fără perioadă", "cheie_text": "chei de date scrise în text",
     "prag": "praguri legate de valoarea de azi",
     "limba": "cuvinte care nu sunt în română", "cauza": "cauze fără titlu verificat (ascunse)",
-    "calendar": "evenimente care nu sunt în calendar", "lipsa": "părți lipsă", "format": "câmpuri cu format greșit",
+    "calendar": "evenimente care nu sunt în calendar", "lipsa": "părți lipsă", "trunchiat": "texte întrerupte (tăiate la ultima propoziție completă)", "format": "câmpuri cu format greșit",
 }
 
 
@@ -311,6 +311,20 @@ def _in_calendar(item, calendar):
     return bool(ev) and any(n and (n in ev or ev in n) for n in names)
 
 
+def read_causes(r, data, snapshot):
+    """Cauzele din știri: rămân doar cele cu titlul copiat literal din instantaneu; numerele din titlu sunt admise în text."""
+    out, source = [], "\n".join(snapshot.headlines)
+    for w, c in r.rows(data, "cauze"):
+        title = c.get("titlu") if isinstance(c.get("titlu"), str) else ""
+        title = _TITLE_LABEL.sub("", title).strip()
+        if not title or verify_quotes([title], source):
+            r.issue(w, "cauza", title)
+            continue
+        numbers = [cand[0] for tok in extract_numbers(title) for cand in tok.candidates]
+        out.append({"text": r.text(c, "text", w, extra=numbers), "titlu": title})
+    return out
+
+
 def validate_analysis(data, snapshot):
     """Verificarea răspunsului față de instantaneul trimis (cu relații). `Check.answer` e gata de afișat; o postură
     sau o încredere din afara listei devine None, iar cauzele fără titlu literal sunt scoase."""
@@ -336,15 +350,7 @@ def validate_analysis(data, snapshot):
     has_portfolio = "portofoliu" in snapshot.sections
     ans["portofoliu"] = r.text(data, "portofoliu", "") if has_portfolio or data.get("portofoliu") else ""
 
-    ans["cauze"], source = [], "\n".join(snapshot.headlines)
-    for w, c in r.rows(data, "cauze"):
-        title = c.get("titlu") if isinstance(c.get("titlu"), str) else ""
-        title = _TITLE_LABEL.sub("", title).strip()
-        if not title or verify_quotes([title], source):
-            r.issue(w, "cauza", title)
-            continue
-        numbers = [cand[0] for tok in extract_numbers(title) for cand in tok.candidates]
-        ans["cauze"].append({"text": r.text(c, "text", w, extra=numbers), "titlu": title})
+    ans["cauze"] = read_causes(r, data, snapshot)
 
     ans["de_urmarit"] = []
     for w, e in r.rows(data, "de_urmarit"):
