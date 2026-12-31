@@ -223,7 +223,7 @@ def company_prefix(symbol):
 
 def _company_slots(answer):
     """Ca `_text_slots`, pentru câmpurile analizei companiei."""
-    slots = [(answer, k) for k in ("pe_scurt", "pozitia") if answer.get(k)]
+    slots = [(answer, k) for k in ("pe_scurt", "criterii", "pozitia") if answer.get(k)]
     for key, names in (("teme", ("tema", "ce_vedem", "ce_inseamna", "ce_ar_infirma")), ("contradictii", ("text", "explicatie")),
                        ("scenarii", ("conditii", "consecinte")), ("cauze", ("text",))):
         rows = answer.get(key)
