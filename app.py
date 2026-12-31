@@ -88,11 +88,11 @@ from data.log_setup import setup_logging, timed_source, TIMING_LOGGER
 from data import prefetch
 from data.global_sources import GLOBAL_FRED, GLOBAL_ECB
 from data.llm_client import config_from_mapping as llm_config_from_mapping
-from data.llm_job import JobBox, analyze_market, load_last_analysis
-from analytics import llm_extra, scenario_history
+from data.llm_job import JobBox, analyze_company, analyze_market, load_last_analysis, load_last_company
+from analytics import company_page, llm_extra, scenario_history
 from analytics import cross_asset as cross_asset_calc
 from analytics.market_page import balanced_news, build_market_snapshot, interleave
-from ui import llm_box
+from ui import llm_box, llm_company_box as llm_company_ui
 import functools
 import threading
 try:   # contextul sesiunii pentru firele de preîncărcare (cache_data din fire, fără avertismente)
@@ -806,7 +806,13 @@ def render_bvb_decision(real_sym, hist):
             "eps_growth": annual_eps_growth(data["companii"][tk]),
             # Pentru criteriile lui Daniel din „Verdict final”: CA și profit pe ultimii doi ani, datorii / active
             "rev_pair": annual_pair(data["companii"][tk], "rev"), "ni_pair": annual_pair(data["companii"][tk], "ni"),
-            "debt_ratio": latest_ratio(data["companii"][tk], "liab", "assets")}
+            "debt_ratio": latest_ratio(data["companii"][tk], "liab", "assets"),
+            # Componentele afișate, pentru analiza LLM: percentila e față de companiile BVB din fișiere, mai mare = mai bine
+            "componente": [{"Pilon": "BVB", "Componentă": n_, "Valoare": v_, "Notă": p_} for n_, v_, p_ in (
+                ("P/E TTM", _bvb_fmt(me["PE"], "x"), pct("EP")), ("P/BV", _bvb_fmt(me["PBV"], "x"), pct("BP")),
+                ("Randament dividend", _bvb_fmt(me["DY"], "pct"), pct("DY")),
+                ("Piotroski simplificat", "N/A" if pd.isna(me["PIO"]) else f"{ro(me['PIO']):.1f}/6", pct("PIO")),
+                ("Datorii totale / capital propriu", _bvb_fmt(me["indatorare"], "x"), "informativ"))]}
     st.markdown("---")
 
 
@@ -951,13 +957,21 @@ def render_global_decision(real_sym, info, hist, risk_stats):
         if inp.get("statement_errors"):
             st.caption("Situații financiare necitite de la Yahoo: " + ", ".join(inp["statement_errors"]) + ".")
     st.caption("„Verdict final” de mai jos reia acest scor și momentul, fără să le recalculeze.")
+    rev_dcf = None if res["financial"] or inp.get("dcf_na") else gfund.reverse_dcf_growth(
+        price=inp.get("price"), fcf0=inp.get("fcf"), discount_rate=inp.get("wacc"), net_debt=inp.get("net_debt"),
+        shares=inp.get("shares"), years=gfund.DCF_YEARS, high_years=gfund.DCF_HIGH_YEARS)
     st.markdown("---")
     return {"is_bvb": False, "fund_label": res["label"], "fund_color": res["color"], "fund_score": res["score"],
             "fund_detail": fund_detail, "fund_basis": "descriptiv; testat pe SUA 2020–2026: fără putere de predicție", "moment": moment,
             "moment_label": m_label, "moment_color": m_color, "moment_detail": moment_detail,
             "moment_basis": "descriptiv, aceleași praguri 80 / 40 ca TREND POZITIV / NECLAR / NEGATIV; netestat ca semnal pe SUA",
             "pillars": [(p["label"], None if p["score"] is None else p["score"] * 100) for p in res["pillars"]],
-            "history_text": None, "financial": bool(res["financial"])}
+            "history_text": None, "financial": bool(res["financial"]),
+            # Creșterea FCF cerută de preț, cu aceiași parametri ca în scor; None când DCF-ul nu se aplică sau iese din limite
+            "ceruta": None if (rev_dcf or {}).get("bound") else (rev_dcf or {}).get("growth"), "livrata": inp.get("rev_growth"),
+            "componente": [{"Pilon": p["label"], "Componentă": c["label"], "Valoare": c["value"],
+                            "Notă": ("informativ" if c.get("info") else "N/A" if c["score"] is None
+                                     else f"{ro(c['score'] * 100):.0f}/100")} for p in res["pillars"] for c in p["components"]]}
 
 
 def _read_peer_rows(symbols):
@@ -4498,9 +4512,23 @@ def llm_market_box():
     return JobBox(load_last_analysis(llm_settings()[1]))
 
 
-def llm_portfolio_facts():
-    """Structura portofoliului (doar ponderi) pentru analiza LLM, cu aceleași funcții ca „Diversificarea”: foile
-    `Portofoliu`, `Preturi_manuale`, `Cash`. {} dacă nu se poate evalua; o poziție fără preț e semnalată în text."""
+@st.cache_resource(show_spinner=False)
+def llm_company_boxes():
+    """`{simbol: JobBox}`, comun tuturor sesiunilor (un singur utilizator)."""
+    return {}
+
+
+def llm_company_box(symbol):
+    """Ultima analiză a companiei (reluată de pe disc la prima cerere) și generarea în curs."""
+    boxes = llm_company_boxes()
+    if symbol not in boxes:
+        boxes[symbol] = JobBox(load_last_company(llm_settings()[1], symbol))
+    return boxes[symbol]
+
+
+def llm_portfolio_holdings():
+    """Portofoliul evaluat pentru analizele LLM, cu aceleași funcții ca „Diversificarea”: foile `Portofoliu`,
+    `Preturi_manuale`, `Cash`. Întoarce (poziții, foaia Portofoliu, look-through, titluri de stat, probleme)."""
     pf = load_portfolio()
     bonds, _ = portfolio_sheet.parse_bond_holdings(load_manual_price_values())
     cash, _ = portfolio_sheet.parse_cash_values(load_cash_values())
@@ -4527,6 +4555,13 @@ def llm_portfolio_facts():
     holdings, problems = div_calc.value_holdings(
         pf, bonds, cash, prices, {cur: prices.get(sym) for cur, sym in LEDGER_FX_SYMBOLS.items()}, profiles, lt,
         manual_prices={s: m["price"] for s, m in manual.items() if s in symbols})
+    return holdings, pf, lt, bonds, problems
+
+
+def llm_portfolio_facts():
+    """Structura portofoliului (doar ponderi) pentru analiza pieței. {} dacă nu se poate evalua; o poziție fără preț
+    e semnalată în text."""
+    holdings, _pf, lt, bonds, problems = llm_portfolio_holdings()
     facts = llm_extra.portfolio_facts(holdings, lt, bonds, now_ro().date())
     if facts and problems:
         facts["Date incomplete"] = " ".join(str(p) for p in problems[:3])
@@ -4546,6 +4581,25 @@ def llm_link_series():
             if not key.startswith("_") and ser is not None and (key not in out or len(ser) > len(out[key])):
                 out[key] = ser
     return out
+
+
+def llm_company_position(snapshot, symbol, sector, currency, price):
+    """Adaugă în instantaneul companiei poziția din portofoliu (doar procente). La eșec, poziția rămâne „necunoscut”."""
+    try:
+        holdings, pf, _lt, _bonds, _problems = llm_portfolio_holdings()
+        held, avg = [], None
+        if pf is not None and not pf.empty:
+            held = pf["Symbol"].tolist()
+            mine = pf[pf["Symbol"].str.upper() == symbol.upper()]
+            qty = mine["Quantity"].sum()
+            # costul mediu se compară doar în aceeași valută cu prețul
+            if qty > 0 and mine["AvgPrice"].notna().all() and set(mine["Currency"]) == {currency}:
+                avg = float((mine["Quantity"] * mine["AvgPrice"]).sum() / qty)
+        facts = company_page.position_facts(holdings, symbol, sector, currency, held, avg, price)
+    except Exception as exc:  # Sheets, Yahoo: tipuri diferite de erori; analiza continuă fără poziție
+        logger.warning("poziția pentru LLM, %s: %s", symbol, exc)
+        facts = None
+    return company_page.with_position(snapshot, facts)
 
 
 def llm_enrich_snapshot(snapshot):
@@ -7447,6 +7501,9 @@ def _pilon2_metrics(cp, shares_out):
     c4.metric("Fonduri care dețin", f"{int(last['Fonduri care dețin'])} din {int(last['Fonduri raportate'])}",
               help=PILON2_HELP["fonduri"])
     st.caption(f"Raportul din {last['Date']:%d.%m.%Y} (publicat cu ~3,5 luni întârziere). Cantități derivate (proxy).")
+    tot.attrs["afisat"] = {"% din capital": ro_spec(".2f", "%")(pct), "Variația față de raportul anterior": f"{dq_txt} acțiuni",
+                           "Fluxul estimat": flux_txt, "Data raportului": f"{last['Date']:%d.%m.%Y}",
+                           "Fonduri care dețin": f"{int(last['Fonduri care dețin'])} din {int(last['Fonduri raportate'])}"}
     return tot
 
 
@@ -7468,10 +7525,11 @@ def render_pilon2_card(real_sym, info):
                    "(sau ISIN-ul nu are încă simbol în ISIN_map).")
         return
     shares_out, src = p2_calc.shares_outstanding(info)
-    _pilon2_metrics(cp, shares_out)
+    shown = _pilon2_metrics(cp, shares_out).attrs["afisat"]
     if src and src != "sharesOutstanding":
         st.caption(f"Numărul de acțiuni pentru „% din capital”: Yahoo, {src}.")
     st.caption("Tabelul pe fonduri, graficele și fluxurile pe piață: meniul „Fonduri de pensii”.")
+    return shown
 
 
 def _pilon2_company(panel, df):
@@ -7889,6 +7947,9 @@ def render_sec_company_card(real_sym):
         st.caption(f"{sym} nu apare în rapoartele fondurilor concentrate urmărite (sau codul CUSIP nu a fost tradus).")
     periods = sorted({q[0]["period"] for _n, q, _p, _e in loaded.values() if q})
     st.caption(f"Rapoarte 13F pentru {', '.join(periods[-2:]) if periods else 'N/A'} · detalii: meniul „Fonduri SUA (13F)”.")
+    return {"Fonduri concentrate care dețin acțiunea": f"{sig['Detin']} din {len(conc)}", "Cu convingere": f"{sig['Convingere']}",
+            "Ultimul trimestru": f"{sig['Intrari']} intrări, {sig['Mariri']} măriri, {sig['Reduceri']} reduceri, {sig['Iesiri']} ieșiri",
+            "Perioada rapoartelor": ", ".join(periods[-2:]) if periods else "N/A"}
 
 
 INSIDER_HELP = {
@@ -7990,6 +8051,10 @@ def render_sec_insiders_card(real_sym):
                  "Deținere după": ro_spec(",.0f")}),
                 hide_index=True, width='stretch',
                 column_config={"Plan 10b5-1": st.column_config.CheckboxColumn(help=INSIDER_HELP["plan"])})
+    return {"Cumpărări pe piață": f"{s['nr_P']} tranzacții, {s['cumparatori']} insideri, {_usd_small(s['valoare_P'])}",
+            "Vânzări discreționare": f"{s['nr_S_discretionar']} tranzacții, {_usd_small(s['valoare_S_discretionar'])}",
+            "Vânzări prin plan 10b5-1": f"{s['nr_S_plan']} tranzacții, {_usd_small(s['valoare_S_plan'])}",
+            "Grup de cumpărători": "da" if s["grup"] else "nu", "Perioada": f"{s['start']:%d.%m.%Y} – {s['end']:%d.%m.%Y}"}
 
 
 HOLDERS_HELP = {
@@ -8067,9 +8132,11 @@ def render_sec_holders_card(real_sym):
              f"{len(problems)} depuneri nu s-au putut citi" if problems else "",
              "doar cele mai noi 60 de depuneri" if truncated else "", "netestat: context, nu verdict"]
     st.caption(" · ".join(x for x in notes if x))
+    shown = {"Deținători peste 5%": f"{s['peste_prag']}", "Activiști (13D)": f"{s['activisti']}",
+             "Pasivi (13G)": f"{s['pasivi']}", "13D nou în 90 de zile": "da" if s["d13_noi"] else "nu"}
     if h.empty:
         st.caption(f"Nicio depunere 13D/13G despre {sym} în ultimii 3 ani.")
-        return
+        return shown
     st.dataframe(text_frame(schedule13.display_frame(h),
         {"Procent": lambda v: format_ro(v, 1, "%"), "Acțiuni": lambda v: format_ro(v, 0),
          "Eveniment": lambda d: f"{d:%d.%m.%Y}", "Depus": lambda d: f"{d:%d.%m.%Y}"}),
@@ -8078,6 +8145,7 @@ def render_sec_holders_card(real_sym):
         with st.expander(f"Depuneri necitite ({len(problems)})"):
             for p in problems:
                 st.caption(f"• {p}")
+    return shown
 
 
 def render_sec_portfolio_signals():
@@ -8440,6 +8508,7 @@ def render_growth_card(real_sym, info):
                "C: de unde a venit câștigul.")
     hist, herr = get_growth_history(sym)
     dec_in = None
+    g3, g_eps, pe_hist = {}, {}, []      # pentru analiza LLM: aceleași cifre ca în tabelul A, neformatate
 
     # ---------- A. creșterea afacerii
     rows, period_note = [], ""
@@ -8454,6 +8523,9 @@ def render_growth_card(real_sym, info):
             period_note = (f"Fișierul „Analiză companii”, foaia anuală: ultimul an {fg['year_new']}. "
                            + " ".join(f"{n} ani: {t}." for n, t in fg["notes"].items()))
             dec_in = (fg.get("eps_new"), fg.get("eps_old"), fg.get("date_new"), fg.get("date_old"))
+            f_rev, f_eps = fg["rows"]["Cifră de afaceri"].get(3, {}), fg["rows"]["EPS (profit net / acțiuni)"]
+            g_eps = {n: f_eps.get(n, {}).get("per_share") for n in (3, 5)}
+            g3 = {"venituri": f_rev.get("total"), "venituri_pe_actiune": f_rev.get("per_share"), "eps": g_eps[3]}
     else:
         fin = get_financial_statements(sym)
         sgr, sec_note, tbl = None, "", None
@@ -8466,6 +8538,13 @@ def render_growth_card(real_sym, info):
             sec_note = (f"SEC: {serr}. " if serr else "") + ("Emitent străin (20-F): " if kind == "20-F" else "")
         if sgr is not None:
             rows.extend(_sec_growth_rows(sgr))
+            s_rows = {(r["Indicator"], r["Măsură"]): r for r in sgr["rows"]}
+            s_get = lambda name, measure, n: s_rows.get((name, measure), {}).get(f"{n} ani")
+            g_eps = {n: s_get("EPS diluat", "pe acțiune", n) for n in (3, 5)}
+            g3 = {"venituri": s_get("Cifră de afaceri", "total", 3), "eps": g_eps[3],
+                  "venituri_pe_actiune": s_get("Cifră de afaceri", "pe acțiune", 3)}
+            if not hist.empty and "eps" in tbl:
+                pe_hist = growth.pe_history(tbl["eps"], hist["Close"])
             diffs = growth.sec_yahoo_diffs(tbl, fin.get("income"), fin.get("cashflow"))
             period_note = (f"Sursa: rapoartele 10-K depuse la SEC (XBRL), exerciții {sgr['first']:%Y}–"
                            f"{sgr['date_new']:%Y} (ultimul încheiat {sgr['date_new']:%d.%m.%Y}); ultimul raport "
@@ -8491,6 +8570,10 @@ def render_growth_card(real_sym, info):
             period_note = (sec_note + f"Situațiile anuale Yahoo: {sg['date_old']:%d.%m.%Y} → {sg['date_new']:%d.%m.%Y} "
                            f"({sg['years']} ani fiscali).")
             dec_in = (sg.get("eps_new"), sg.get("eps_old"), sg["date_new"], sg["date_old"])
+            if sg["years"] == 3:
+                g_eps = {3: sg["rows"]["EPS diluat"]["per_share"]}
+                g3 = {"venituri": sg["rows"]["Cifră de afaceri"]["total"], "eps": g_eps[3],
+                      "venituri_pe_actiune": sg["rows"]["Cifră de afaceri"]["per_share"]}
         y_ref, dg = growth.dividend_growth(hist["Dividends"] if "Dividends" in hist else None, now_ro(),
                                            history_start=hist.index.min() if not hist.empty else None)
         if y_ref is not None and sgr is None:          # cu SEC, dividendul vine din 10-K (rândul de mai sus)
@@ -8506,12 +8589,12 @@ def render_growth_card(real_sym, info):
 
     # ---------- B. randament total față de benchmark
     st.markdown("**B. Randament total anualizat (prețul + dividendele reinvestite)**", help=GROWTH_HELP["b"])
+    brows = []
     bench_sym, bench_name = growth.tr_benchmark(sym, info.get("currency"))
     bhist, _berr = get_growth_history(bench_sym) if bench_sym else (pd.DataFrame(), None)
     if hist.empty:
         st.caption(f"Istoricul de preț nu a venit ({herr}): randamentul total N/A.")
     else:
-        brows = []
         for n in growth.HORIZONS:
             own = growth.total_return(hist["Adj Close"], n)
             ben = growth.total_return(bhist["Adj Close"], n, end=own["end"]) if own and not bhist.empty else None
@@ -8534,7 +8617,7 @@ def render_growth_card(real_sym, info):
     if d is None:
         st.caption("N/A: lipsește EPS la un capăt, EPS ≤ 0, numărul de acțiuni s-a schimbat mult sau lipsește prețul "
                    "de la data situației.")
-        return
+        return {"crestere": rows, "randament": brows, "sursa": None, "brut": None, "g3": g3, "g_eps": g_eps, "pe_istoric": pe_hist}
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Creștere EPS", _g(d["eps"]) + "/an", help=GROWTH_HELP["c"])
     c2.metric("Schimbarea P/E", _g(d["pe"]) + "/an",
@@ -8545,6 +8628,10 @@ def render_growth_card(real_sym, info):
     st.caption(f"{dec_in[3]:%d.%m.%Y} → {dec_in[2]:%d.%m.%Y} ({d['years']} ani). Verificare: (1 + EPS) × (1 + P/E) × "
                f"(1 + dividend) − 1 = {_g((1 + d['eps']) * (1 + d['pe']) * (1 + d['div']) - 1)} = randamentul total. "
                "Prețul de la datele situațiilor, nu de azi.")
+    return {"crestere": rows, "randament": brows, "brut": d, "g3": g3, "g_eps": g_eps, "pe_istoric": pe_hist, "sursa": {
+        "Perioada": f"{dec_in[3]:%d.%m.%Y} – {dec_in[2]:%d.%m.%Y}, {d['years']} ani", "Creștere EPS pe an": _g(d["eps"]),
+        "Schimbarea P/E pe an": _g(d["pe"]), "P/E la început și la sfârșit": f"{format_ro(d['pe_old'], 1)}, apoi {format_ro(d['pe_new'], 1)}",
+        "Dividende pe an": _g(d["div"]), "Randament total pe an": _g(d["total"])}}
 
 
 # --- MAIN APP ---
@@ -8661,6 +8748,7 @@ def main():
             # Intrările „Verdict final” calculate doar în anumite ramuri: inițializare explicită.
             regime_msg, z_val_swot, s_score_val, c_news_ai = None, None, None, []
             rvol, iv_rank, iv_days = None, None, 0
+            llm_iv_hv = None
             
         if hist is None or hist.empty:
             st.error("Simbol invalid sau date indisponibile.")
@@ -8734,6 +8822,17 @@ def main():
                 """, unsafe_allow_html=True)
             st.markdown("---") # Separator vizual între info generale și țintă    
                         
+            # Analiza LLM a companiei (Etapa 6, pasul B): doar cu LLM_URL și LLM_MODEL în secrets, deci doar pe Mac
+            llm_cfg, llm_dir = llm_settings()
+            llm_panel, llm_price = None, f"{ro(curr_price):.2f} {info.get('currency') or ''}".strip()
+            if llm_cfg is not None and (info.get('quoteType') or "").upper() not in NON_COMPANY_QUOTE_TYPES:
+                def llm_preload(sym_=str(real_sym).upper()):
+                    """La „Analizează”: insiderii și deținătorii peste 5% intră în pagină, deci și în analiză (~10–25 s, doar SUA)."""
+                    st.session_state.setdefault("ins_loaded", set()).add(sym_)
+                    st.session_state.setdefault("own_loaded", set()).add(sym_)
+                llm_panel = llm_company_ui.open_panel(llm_company_box(real_sym), real_sym, llm_price, llm_preload)
+                st.markdown("---")
+
             # 2. Grafic Tehnic (Păstrat exact cum era în original)
             hist = calculate_technical_indicators(hist)
             st.subheader("📉 Grafic Tehnic")
@@ -8812,21 +8911,22 @@ def main():
 
             # 2b. Decizie BVB în doi pași (doar .RO cu fișier în „Analiză companii”)
             bvb_decision = render_bvb_decision(real_sym, hist)
+            llm_cards = {}      # textele cardurilor de mai jos, pentru analiza LLM
             # 2b'. Deținerile fondurilor de pensii Pilon II (doar .RO; informativ, netestat)
-            render_pilon2_card(real_sym, info)
+            llm_cards["pilon2"] = render_pilon2_card(real_sym, info)
             # 2b''. Fondurile SUA (13F) care dețin acțiunea (doar SUA; context, netestat)
-            render_sec_company_card(real_sym)
+            llm_cards["fonduri"] = render_sec_company_card(real_sym)
             # 2b-bis. Insiderii (Form 4, 90 de zile; doar SUA; context, netestat)
-            render_sec_insiders_card(real_sym)
+            llm_cards["insideri"] = render_sec_insiders_card(real_sym)
             # 2b-ter. Deținătorii peste 5% (13D/13G; doar SUA; context, netestat)
-            render_sec_holders_card(real_sym)
+            llm_cards["detinatori"] = render_sec_holders_card(real_sym)
             # 2c. Scor fundamental pentru acțiunile din afara BVB (descriptiv: testul pe SUA nu a găsit putere de predicție)
             global_decision = render_global_decision(real_sym, info, hist, risk_stats)
             # „Verdict final” refolosește exact acest rezultat (nu recalculează)
             score_decision = bvb_decision or global_decision
 
             # 2d. Creștere (CAGR) și sursa randamentului (informativ, nu intră în scor)
-            render_growth_card(real_sym, info)
+            llm_growth = render_growth_card(real_sym, info)
 
             # 3. Indicatori Fundamentali (Cele 4 coloane originale)
             st.subheader("📊 Indicatori Fundamentali")
@@ -9458,6 +9558,7 @@ def main():
             dcf_calc = dcf_res["per_share"]
 
             # --- AFISARE REZULTATE ---
+            g_verdict, d_verdict, sens = None, None, None
             if price_f > 0:
                 cv1, cv2, cv3 = st.columns(3)
                 def _value_card(title, value, color, verdict="", note="", unit=""):
@@ -10146,6 +10247,7 @@ def main():
                     iv_store = update_iv_history(real_sym, opt_data['iv'])
                     rk = iv_store["rank"]
                     iv_rank = rk["rank"]
+                    llm_iv_hv = iv_hv
                     iv_days = rk["n"]
                     obs_txt = f"{rk['n']} zile de istoric" + ("" if rk["n"] >= opt_calc.MIN_IV_OBS else f" (minimum {opt_calc.MIN_IV_OBS})")
                     c_rank1, c_rank2, c_rank3 = st.columns(3)
@@ -10468,6 +10570,122 @@ def main():
                                + (f"; {miss} fără etichetă, excluse" if miss else "")
                                + ") = scorul din cardul „Analiză Sentiment AI”. Încrederea e a modelului, nu o probabilitate.")
         _an_timer.caption(f"⏱️ Pagina a rulat complet în {format_ro(time.perf_counter() - _an_t0, 1)} s, la {now_ro():%H:%M:%S}.")
+        # Ultimul lucru din pagină: totul e deja afișat și cronometrat când se cheamă modelul.
+        if hist is not None and not hist.empty and llm_panel is not None:
+            try:
+                f_cur = fin_curr or t_curr
+                closes = hist["Close"].dropna()
+                tech = technical_components(hist["Close"], rsi_now)
+                year_ago = closes.index[-1] - pd.DateOffset(years=1)
+                rule_sense = (None if score_decision is None or v_label == "FĂRĂ VERDICT" or d["fund_label"] == "PROFIL INCOMPLET"
+                              else {"up": "pozitiv", "down": "negativ"}.get(v_level, "neutru"))
+                co_shown = {
+                    "companie": {
+                        "Nume": info.get("longName") or real_sym, "Simbol": real_sym, "Sector": p_sector or info.get("sector"),
+                        "Industrie": info.get("industry"), "Capitalizare": f"{format_num(info.get('marketCap'))} {t_curr}" if info.get("marketCap") else None,
+                        "Preț": llm_price, "Data prețului": f"{closes.index[-1]:%d.%m.%Y}", "Moneda situațiilor financiare": fin_curr,
+                        "Ținta de intrare a investitorului": target_text if curr_price > 0 else None,
+                        "Stop ATR": sl_display if curr_price > 0 else None,
+                        "Curba randamentelor pieței (10 ani − 3 luni)": None if spread is None else f"{ro(spread):+.2f} pp"},
+                    "indicatori": {
+                        "P/E": format_num(info.get("trailingPE")), "P/E anticipat": format_num(info.get("forwardPE")),
+                        "PEG istoric, 3 ani": f"{ro(peg_hist):.2f}" if peg_hist is not None else None,
+                        "PEG, estimări analiști": f"{ro(peg_an):.2f}" if (peg_an is not None and peg_an > 0) else None,
+                        "Dividend pe acțiune (randament)": div_display, "P/BV": format_num(info.get("priceToBook")),
+                        "GN (P/E × P/BV)": f"{ro(gn_calc):.2f}" if (gn_calc is not None and gn_calc > 0) else None,
+                        "EPS": format_num(info.get("trailingEps"), small_decimals=4),
+                        "Valoare contabilă pe acțiune": format_num(info.get("bookValue"), small_decimals=4),
+                        ("ROA" if {"returnOnAssets"} & set((info.get("_from_statements") or []) + (info.get("_from_bvb_sheet") or []))
+                         else "ROA (Yahoo: din profitul operațional după impozit)"): format_num(info.get("returnOnAssets"), True),
+                        "ROE": format_num(info.get("returnOnEquity"), True),
+                        "Marjă netă": format_num(info.get("profitMargins"), True),
+                        "Marjă operațională": format_num(info.get("operatingMargins"), True), "Datorii / capital": de_display,
+                        "Lichiditate curentă": format_num(info.get("currentRatio")), "Lichiditate rapidă": format_num(info.get("quickRatio")),
+                        "Beta": format_num(beta_val), "Alpha pe un an": format_num(alpha_val, True)},
+                    "comparabili": [{"Indicator": lbl_, "Compania": format_peer_value(lbl_, own_row[lbl_]),
+                                     "Mediana": format_peer_value(lbl_, medians[lbl_][0]), "Comparabili cu date": f"{medians[lbl_][1]}"}
+                                    for _k, lbl_, _m in PEER_METRICS] if peer_rows else None,
+                    "financiar": {
+                        "Venituri, 12 luni": f"{format_num(rev)} {f_cur}" if rev else None,
+                        "Profit net, 12 luni": f"{format_num(net_inc)} {f_cur}" if net_inc else None,
+                        "Numerar": f"{format_num(cash)} {f_cur}" if cash else None, "Recomandarea analiștilor": rec,
+                        "Ținta medie a analiștilor": f"{ro(target):,.2f} {t_curr} ({pct_sig(an_up)} față de preț)" if target else None},
+                    "surprize": [{"Trimestru": f"{i_:%d.%m.%Y}" if hasattr(i_, "strftime") else str(i_),
+                                  "Estimare": format_ro(r_["Estimare"], 2), "Realizat": format_ro(r_["Realizat"], 2),
+                                  "Surpriză %": "N/A" if pd.isna(r_["Surpriză %"]) else f"{ro(r_['Surpriză %'] * 100):+.1f}%"}
+                                 for i_, r_ in e_disp.tail(4).iterrows()],
+                    "crestere": llm_growth["crestere"], "randament": llm_growth["randament"], "crestere_sursa": llm_growth["sursa"],
+                    "dcf": {
+                        "DCF pe acțiune": f"{ro(dcf_calc):.2f} {t_curr}" if dcf_calc is not None else None, "Verdictul DCF": d_verdict,
+                        "De ce lipsește DCF": dcf_res["reason"] if dcf_calc is None else None,
+                        "Atenție la DCF": fcf_distortion if fcf_distortion and not dcf_na else None,
+                        "FCF de pornire": f"{format_amount(fcf_base)} {f_cur} ({fcf_base_label})" if fcf_base is not None else None,
+                        "Creșterea aleasă de investitor": f"{growth_val}% pe an, scade până la {ro(gterm_val):.1f}% în anul 5",
+                        "Rata de scont": f"{ro(discount_rate * 100):.1f}% ({'WACC calculat' if use_wacc else 'aleasă manual'})",
+                        "Creșterea FCF cap la cap (altă metodă decât mediile pe 3 ani)": (
+                            f"{ro(dcf_in['fcf_cagr'] * 100):+.1f}% pe an, {dcf_in['fcf_history'].index[0]:%Y}–{dcf_in['fcf_history'].index[-1]:%Y}"
+                            if dcf_in["fcf_cagr"] is not None else None),
+                        "Graham, formula revizuită": f"{ro(graham_calc):.2f} {t_curr}" if graham_calc is not None else None,
+                        "Verdictul Graham": g_verdict},
+                    "sanatate": {
+                        "Altman": f"{az_title}: {az_value}, {altman_res['label']}" if altman_res["value"] is not None else None,
+                        "Datorie netă / EBITDA": None if nd_ebitda is None else f"{ro(nd_ebitda):.2f}x",
+                        "Acoperirea dobânzii": None if int_cov is None else f"{ro(int_cov):.1f}x",
+                        "Flux din exploatare / profit net": q_display, "Rata de distribuire a dividendului": p_display,
+                        "Piotroski F-Score": f"{pio_value} ({pio_label})" if pio["evaluable"] else None},
+                    "piotroski": [{"Criteriu": c_["name"], "Rezultat": {True: "trecut", False: "picat", None: "N/A"}[c_["passed"]],
+                                   "Valoare": c_["detail"]} for c_ in pio["criteria"]] if pio["evaluable"] and not pio_financial else None,
+                    **llm_cards,
+                    "optiuni": {
+                        "Volatilitate implicită la bani": f"{ro(opt_data['iv']):.1f}%" if opt_data["iv"] is not None else None,
+                        "Volatilitate implicită / realizată 30 de zile": f"{ro(llm_iv_hv):.2f}" if llm_iv_hv is not None else None,
+                        "IV Rank": f"{ro(iv_rank):.1f}% ({iv_days} zile de istoric)" if iv_rank is not None else None,
+                        "Put/Call pe open interest": f"{ro(opt_data['oi_pc_ratio']):.2f}" if opt_data["oi_pc_ratio"] is not None else None,
+                        "Expirarea": f"{opt_data['expiration']}, {opt_data['days']} zile"} if opt_data else None,
+                    "criterii": [{"Criteriu": r_["name"], "Prag": r_["threshold"], "Valoare": r_["value"],
+                                  "Îndeplinit": {True: "da", False: "nu", None: "N/A"}[r_["ok"]]} for r_ in crit_rows],
+                    company_page.RULES_ID: {"Verdict": v_label, "Sensul": rule_sense, "Ce înseamnă": v_note,
+                                            "Criterii îndeplinite": f"{crit_ok} din {crit_n}" if crit_n else None,
+                                            "Criterii neîndeplinite": "; ".join(f"{r_['name']}: {r_['value']} (prag {r_['threshold']})"
+                                                                                for r_ in crit_rows if r_["ok"] is False) or None},
+                    "titluri": [n_["title"] for n_ in (c_news_ai or [])],
+                    "brut": {
+                        "pe": pe_v, "pe_anticipat": num(info, "forwardPE"), "rf": rf_val, "pret": price_f,
+                        "fcf": dcf_in["fcf"] if dcf_na is None else None, "capitalizare": num(info, "marketCap"),
+                        "sensibilitate": None if sens is None else sens.to_numpy().ravel().tolist(),
+                        "dcf_fata_de_pret": dcf_up, "analisti_fata_de_pret": an_up, "mediane": medians, "companie": own_row,
+                        "eps": num(info, "trailingEps"), "tinta_intrare": target_p, "pe_istoric": llm_growth["pe_istoric"],
+                        "crestere_ceruta": (score_decision or {}).get("ceruta"), "crestere_livrata": (score_decision or {}).get("livrata"),
+                        "crestere_3_ani": llm_growth["g3"], "crestere_eps": llm_growth["g_eps"],
+                        "randament_dividend": bvb_dy if bvb_dy is not None else div_rate / curr_price if div_rate and curr_price else None,
+                        "profit_net": num(info, "netIncomeToCommon") if dcf_na is None else None,
+                        "surprize_pozitive": int((e_disp.tail(4)["Surpriză %"] > 0).sum()),
+                        "surprize_total": int(e_disp.tail(4)["Surpriză %"].notna().sum()),
+                        "roe": num(info, "returnOnEquity"), "datorii_active": dr[0] if dr else None, "financiar": is_fin,
+                        "crestere_venituri": dec_growth(rp[1], rp[3]) if rp else None,
+                        "crestere_profit": dec_growth(np_[1], np_[3]) if np_ else None, "sursa_randamentului": llm_growth["brut"],
+                        "inchidere": float(closes.iloc[-1]), "maxim_52": float(closes[closes.index >= year_ago].max()) if closes.index[0] <= year_ago else None,
+                        "sma50": float(closes.tail(50).mean()) if len(closes) >= 50 else None,
+                        "sma200": float(closes.tail(200).mean()) if len(closes) >= 200 else None,
+                        "scor": score_decision["fund_score"] if score_decision and score_decision["fund_label"] != "PROFIL INCOMPLET" else None,
+                        "moment": score_decision["moment"] if score_decision else None},
+                }
+                if score_decision is not None:
+                    co_shown["scor"] = {"Eticheta": d["fund_label"], "Scor": d["fund_detail"], "Baza": d["fund_basis"]}
+                    co_shown["scor_componente"] = d["componente"]
+                co_shown["moment"] = {
+                    "Eticheta": d["moment_label"] if score_decision else None, "Scor": d["moment_detail"] if score_decision else None,
+                    "Trend SMA 50/200": f"{ro(tech['trend'] * 3):.0f} din 3" if tech["trend"] is not None and len(closes) >= 200 else None,
+                    "Momentum 12-1 luni": pct_sig(tech["raw"]["momentum_12_1"]), "RSI 14": rsi_description(tech["raw"]["rsi"])}
+                co_snapshot = company_page.build_company_snapshot(co_shown, f"{now_ro():%d.%m.%Y}")
+            except (KeyError, TypeError, ValueError, AttributeError):
+                logger.exception("instantaneul companiei %s", real_sym)
+                co_snapshot = None
+            llm_company_ui.close_panel(
+                llm_panel, llm_company_box(real_sym), real_sym, co_snapshot,
+                lambda snap_: analyze_company(llm_cfg, snap_, real_sym, llm_dir),
+                enrich=lambda snap_: llm_company_position(snap_, real_sym, p_sector, info.get("currency"), curr_price),
+                price_now=llm_price)
                                 
     # ==================================================
     # 3. PORTOFOLIU (MODIFICAT PENTRU MOBIL)

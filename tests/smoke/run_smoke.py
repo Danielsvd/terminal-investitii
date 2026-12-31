@@ -112,6 +112,8 @@ def _info_for(sym):
         return dict(SPARSE_INFO)
     if sym == "LOSS":
         return dict(LOSS_INFO)
+    if sym == "FONDETF":
+        return dict(RICH_INFO, quoteType="ETF")
     if sym.endswith(".PA"):   # companie din zona euro cu date complete: AAA în EUR = proxy
         return dict(RICH_INFO, currency="EUR", financialCurrency="EUR")
     return dict(RICH_INFO)
@@ -1713,6 +1715,17 @@ def main():
         if "texte" in json["format"]["properties"]:      # corectura limbii: textele se întorc neschimbate
             return types.SimpleNamespace(status_code=200, json=lambda: {
                 "model": "fals:1", "message": {"content": user}, "eval_count": 5, "eval_duration": 10**8})
+        if "eticheta" in json["format"]["properties"]["verdict"]["properties"]:      # analiza companiei
+            price = re.search(r"^companie\.pret = (.+)$", user, re.M).group(1)
+            ans = {"pe_scurt": f"Prețul e {price}.", "contradictii": [], "cauze": [], "de_urmarit": ["Marja netă."], "pozitia": "Un text.", "criterii": "Un text.",
+                   "teme": [{"tema": "Evaluarea", "ce_vedem": f"Prețul e {price}, nu 987,65.", "ce_inseamna": "Ceva.",
+                             "ce_ar_infirma": "Altceva.", "fapte": ["companie.pret"]}],
+                   "scenarii": [{"nume": n_, "conditii": "c", "consecinte": "d"} for n_ in ("de bază", "favorabil", "nefavorabil")],
+                   "verdict": {"argumente_pro": ["p"], "argument_contra": "c", "ce_ar_schimba": "s", "incredere": "medie",
+                               "eticheta": json["format"]["properties"]["verdict"]["properties"]["eticheta"]["enum"][1],
+                               "motivare": "m", "pret": "scump", "moment_intrare": "t", "termen_lung": "l"}}
+            return types.SimpleNamespace(status_code=200, json=lambda: {
+                "model": "fals:1", "message": {"content": _json.dumps(ans)}, "eval_count": 5, "eval_duration": 10**8})
         score = re.search(r"^macro\.scor = (.+)$", user, re.M).group(1)
         title = re.search(r"^T1 = (.+)$", user, re.M).group(1)
         ans = {"pe_scurt": f"Scorul macro este {score}.", "regim": "Un regim.", "contradictii": [], "de_urmarit": [],
@@ -1758,6 +1771,40 @@ def main():
         at2.radio(key="mk_horizon").set_value("1 lună").run()
         assert any("Datele paginii s-au schimbat" in str(c.value) for c in at2.caption), "lipsește nota de date schimbate"
         assert len(posts) == 4, "schimbarea orizontului a chemat modelul"
+
+        # Pasul B (31.12.2026): caseta din Analiză companie, pe SUA, BVB cu fișier, BVB bancă și UE; ETF-ul nu o are
+        from analytics.company_page import MARKS_ID, POSITION_ID, RULES_ID, SIGNALS_ID
+        at2.sidebar.radio[0].set_value("2. Analiză Companie").run()
+        for sym_ in ("AAPL", "SNP.RO", "TLV.RO", "SAP.DE"):
+            before = len(posts)
+            at2.sidebar.text_input[0].set_value(sym_).run()
+            check(at2, f"2. Companie {sym_} cu LLM, înainte de generare")
+            assert len(posts) == before, "modelul nu se cheamă fără buton"
+            assert next(b.label for b in at2.button if b.key == "llm_company_btn") == "Analizează", sym_
+            at2.button(key="llm_company_btn").click().run()
+            check(at2, f"2. Companie {sym_} cu LLM, generarea")
+            warn_ = [str(w.value) for w in at2.warning if "LLM" in str(w.value) or "Analiza nu se poate" in str(w.value)]
+            assert len(posts) == before + 2 and not warn_, (sym_, len(posts) - before, warn_)
+            html_ = "".join(str(e.value) for e in at2.markdown if 'class="llm-answer"' in str(e.value))
+            assert "<mark>987,65</mark>" in html_ and "Verdictul pe reguli" in html_, sym_
+            file_ = [f for f in os.listdir(snap_dir) if f.startswith(f"analiza_companie_{sym_}_")]
+            assert len(file_) == 1, (sym_, os.listdir(snap_dir))
+            rec = _json.load(open(os.path.join(snap_dir, file_[0]), encoding="utf-8"))
+            secs = rec["instantaneu"]["sectiuni"]
+            if sym_ == "AAPL":
+                assert "AAPL" in at2.session_state["ins_loaded"] and "AAPL" in at2.session_state["own_loaded"], "cardurile SEC necerute"
+            need = {"companie", "indicatori", "moment", "dcf", "criterii", RULES_ID, SIGNALS_ID, MARKS_ID, POSITION_ID}
+            assert need <= set(secs), f"{sym_}: lipsesc {need - set(secs)}"
+            print(f"  {sym_}: {len(secs)} secțiuni {sorted(secs)}, {sum(len(x['valori']) for x in secs.values())} fapte, "
+                  f"{sum(len(m['content']) for m in posts[before]['messages'])} caractere, {rec['verdict']['eticheta']}; {rec['insigna']}")
+            for s_ in ("companie", "scor", "moment", "aritmetica", SIGNALS_ID, POSITION_ID, RULES_ID, "dcf", "sanatate", "crestere_sursa"):
+                print(f"    {s_}: {secs.get(s_, {}).get('valori')}")
+        n_ = len(posts)
+        at2.sidebar.text_input[0].set_value("AAPL").run()
+        assert len(posts) == n_ and any("llm-answer" in str(e.value) for e in at2.markdown), "analiza AAPL nu se reia"
+        at2.sidebar.text_input[0].set_value("FONDETF").run()
+        check(at2, "2. ETF cu LLM")
+        assert not [b for b in at2.button if b.key == "llm_company_btn"], "ETF-ul nu trebuie să aibă analiza companiei"
     requests.get, requests.post = _get_prev, _post_prev
 
     # 24.12.2026: Yahoo fără ultimele ședințe la seriile SUA (cazul din 23.12) → avertisment; date la zi → niciunul

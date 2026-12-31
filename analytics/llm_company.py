@@ -10,7 +10,7 @@ candidat / de urmărit / de evitat; deținută = de acumulat / de păstrat / de 
 import re
 
 from analytics.company_page import RULES_ID, is_owned
-from analytics.llm_analysis import CONFIDENCE, PRICES, SCENARIOS, _KEYS, _list, _obj, _Reader, _S, read_causes
+from analytics.llm_analysis import CONFIDENCE, KINDS, PRICES, SCENARIOS, _KEYS, _list, _obj, _Reader, _S, read_causes  # noqa: F401  (KINDS: folosit de casetă)
 
 COMPANY_VERSION = "analiza_companie-2"
 NEW_VERDICTS = ("candidat", "de urmărit", "de evitat")

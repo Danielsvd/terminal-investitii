@@ -63,7 +63,8 @@ def answer_html(interp):
 
 
 _LIST = 'style="margin:4px 0 12px 0; padding-left:20px;"'
-_TONE = {"ofensiv": "up", "echilibrat": "warn", "defensiv": "down", "ieftin": "up", "corect": "warn", "scump": "down"}
+_TONE = {"ofensiv": "up", "echilibrat": "warn", "defensiv": "down", "ieftin": "up", "corect": "warn", "scump": "down",
+         "candidat": "up", "de acumulat": "up", "de urmărit": "warn", "de păstrat": "warn", "de evitat": "down", "de redus": "down"}
 VERDICT_HELP = ("Postura: cum arată următoarele luni după trend, credit și volatilitate, politica monetară și evaluare. "
                 "Prețul: cât de scumpă e piața pentru cine investește pe termen lung. Opinia modelului, netestată; "
                 "nu intră în niciun scor și nu e o recomandare de tranzacționare.")
@@ -254,6 +255,14 @@ def _same_data(a, b):
     return own(a) == own(b) and a.headlines == b.headlines
 
 
+def wait_job(status, box):
+    """Așteaptă generarea în curs, cu timpul afișat."""
+    while box.running:
+        # apelul st.* din fiecare secundă lasă o rulare nouă (alt clic) să o oprească pe aceasta; firul continuă
+        status.info(f"⏳ Modelul analizează datele ({box.elapsed_s:.0f} s din circa 360). Poți folosi aplicația între timp.")
+        box.wait(1.0)
+
+
 def close_panel(panel, box, snapshot, job, enrich=None):
     """La sfârșitul paginii: pornește `job(snapshot)` dacă s-a cerut, se reatașează la generarea în curs și afișează
     rezultatul sau motivul eșecului. `enrich(snapshot)` adaugă datele citite doar la cerere. `snapshot` None = instantaneul nu a putut fi construit."""
@@ -267,10 +276,7 @@ def close_panel(panel, box, snapshot, job, enrich=None):
             status.info("⏳ Se citesc portofoliul și legăturile dintre piețe...")
             snapshot = enrich(snapshot)
         box.start(lambda: job(snapshot))
-    while box.running:
-        # apelul st.* din fiecare secundă lasă o rulare nouă (alt clic) să o oprească pe aceasta; firul continuă
-        status.info(f"⏳ Modelul analizează datele ({box.elapsed_s:.0f} s din circa 360). Poți folosi aplicația între timp.")
-        box.wait(1.0)
+    wait_job(status, box)
     if box.error:
         status.warning(f"LLM indisponibil acum: {box.error}.")
     elif box.last is not None:
