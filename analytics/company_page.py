@@ -236,7 +236,7 @@ def _quality(raw):
     if _ok(total, per_share, eps) and min(total, per_share, eps) > -1:
         out["Din ce a crescut profitul pe acțiune, pe 3 ani"] = (
             f"{_pct(eps * 100, 1, True)} pe an = vânzări {_pct(total * 100, 1, True)}, marjă netă "
-            f"{_pct(((1 + eps) / (1 + per_share) - 1) * 100, 1, True)}, număr de acțiuni "
+            f"{_pct(((1 + eps) / (1 + per_share) - 1) * 100, 1, True)}, efectul numărului de acțiuni "
             f"{_pct(((1 + per_share) / (1 + total) - 1) * 100, 1, True)} (efecte care se înmulțesc)")
     if _ok(total, rev) and min(total, rev) > -1:
         before = ((1 + total) ** 3 / (1 + rev)) ** 0.5 - 1
