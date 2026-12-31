@@ -957,6 +957,9 @@ def render_global_decision(real_sym, info, hist, risk_stats):
         if inp.get("statement_errors"):
             st.caption("Situații financiare necitite de la Yahoo: " + ", ".join(inp["statement_errors"]) + ".")
     st.caption("„Verdict final” de mai jos reia acest scor și momentul, fără să le recalculeze.")
+    rev_dcf = None if res["financial"] or inp.get("dcf_na") else gfund.reverse_dcf_growth(
+        price=inp.get("price"), fcf0=inp.get("fcf"), discount_rate=inp.get("wacc"), net_debt=inp.get("net_debt"),
+        shares=inp.get("shares"), years=gfund.DCF_YEARS, high_years=gfund.DCF_HIGH_YEARS)
     st.markdown("---")
     return {"is_bvb": False, "fund_label": res["label"], "fund_color": res["color"], "fund_score": res["score"],
             "fund_detail": fund_detail, "fund_basis": "descriptiv; testat pe SUA 2020–2026: fără putere de predicție", "moment": moment,
@@ -964,6 +967,8 @@ def render_global_decision(real_sym, info, hist, risk_stats):
             "moment_basis": "descriptiv, aceleași praguri 80 / 40 ca TREND POZITIV / NECLAR / NEGATIV; netestat ca semnal pe SUA",
             "pillars": [(p["label"], None if p["score"] is None else p["score"] * 100) for p in res["pillars"]],
             "history_text": None, "financial": bool(res["financial"]),
+            # Creșterea FCF cerută de preț, cu aceiași parametri ca în scor; None când DCF-ul nu se aplică sau iese din limite
+            "ceruta": None if (rev_dcf or {}).get("bound") else (rev_dcf or {}).get("growth"), "livrata": inp.get("rev_growth"),
             "componente": [{"Pilon": p["label"], "Componentă": c["label"], "Valoare": c["value"],
                             "Notă": ("informativ" if c.get("info") else "N/A" if c["score"] is None
                                      else f"{ro(c['score'] * 100):.0f}/100")} for p in res["pillars"] for c in p["components"]]}
@@ -8503,6 +8508,7 @@ def render_growth_card(real_sym, info):
                "C: de unde a venit câștigul.")
     hist, herr = get_growth_history(sym)
     dec_in = None
+    g3, g_eps, pe_hist = {}, {}, []      # pentru analiza LLM: aceleași cifre ca în tabelul A, neformatate
 
     # ---------- A. creșterea afacerii
     rows, period_note = [], ""
@@ -8517,6 +8523,9 @@ def render_growth_card(real_sym, info):
             period_note = (f"Fișierul „Analiză companii”, foaia anuală: ultimul an {fg['year_new']}. "
                            + " ".join(f"{n} ani: {t}." for n, t in fg["notes"].items()))
             dec_in = (fg.get("eps_new"), fg.get("eps_old"), fg.get("date_new"), fg.get("date_old"))
+            f_rev, f_eps = fg["rows"]["Cifră de afaceri"].get(3, {}), fg["rows"]["EPS (profit net / acțiuni)"]
+            g_eps = {n: f_eps.get(n, {}).get("per_share") for n in (3, 5)}
+            g3 = {"venituri": f_rev.get("total"), "venituri_pe_actiune": f_rev.get("per_share"), "eps": g_eps[3]}
     else:
         fin = get_financial_statements(sym)
         sgr, sec_note, tbl = None, "", None
@@ -8529,6 +8538,13 @@ def render_growth_card(real_sym, info):
             sec_note = (f"SEC: {serr}. " if serr else "") + ("Emitent străin (20-F): " if kind == "20-F" else "")
         if sgr is not None:
             rows.extend(_sec_growth_rows(sgr))
+            s_rows = {(r["Indicator"], r["Măsură"]): r for r in sgr["rows"]}
+            s_get = lambda name, measure, n: s_rows.get((name, measure), {}).get(f"{n} ani")
+            g_eps = {n: s_get("EPS diluat", "pe acțiune", n) for n in (3, 5)}
+            g3 = {"venituri": s_get("Cifră de afaceri", "total", 3), "eps": g_eps[3],
+                  "venituri_pe_actiune": s_get("Cifră de afaceri", "pe acțiune", 3)}
+            if not hist.empty and "eps" in tbl:
+                pe_hist = growth.pe_history(tbl["eps"], hist["Close"])
             diffs = growth.sec_yahoo_diffs(tbl, fin.get("income"), fin.get("cashflow"))
             period_note = (f"Sursa: rapoartele 10-K depuse la SEC (XBRL), exerciții {sgr['first']:%Y}–"
                            f"{sgr['date_new']:%Y} (ultimul încheiat {sgr['date_new']:%d.%m.%Y}); ultimul raport "
@@ -8554,6 +8570,10 @@ def render_growth_card(real_sym, info):
             period_note = (sec_note + f"Situațiile anuale Yahoo: {sg['date_old']:%d.%m.%Y} → {sg['date_new']:%d.%m.%Y} "
                            f"({sg['years']} ani fiscali).")
             dec_in = (sg.get("eps_new"), sg.get("eps_old"), sg["date_new"], sg["date_old"])
+            if sg["years"] == 3:
+                g_eps = {3: sg["rows"]["EPS diluat"]["per_share"]}
+                g3 = {"venituri": sg["rows"]["Cifră de afaceri"]["total"], "eps": g_eps[3],
+                      "venituri_pe_actiune": sg["rows"]["Cifră de afaceri"]["per_share"]}
         y_ref, dg = growth.dividend_growth(hist["Dividends"] if "Dividends" in hist else None, now_ro(),
                                            history_start=hist.index.min() if not hist.empty else None)
         if y_ref is not None and sgr is None:          # cu SEC, dividendul vine din 10-K (rândul de mai sus)
@@ -8597,7 +8617,7 @@ def render_growth_card(real_sym, info):
     if d is None:
         st.caption("N/A: lipsește EPS la un capăt, EPS ≤ 0, numărul de acțiuni s-a schimbat mult sau lipsește prețul "
                    "de la data situației.")
-        return {"crestere": rows, "randament": brows, "sursa": None, "brut": None}
+        return {"crestere": rows, "randament": brows, "sursa": None, "brut": None, "g3": g3, "g_eps": g_eps, "pe_istoric": pe_hist}
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Creștere EPS", _g(d["eps"]) + "/an", help=GROWTH_HELP["c"])
     c2.metric("Schimbarea P/E", _g(d["pe"]) + "/an",
@@ -8608,7 +8628,7 @@ def render_growth_card(real_sym, info):
     st.caption(f"{dec_in[3]:%d.%m.%Y} → {dec_in[2]:%d.%m.%Y} ({d['years']} ani). Verificare: (1 + EPS) × (1 + P/E) × "
                f"(1 + dividend) − 1 = {_g((1 + d['eps']) * (1 + d['pe']) * (1 + d['div']) - 1)} = randamentul total. "
                "Prețul de la datele situațiilor, nu de azi.")
-    return {"crestere": rows, "randament": brows, "brut": d, "sursa": {
+    return {"crestere": rows, "randament": brows, "brut": d, "g3": g3, "g_eps": g_eps, "pe_istoric": pe_hist, "sursa": {
         "Perioada": f"{dec_in[3]:%d.%m.%Y} – {dec_in[2]:%d.%m.%Y}, {d['years']} ani", "Creștere EPS pe an": _g(d["eps"]),
         "Schimbarea P/E pe an": _g(d["pe"]), "P/E la început și la sfârșit": f"{format_ro(d['pe_old'], 1)}, apoi {format_ro(d['pe_new'], 1)}",
         "Dividende pe an": _g(d["div"]), "Randament total pe an": _g(d["total"])}}
@@ -8806,7 +8826,11 @@ def main():
             llm_cfg, llm_dir = llm_settings()
             llm_panel, llm_price = None, f"{ro(curr_price):.2f} {info.get('currency') or ''}".strip()
             if llm_cfg is not None and (info.get('quoteType') or "").upper() not in NON_COMPANY_QUOTE_TYPES:
-                llm_panel = llm_company_ui.open_panel(llm_company_box(real_sym), real_sym, llm_price)
+                def llm_preload(sym_=str(real_sym).upper()):
+                    """La „Analizează”: insiderii și deținătorii peste 5% intră în pagină, deci și în analiză (~10–25 s, doar SUA)."""
+                    st.session_state.setdefault("ins_loaded", set()).add(sym_)
+                    st.session_state.setdefault("own_loaded", set()).add(sym_)
+                llm_panel = llm_company_ui.open_panel(llm_company_box(real_sym), real_sym, llm_price, llm_preload)
                 st.markdown("---")
 
             # 2. Grafic Tehnic (Păstrat exact cum era în original)
@@ -10571,7 +10595,9 @@ def main():
                         "GN (P/E × P/BV)": f"{ro(gn_calc):.2f}" if (gn_calc is not None and gn_calc > 0) else None,
                         "EPS": format_num(info.get("trailingEps"), small_decimals=4),
                         "Valoare contabilă pe acțiune": format_num(info.get("bookValue"), small_decimals=4),
-                        "ROA": format_num(info.get("returnOnAssets"), True), "ROE": format_num(info.get("returnOnEquity"), True),
+                        ("ROA" if {"returnOnAssets"} & set((info.get("_from_statements") or []) + (info.get("_from_bvb_sheet") or []))
+                         else "ROA (Yahoo: din profitul operațional după impozit)"): format_num(info.get("returnOnAssets"), True),
+                        "ROE": format_num(info.get("returnOnEquity"), True),
                         "Marjă netă": format_num(info.get("profitMargins"), True),
                         "Marjă operațională": format_num(info.get("operatingMargins"), True), "Datorii / capital": de_display,
                         "Lichiditate curentă": format_num(info.get("currentRatio")), "Lichiditate rapidă": format_num(info.get("quickRatio")),
@@ -10596,7 +10622,9 @@ def main():
                         "FCF de pornire": f"{format_amount(fcf_base)} {f_cur} ({fcf_base_label})" if fcf_base is not None else None,
                         "Creșterea aleasă de investitor": f"{growth_val}% pe an, scade până la {ro(gterm_val):.1f}% în anul 5",
                         "Rata de scont": f"{ro(discount_rate * 100):.1f}% ({'WACC calculat' if use_wacc else 'aleasă manual'})",
-                        "Creșterea istorică a FCF": f"{ro(dcf_in['fcf_cagr'] * 100):+.1f}% pe an" if dcf_in["fcf_cagr"] is not None else None,
+                        "Creșterea FCF cap la cap (altă metodă decât mediile pe 3 ani)": (
+                            f"{ro(dcf_in['fcf_cagr'] * 100):+.1f}% pe an, {dcf_in['fcf_history'].index[0]:%Y}–{dcf_in['fcf_history'].index[-1]:%Y}"
+                            if dcf_in["fcf_cagr"] is not None else None),
                         "Graham, formula revizuită": f"{ro(graham_calc):.2f} {t_curr}" if graham_calc is not None else None,
                         "Verdictul Graham": g_verdict},
                     "sanatate": {
@@ -10617,17 +10645,27 @@ def main():
                     "criterii": [{"Criteriu": r_["name"], "Prag": r_["threshold"], "Valoare": r_["value"],
                                   "Îndeplinit": {True: "da", False: "nu", None: "N/A"}[r_["ok"]]} for r_ in crit_rows],
                     company_page.RULES_ID: {"Verdict": v_label, "Sensul": rule_sense, "Ce înseamnă": v_note,
-                                            "Criterii îndeplinite": f"{crit_ok} din {crit_n}" if crit_n else None},
+                                            "Criterii îndeplinite": f"{crit_ok} din {crit_n}" if crit_n else None,
+                                            "Criterii neîndeplinite": "; ".join(f"{r_['name']}: {r_['value']} (prag {r_['threshold']})"
+                                                                                for r_ in crit_rows if r_["ok"] is False) or None},
                     "titluri": [n_["title"] for n_ in (c_news_ai or [])],
                     "brut": {
                         "pe": pe_v, "pe_anticipat": num(info, "forwardPE"), "rf": rf_val, "pret": price_f,
                         "fcf": dcf_in["fcf"] if dcf_na is None else None, "capitalizare": num(info, "marketCap"),
                         "sensibilitate": None if sens is None else sens.to_numpy().ravel().tolist(),
                         "dcf_fata_de_pret": dcf_up, "analisti_fata_de_pret": an_up, "mediane": medians, "companie": own_row,
-                        "roe": num(info, "returnOnEquity"), "roa": num(info, "returnOnAssets"), "financiar": is_fin,
+                        "eps": num(info, "trailingEps"), "tinta_intrare": target_p, "pe_istoric": llm_growth["pe_istoric"],
+                        "crestere_ceruta": (score_decision or {}).get("ceruta"), "crestere_livrata": (score_decision or {}).get("livrata"),
+                        "crestere_3_ani": llm_growth["g3"], "crestere_eps": llm_growth["g_eps"],
+                        "randament_dividend": bvb_dy if bvb_dy is not None else div_rate / curr_price if div_rate and curr_price else None,
+                        "profit_net": num(info, "netIncomeToCommon") if dcf_na is None else None,
+                        "surprize_pozitive": int((e_disp.tail(4)["Surpriză %"] > 0).sum()),
+                        "surprize_total": int(e_disp.tail(4)["Surpriză %"].notna().sum()),
+                        "roe": num(info, "returnOnEquity"), "datorii_active": dr[0] if dr else None, "financiar": is_fin,
                         "crestere_venituri": dec_growth(rp[1], rp[3]) if rp else None,
                         "crestere_profit": dec_growth(np_[1], np_[3]) if np_ else None, "sursa_randamentului": llm_growth["brut"],
                         "inchidere": float(closes.iloc[-1]), "maxim_52": float(closes[closes.index >= year_ago].max()) if closes.index[0] <= year_ago else None,
+                        "sma50": float(closes.tail(50).mean()) if len(closes) >= 50 else None,
                         "sma200": float(closes.tail(200).mean()) if len(closes) >= 200 else None,
                         "scor": score_decision["fund_score"] if score_decision and score_decision["fund_label"] != "PROFIL INCOMPLET" else None,
                         "moment": score_decision["moment"] if score_decision else None},

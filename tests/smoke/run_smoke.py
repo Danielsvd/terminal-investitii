@@ -1717,7 +1717,7 @@ def main():
                 "model": "fals:1", "message": {"content": user}, "eval_count": 5, "eval_duration": 10**8})
         if "eticheta" in json["format"]["properties"]["verdict"]["properties"]:      # analiza companiei
             price = re.search(r"^companie\.pret = (.+)$", user, re.M).group(1)
-            ans = {"pe_scurt": f"Prețul e {price}.", "contradictii": [], "cauze": [], "de_urmarit": ["Marja netă."], "pozitia": "Un text.",
+            ans = {"pe_scurt": f"Prețul e {price}.", "contradictii": [], "cauze": [], "de_urmarit": ["Marja netă."], "pozitia": "Un text.", "criterii": "Un text.",
                    "teme": [{"tema": "Evaluarea", "ce_vedem": f"Prețul e {price}, nu 987,65.", "ce_inseamna": "Ceva.",
                              "ce_ar_infirma": "Altceva.", "fapte": ["companie.pret"]}],
                    "scenarii": [{"nume": n_, "conditii": "c", "consecinte": "d"} for n_ in ("de bază", "favorabil", "nefavorabil")],
@@ -1791,11 +1791,13 @@ def main():
             assert len(file_) == 1, (sym_, os.listdir(snap_dir))
             rec = _json.load(open(os.path.join(snap_dir, file_[0]), encoding="utf-8"))
             secs = rec["instantaneu"]["sectiuni"]
+            if sym_ == "AAPL":
+                assert "AAPL" in at2.session_state["ins_loaded"] and "AAPL" in at2.session_state["own_loaded"], "cardurile SEC necerute"
             need = {"companie", "indicatori", "moment", "dcf", "criterii", RULES_ID, SIGNALS_ID, MARKS_ID, POSITION_ID}
             assert need <= set(secs), f"{sym_}: lipsesc {need - set(secs)}"
             print(f"  {sym_}: {len(secs)} secțiuni {sorted(secs)}, {sum(len(x['valori']) for x in secs.values())} fapte, "
                   f"{sum(len(m['content']) for m in posts[before]['messages'])} caractere, {rec['verdict']['eticheta']}; {rec['insigna']}")
-            for s_ in ("companie", "scor", "moment", SIGNALS_ID, POSITION_ID, RULES_ID, "dcf", "sanatate", "crestere_sursa"):
+            for s_ in ("companie", "scor", "moment", "aritmetica", SIGNALS_ID, POSITION_ID, RULES_ID, "dcf", "sanatate", "crestere_sursa"):
                 print(f"    {s_}: {secs.get(s_, {}).get('valori')}")
         n_ = len(posts)
         at2.sidebar.text_input[0].set_value("AAPL").run()
