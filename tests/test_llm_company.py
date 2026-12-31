@@ -101,6 +101,32 @@ def test_simbolul_in_numele_fisierului():
     assert company_prefix("../x_y") == "analiza_companie_X-Y" and company_prefix("*") == "analiza_companie_X"
 
 
+def test_textul_rupt_de_ghilimele_se_taie_si_se_semnaleaza():
+    rupt = "Calitatea e reală. Marja a crescut. Argumentul „marjă de top față de sector"
+    assert lc.whole_sentences(rupt) == "Calitatea e reală. Marja a crescut."
+    for bun in ("Un „citat” închis. Gata.", "Fără punct la final", "O singură „propoziție ruptă", 'Mixt „așa" merge.'):
+        assert lc.whole_sentences(bun) == bun
+    a = answer()
+    a["teme"][0]["ce_inseamna"] = rupt
+    c = lc.validate_company(a, snapshot("nu"))
+    assert [(i.where, i.kind) for i in c.issues] == [("teme[0].ce_inseamna", "trunchiat")] and "întrerupte" in c.badge()
+    assert c.answer["teme"][0]["ce_inseamna"].endswith("a crescut.") and a["teme"][0]["ce_inseamna"] == rupt
+
+
+@pytest.mark.parametrize("text, n", [("Prețul câștigului e 25,00.", 1), ("Prețul/câștig anticipat e mare.", 1), ("Prețul cere creșterea câștigului.", 0),
+                                     ("P/E e 25,00.", 0)])
+def test_termenii_inventati(text, n):
+    a = answer()
+    a["pozitia"] = text
+    assert lc.validate_company(a, snapshot("nu")).count("limba") == n
+
+
+def test_criteriile_se_cer_doar_cand_exista():
+    snap = cp.build_company_snapshot({"companie": {"Nume": "X"}, "criterii": [{"Criteriu": "P/E", "Prag": "≤ 15", "Valoare": "25,0",
+                                                                                "Îndeplinit": "nu"}]}, "31.12.2026")
+    assert "criterii" in [i.where for i in lc.validate_company(answer(), snap).issues if i.kind == "lipsa"]
+
+
 def test_corectura_atinge_toate_textele():
     a = answer()
     texts = [o[k] for o, k in _company_slots(a)]

@@ -149,7 +149,7 @@ KINDS = {
     "percentila": "percentile fără perioadă", "cheie_text": "chei de date scrise în text",
     "prag": "praguri legate de valoarea de azi",
     "limba": "cuvinte care nu sunt în română", "cauza": "cauze fără titlu verificat (ascunse)",
-    "calendar": "evenimente care nu sunt în calendar", "lipsa": "părți lipsă", "format": "câmpuri cu format greșit",
+    "calendar": "evenimente care nu sunt în calendar", "lipsa": "părți lipsă", "trunchiat": "texte întrerupte (tăiate la ultima propoziție completă)", "format": "câmpuri cu format greșit",
 }
 
 
