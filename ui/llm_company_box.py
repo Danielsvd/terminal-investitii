@@ -45,7 +45,7 @@ def arithmetic_html(snapshot):
     if not section:
         return None
     # cheile sunt prescurtate; eticheta lizibilă e la începutul textului
-    rows = [_safe(v) for v in section["valori"].values() if v]
+    rows = [_safe(v[:1].upper() + v[1:]) for v in section["valori"].values() if v]
     return _wrap([_bullets(rows), f'<p {_NOTE}>Calculat de aplicație pe 5 ani: (1 + creșterea profitului pe acțiune) × schimbarea '
                                   'P/E, plus dividendul. Aritmetică pe ipoteze, nu o prognoză.</p>'])
 
